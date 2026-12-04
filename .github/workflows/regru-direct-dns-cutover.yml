@@ -79,16 +79,29 @@ jobs:
           PY
           curl --fail --silent --show-error --max-time 20 "https://$DIRECT_ORIGIN_HOST/health/ready"
 
+      - name: Restrict temporary SSH identity directory
+        if: inputs.operation == 'cutover'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identityDirectory = Join-Path $env:RUNNER_TEMP "sterdez-cutover-ssh-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Force -Path $identityDirectory | Out-Null
+          $acl = Get-Acl -LiteralPath $identityDirectory
+          $acl.SetAccessRuleProtection($true, $false)
+          $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+          foreach ($sid in @($currentSid, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($rule)
+          }
+          Set-Acl -LiteralPath $identityDirectory -AclObject $acl
+
       - name: Prepare REG.RU SSH identity
         if: inputs.operation == 'cutover'
         shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           set -euo pipefail
-          install -d -m 700 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover"
-          chmod 600 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover"
           ssh-keyscan -T 20 -p "$SSH_PORT" "$DIRECT_ORIGIN_IP" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover"
-          chmod 600 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover"
 
       - name: Verify REG.RU origin before DNS cutover
         if: inputs.operation == 'cutover'
