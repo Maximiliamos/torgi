@@ -334,6 +334,33 @@ test("direct prepared tiles are published and readable from REG.RU S3", async ({
 
 
 
+test("API map renders retained production data when object storage is disabled", async ({ page }, testInfo) => {
+  test.skip(process.env.E2E_MAP_S3_ENABLED !== "false", "Only applies to the explicitly selected API transport");
+  test.setTimeout(180_000);
+  await openProductionApp(page);
+
+  const response = await page.context().request.get("/api/map/datasets/current", { timeout: 30_000 });
+  expect(response.status()).toBe(200);
+  const dataset = await response.json() as {
+    point_count: number;
+    tile_count: number;
+    tile_source: string;
+    bundle_manifest_url?: string | null;
+    bootstrap_tiles?: Array<{ payload?: { features?: unknown[] } }>;
+  };
+  expect(dataset.tile_source).toBe("api");
+  expect(dataset.point_count).toBeGreaterThan(0);
+  expect(dataset.tile_count).toBeGreaterThan(0);
+  expect(dataset.bundle_manifest_url ?? null).toBeNull();
+  expect((dataset.bootstrap_tiles || []).reduce((count, tile) => count + (tile.payload?.features?.length || 0), 0))
+    .toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "Карта", exact: true }).click();
+  await expect(page.locator('iframe[title="Яндекс.Карта лотов"]')).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByLabel("Состояние карты")).toContainText("Система готова", { timeout: 90_000 });
+  await page.screenshot({ path: testInfo.outputPath("production-map-api.png"), fullPage: true });
+});
+
 test("filtered map stays responsive for four concurrent requests", async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   await openProductionApp(page);

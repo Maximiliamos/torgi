@@ -127,7 +127,14 @@ jobs:
           retention-days: 14
       - name: Run authenticated production map gate
         working-directory: WEB
-        run: npx playwright test e2e/production-map-availability.spec.ts --workers=1
+        env:
+          E2E_MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
+        run: |
+          if test "$E2E_MAP_S3_ENABLED" = true; then
+            npx playwright test e2e/production-map-availability.spec.ts --workers=1
+          else
+            npx playwright test e2e/production-map-availability.spec.ts --grep 'filtered map|API map' --workers=1
+          fi
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
