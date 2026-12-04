@@ -29,8 +29,7 @@ env:
 
 jobs:
   direct-dns:
-    # Verify the direct origin through the same uplink as the authoritative Home API.
-    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
     env:
@@ -39,7 +38,7 @@ jobs:
       SSH_PRIVATE_KEY: ${{ secrets.REGRU_SSH_PRIVATE_KEY }}
     steps:
       - name: Validate owner-provided identities
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
@@ -48,7 +47,7 @@ jobs:
 
       - name: Inspect canonical DNS without changing traffic
         if: inputs.operation == 'diagnostics'
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -79,33 +78,20 @@ jobs:
           PY
           curl --fail --silent --show-error --max-time 20 "https://$DIRECT_ORIGIN_HOST/health/ready"
 
-      - name: Restrict temporary SSH identity directory
-        if: inputs.operation == 'cutover'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $identityDirectory = Join-Path $env:RUNNER_TEMP "sterdez-cutover-ssh-$env:GITHUB_RUN_ID"
-          New-Item -ItemType Directory -Force -Path $identityDirectory | Out-Null
-          $acl = Get-Acl -LiteralPath $identityDirectory
-          $acl.SetAccessRuleProtection($true, $false)
-          $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-          foreach ($sid in @($currentSid, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
-            $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-            $acl.AddAccessRule($rule)
-          }
-          Set-Acl -LiteralPath $identityDirectory -AclObject $acl
-
       - name: Prepare REG.RU SSH identity
         if: inputs.operation == 'cutover'
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover"
-          ssh-keyscan -T 20 -p "$SSH_PORT" "$DIRECT_ORIGIN_IP" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/regru_cutover"
+          chmod 600 "$HOME/.ssh/regru_cutover"
+          ssh-keyscan -T 20 -p "$SSH_PORT" "$DIRECT_ORIGIN_IP" > "$HOME/.ssh/known_hosts.cutover"
+          chmod 600 "$HOME/.ssh/known_hosts.cutover"
 
       - name: Verify REG.RU origin before DNS cutover
         if: inputs.operation == 'cutover'
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
           test "$(curl --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' "https://$DIRECT_ORIGIN_HOST/")" = 200
@@ -115,7 +101,7 @@ jobs:
 
       - name: Point canonical DNS directly at REG.RU with automatic rollback
         if: inputs.operation == 'cutover'
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
           SNAPSHOT="$RUNNER_TEMP/sterdez-dns-before.json"
@@ -201,8 +187,8 @@ jobs:
                   raise RuntimeError(result.get("errors"))
           PY
 
-          ssh -i "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover" -o BatchMode=yes -o IdentitiesOnly=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover" -p "$SSH_PORT" \
+          ssh -i "$HOME/.ssh/regru_cutover" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts.cutover" -p "$SSH_PORT" \
             "root@$DIRECT_ORIGIN_IP" 'docker restart bankrotai-caddy >/dev/null'
 
           ready=false
@@ -252,7 +238,7 @@ jobs:
 
       - name: Restore Cloudflare Pages proxy
         if: inputs.operation == 'rollback'
-        shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
+        shell: bash
         run: |
           set -euo pipefail
           python - <<'PY'
