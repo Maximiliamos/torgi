@@ -492,7 +492,7 @@ jobs:
             | npx wrangler@4 secret put KOYEB_SERVICE_KEY --config api-proxy/wrangler.jsonc
       - name: Deploy API failover route
         working-directory: WEB
-        run: npx wrangler@4 deploy --config api-proxy/wrangler.jsonc --keep-vars
+        run: npx wrangler@4 deploy --config api-proxy/wrangler.jsonc
 
   bootstrap-sterdez-edge:
     if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_sterdez_edge_only
@@ -566,7 +566,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$KOYEB_SERVICE_KEY" | npx wrangler@4 secret put KOYEB_SERVICE_KEY --config api-proxy/wrangler.jsonc
-          npx wrangler@4 deploy --config api-proxy/wrangler.jsonc --keep-vars
+          npx wrangler@4 deploy --config api-proxy/wrangler.jsonc
       - name: Deploy isolated WEB Worker
         working-directory: WEB
         run: npx wrangler@4 deploy --config edge-proxy/wrangler.jsonc
@@ -818,7 +818,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$KOYEB_SERVICE_KEY" \
             | npx wrangler@4 secret put KOYEB_SERVICE_KEY --config api-proxy/wrangler.jsonc
-          npx wrangler@4 deploy --config api-proxy/wrangler.jsonc --keep-vars
+          npx wrangler@4 deploy --config api-proxy/wrangler.jsonc
       - name: Deploy edge proxy with current API service binding
         working-directory: WEB
         run: npx wrangler@4 deploy --config edge-proxy/wrangler.jsonc

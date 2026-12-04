@@ -84,11 +84,11 @@ jobs:
         shell: D:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           set -euo pipefail
-          install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/regru_cutover"
-          chmod 600 "$HOME/.ssh/regru_cutover"
-          ssh-keyscan -T 20 -p "$SSH_PORT" "$DIRECT_ORIGIN_IP" > "$HOME/.ssh/known_hosts.cutover"
-          chmod 600 "$HOME/.ssh/known_hosts.cutover"
+          install -d -m 700 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover"
+          chmod 600 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover"
+          ssh-keyscan -T 20 -p "$SSH_PORT" "$DIRECT_ORIGIN_IP" > "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover"
+          chmod 600 "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover"
 
       - name: Verify REG.RU origin before DNS cutover
         if: inputs.operation == 'cutover'
@@ -188,8 +188,8 @@ jobs:
                   raise RuntimeError(result.get("errors"))
           PY
 
-          ssh -i "$HOME/.ssh/regru_cutover" -o BatchMode=yes -o IdentitiesOnly=yes \
-            -o UserKnownHostsFile="$HOME/.ssh/known_hosts.cutover" -p "$SSH_PORT" \
+          ssh -i "$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/regru_cutover" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/sterdez-cutover-ssh-$GITHUB_RUN_ID/known_hosts.cutover" -p "$SSH_PORT" \
             "root@$DIRECT_ORIGIN_IP" 'docker restart bankrotai-caddy >/dev/null'
 
           ready=false
