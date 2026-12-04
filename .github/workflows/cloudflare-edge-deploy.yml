@@ -396,7 +396,7 @@ jobs:
                   api_live, _ = status("https://api.sterdez.online/health/live")
                   api_ready, _ = status("https://api.sterdez.online/health/ready")
                   auth_status, _ = status("https://sterdez.online/api/auth/me")
-                  direct_ready, _ = status("https://194-226-126-233.sslip.io/health/ready")
+                  direct_ready, _ = status("https://37-140-195-69.sslip.io/health/ready")
                   try:
                       deployed_commit = json.loads(deployment_body).get("commit", "")
                   except (json.JSONDecodeError, AttributeError):
@@ -450,7 +450,7 @@ jobs:
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-          printf '%s' 'https://194-226-126-233.sslip.io' \
+          printf '%s' 'https://37-140-195-69.sslip.io' \
             | npx wrangler@4 pages secret put KOYEB_API_ORIGIN --project-name bankrotai
       - name: Preserve sanitized DNS evidence
         if: always()
@@ -731,7 +731,7 @@ jobs:
           for attempt in $(seq 1 720); do
             STAGED_SHA="$(curl --fail --silent --show-error --max-time 20 \
               -H 'Cache-Control: no-cache' \
-              https://194-226-126-233.sslip.io/deployment.json 2>/dev/null \
+              https://37-140-195-69.sslip.io/deployment.json 2>/dev/null \
               | python -c 'import json,sys; print(json.load(sys.stdin).get("commit", ""))' 2>/dev/null || true)"
             if test "$STAGED_SHA" = "$GITHUB_SHA"; then
               break
@@ -745,9 +745,9 @@ jobs:
           consecutive_successes=0
           for stability_attempt in $(seq 1 40); do
             live_status="$(curl --silent --show-error --connect-timeout 3 --max-time 20 \
-              -o /dev/null -w '%{http_code}' https://194-226-126-233.sslip.io/health/live || true)"
+              -o /dev/null -w '%{http_code}' https://37-140-195-69.sslip.io/health/live || true)"
             ready_status="$(curl --silent --show-error --connect-timeout 3 --max-time 30 \
-              -o /dev/null -w '%{http_code}' https://194-226-126-233.sslip.io/health/ready || true)"
+              -o /dev/null -w '%{http_code}' https://37-140-195-69.sslip.io/health/ready || true)"
             if test "$live_status" = "200" && test "$ready_status" = "200"; then
               consecutive_successes=$((consecutive_successes + 1))
             else
@@ -773,7 +773,7 @@ jobs:
               -H 'Content-Type: application/json' \
               -c "$RUNNER_TEMP/home-primary.cookies" \
               --data "$LOGIN_PAYLOAD" \
-              https://194-226-126-233.sslip.io/api/auth/login >/dev/null; then
+              https://37-140-195-69.sslip.io/api/auth/login >/dev/null; then
               login_ok="yes"
               break
             fi
@@ -790,7 +790,7 @@ jobs:
             DATASET_JSON="$(curl --fail --silent --show-error --max-time 30 \
               -H "X-API-Key: $KOYEB_SERVICE_KEY" \
               -b "$RUNNER_TEMP/home-primary.cookies" \
-              https://194-226-126-233.sslip.io/api/map/datasets/current || true)"
+              https://37-140-195-69.sslip.io/api/map/datasets/current || true)"
             DATASET_READY="no"
             if test -n "$DATASET_JSON"; then
               DATASET_READY="$(printf '%s' "$DATASET_JSON" | python -c 'import json,os,sys; d=json.load(sys.stdin); v=str(d.get("version","")); r=os.environ["MAP_DATASET_REVISION"]; layout=d.get("object_store_layout"); revision_ok=(v.endswith(f"-{r}-bundle-s3") if layout=="regional-bundles-v1" else (v.endswith(f"-{r}-s3") and not v.endswith("-bundle-s3"))); print("yes" if v and revision_ok and d.get("point_count",0)>0 and d.get("tile_count",0)>0 and d.get("published_at") and d.get("tile_source")=="regru-s3" and ((layout=="regional-bundles-v1" and d.get("bundle_root_url") and d.get("bundle_manifest_url")) or (layout!="regional-bundles-v1" and d.get("tile_base_url"))) else "no")' 2>/dev/null || printf 'no')"

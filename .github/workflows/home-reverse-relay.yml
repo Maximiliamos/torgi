@@ -14,11 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SSH_HOST: 194.226.126.233
+  SSH_HOST: 37.140.195.69
   SSH_PORT: "2222"
   WSTUNNEL_VERSION: "10.7.0"
-  WSS_HOSTNAME: relay.194-226-126-233.sslip.io
-  PUBLIC_RELAY_HOSTNAME: home-relay.194-226-126-233.sslip.io
+  WSS_HOSTNAME: relay.37-140-195-69.sslip.io
+  PUBLIC_RELAY_HOSTNAME: home-relay.37-140-195-69.sslip.io
 
 jobs:
   configure-server:
@@ -131,7 +131,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $destination = '194.226.126.233/32'
+          $destination = '37.140.195.69/32'
           $physicalIndexes = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty ifIndex)
           $candidates = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore | Where-Object {
             $_.NextHop -ne '0.0.0.0' -and $physicalIndexes -contains $_.InterfaceIndex
@@ -141,12 +141,12 @@ jobs:
           if ($candidates.Count -eq 0) { throw 'No active physical IPv4 default route is available for the REG.RU relay' }
           $uplink = $candidates[0]
           $persistent = @(Get-CimInstance Win32_IP4PersistedRouteTable | Where-Object {
-            $_.Destination -eq '194.226.126.233' -and $_.Mask -eq '255.255.255.255'
+            $_.Destination -eq '37.140.195.69' -and $_.Mask -eq '255.255.255.255'
           })
           $matching = @($persistent | Where-Object { $_.NextHop -eq $uplink.NextHop })
           if ($matching.Count -ne 1 -or $persistent.Count -ne 1) {
-            & route.exe delete 194.226.126.233 2>$null | Out-Null
-            & route.exe -p add 194.226.126.233 mask 255.255.255.255 $uplink.NextHop metric 1 if $uplink.InterfaceIndex | Out-Null
+            & route.exe delete 37.140.195.69 2>$null | Out-Null
+            & route.exe -p add 37.140.195.69 mask 255.255.255.255 $uplink.NextHop metric 1 if $uplink.InterfaceIndex | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not install the persistent REG.RU relay route' }
           }
           $selected = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix $destination -PolicyStore ActiveStore | Where-Object { $_.InterfaceIndex -eq $uplink.InterfaceIndex -and $_.NextHop -eq $uplink.NextHop }
@@ -186,9 +186,9 @@ jobs:
           $binary = Join-Path $root 'wstunnel.exe'
           $headers = Join-Path $root 'relay-headers.txt'
           $log = Join-Path $root 'relay-wss.log'
-          $relayProbe = 'https://home-relay.194-226-126-233.sslip.io/health/live'
+          $relayProbe = 'https://home-relay.37-140-195-69.sslip.io/health/live'
           $reverseMapping = 'tcp://0.0.0.0:18080:127.0.0.1:18000'
-          $relayUrl = 'wss://relay.194-226-126-233.sslip.io'
+          $relayUrl = 'wss://relay.37-140-195-69.sslip.io'
           $connectionMinIdle = '5'
           $env:NO_COLOR = 'true'
           function ConvertTo-CommandLineArguments {
@@ -279,7 +279,7 @@ jobs:
           if ($remaining.Count -gt 0) {
             throw "Matching wstunnel connector(s) did not exit within the bounded restart window: $($remaining.ProcessId -join ',')"
           }
-          $args = @('client','--log-lvl','INFO','--http-headers-file',$headers,'--websocket-ping-frequency','15s','--connection-min-idle','5','-R','tcp://0.0.0.0:18080:127.0.0.1:18000','wss://relay.194-226-126-233.sslip.io')
+          $args = @('client','--log-lvl','INFO','--http-headers-file',$headers,'--websocket-ping-frequency','15s','--connection-min-idle','5','-R','tcp://0.0.0.0:18080:127.0.0.1:18000','wss://relay.37-140-195-69.sslip.io')
           Start-Process -FilePath $binary -ArgumentList $args -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden
           $lastDiagnostic = 'new connector did not report a health sample'
           for ($attempt = 1; $attempt -le 4; $attempt++) {
@@ -297,7 +297,7 @@ jobs:
           $runnerOwnedConnectors = @(Get-CimInstance Win32_Process -Filter "Name = 'wstunnel.exe'" | Where-Object {
             $commandLine = [string] $_.CommandLine
             $commandLine.Contains('tcp://0.0.0.0:18080:127.0.0.1:18000') -and
-              $commandLine.Contains('wss://relay.194-226-126-233.sslip.io')
+              $commandLine.Contains('wss://relay.37-140-195-69.sslip.io')
           })
           $runnerOwnedConnectors | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop }
           $retirementDeadline = (Get-Date).AddSeconds(10)
@@ -569,7 +569,7 @@ jobs:
           for ($attempt = 1; $attempt -le 10; $attempt++) {
             $process = @(Get-Process -Name 'wstunnel' -ErrorAction SilentlyContinue)
             $local = Get-HttpProbe 'http://127.0.0.1:18000/health/live'
-            $public = Get-HttpProbe 'https://home-relay.194-226-126-233.sslip.io/health/live'
+            $public = Get-HttpProbe 'https://home-relay.37-140-195-69.sslip.io/health/live'
             $pids = $process.Id -join ','
             $lastDiagnostic = "attempt $attempt/10: wstunnel count=$($process.Count) pids=$pids; local status=$($local.Status) curlExit=$($local.ExitCode); public status=$($public.Status) curlExit=$($public.ExitCode)"
             Write-Host $lastDiagnostic

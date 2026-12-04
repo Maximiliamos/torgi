@@ -79,7 +79,7 @@ docker logs --timestamps --since 30m bankrotai-home-secondary 2>&1 | Select-Obje
 Write-Host '=== relay process and watchdog ==='
 Get-CimInstance Win32_Process -Filter "Name = 'wstunnel.exe'" | ForEach-Object {
     $argsText = [string]$_.CommandLine
-    $mode = if ($argsText.Contains('tcp://0.0.0.0:18080:127.0.0.1:18000') -and $argsText.Contains('wss://relay.194-226-126-233.sslip.io')) { 'expected' } else { 'other' }
+    $mode = if ($argsText.Contains('tcp://0.0.0.0:18080:127.0.0.1:18000') -and $argsText.Contains('wss://relay.37-140-195-69.sslip.io')) { 'expected' } else { 'other' }
     Write-Host "wstunnel pid=$($_.ProcessId) mode=$mode"
 }
 foreach ($taskName in @('BankrotAI Home WSS Relay', 'BankrotAI Home Reverse Relay')) {
@@ -89,7 +89,7 @@ foreach ($taskName in @('BankrotAI Home WSS Relay', 'BankrotAI Home Reverse Rela
         Write-Host "task=$taskName state=$($task.State) lastRun=$($info.LastRunTime.ToString('o')) result=$($info.LastTaskResult)"
     }
 }
-Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '194.226.126.233/32' -ErrorAction SilentlyContinue | ForEach-Object {
+Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '37.140.195.69/32' -ErrorAction SilentlyContinue | ForEach-Object {
     Write-Host "route destination=$($_.DestinationPrefix) interface=$($_.InterfaceIndex) nextHop=$($_.NextHop) metric=$($_.RouteMetric)"
 }
 
@@ -107,6 +107,6 @@ foreach ($file in @('relay-wss.log', 'relay-wss.log.err')) {
 
 Write-Host '=== public relay sample ==='
 foreach ($attempt in 1..3) {
-    $status = & curl.exe -sS --connect-timeout 3 --max-time 10 -o NUL -w '%{http_code} duration=%{time_total}' 'https://home-relay.194-226-126-233.sslip.io/health/live' 2>$null
+    $status = & curl.exe -sS --connect-timeout 3 --max-time 10 -o NUL -w '%{http_code} duration=%{time_total}' 'https://home-relay.37-140-195-69.sslip.io/health/live' 2>$null
     Write-Host "attempt=$attempt status=$status curlExit=$LASTEXITCODE"
 }

@@ -4,6 +4,17 @@
 [Phase 3 backup/recovery](phase3-lite-recovery.md) and [production configuration](production-configuration.md).
 Historical Neon deployment guides and dated release reports are not current runbooks.
 
+## Replacement REG.RU origin (2026-12-04)
+
+The provider deleted `Gray Plumbum` (#7792321, `194.226.126.233`) on
+2026-11-28 after insufficient funds. Its replacement is `sterdez-origin`
+(#8444559, `37.140.195.69`, Ubuntu 24.04 LTS). Deployment, relay, DNS cutover
+and Cloudflare API origin configuration must target the replacement address.
+The authoritative Home PostgreSQL database remains on the Windows host.
+Changing these configuration files alone does not establish a successful
+production recovery: bootstrap the replacement, verify the authenticated Home
+relay and WEB release, then cut over DNS and run public acceptance checks.
+
 ## Data authority and web delivery
 
 - **Home Windows origin** is the single authoritative running PostgreSQL database and

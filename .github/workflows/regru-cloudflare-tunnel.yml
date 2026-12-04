@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      SSH_HOST: 194.226.126.233
+      SSH_HOST: 37.140.195.69
       SSH_PORT: "2222"
     steps:
       - name: Prepare SSH identity
