@@ -296,7 +296,11 @@ test("real production auth, registry, sources, GEO, images and source links", as
     "/api/cadastre/search?query=76%3A17%3A010101%3A20019",
   );
   expect(cadastre.status).toBe(200);
-  expect(cadastre.body).toHaveProperty("cadastral_number");
+  expect(cadastre.body).toMatchObject({
+    kind: "object",
+    query: "76:17:010101:20019",
+    object: { cadastral_number: "76:17:010101:20019" },
+  });
 
   await page.getByRole("button", { name: "Карта", exact: true }).click();
   const mapFrame = page.locator('iframe[title="Яндекс.Карта лотов"]');
