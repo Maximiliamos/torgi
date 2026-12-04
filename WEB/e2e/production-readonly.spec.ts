@@ -320,7 +320,8 @@ test("real production auth, registry, sources, GEO, images and source links", as
   await page.getByRole("button", { name: "Сделка", exact: true }).click();
   await expect(page.getByText("Работа со сделкой")).toBeVisible();
   await page.getByRole("button", { name: "Надёжность", exact: true }).click();
-  await expect(page.getByText("Состояние источников")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("table", { name: "Состояние источников" }))
+    .toBeVisible({ timeout: 30_000 });
 
   const logoutResponse = page.waitForResponse(
     (response) => response.url().endsWith("/api/auth/logout") && response.request().method() === "POST",
