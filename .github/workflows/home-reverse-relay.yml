@@ -15,7 +15,7 @@ concurrency:
 
 env:
   SSH_HOST: 37.140.195.69
-  SSH_PORT: "2222"
+  SSH_PORT: "22"
   WSTUNNEL_VERSION: "10.7.0"
   WSS_HOSTNAME: relay.37-140-195-69.sslip.io
   PUBLIC_RELAY_HOSTNAME: home-relay.37-140-195-69.sslip.io

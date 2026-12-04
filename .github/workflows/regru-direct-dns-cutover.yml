@@ -25,7 +25,7 @@ env:
   EXPECTED_ZONE_ID: 2d8fea3305ff3d74777d7fa0a1d9bdb0
   DIRECT_ORIGIN_IP: 37.140.195.69
   DIRECT_ORIGIN_HOST: 37-140-195-69.sslip.io
-  SSH_PORT: "2222"
+  SSH_PORT: "22"
 
 jobs:
   direct-dns:
