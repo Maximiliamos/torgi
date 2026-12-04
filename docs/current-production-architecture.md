@@ -1,4 +1,4 @@
-# Current STERDEZ production architecture (2026-10-08)
+# Current STERDEZ production architecture (2026-12-04)
 
 **Canonical operational overview.** Use this with [Phase 4 operations](phase4-lite-operations.md),
 [Phase 3 backup/recovery](phase3-lite-recovery.md) and [production configuration](production-configuration.md).
@@ -11,6 +11,14 @@ The provider deleted `Gray Plumbum` (#7792321, `194.226.126.233`) on
 (#8444559, `37.140.195.69`, Ubuntu 24.04 LTS). Deployment, relay, DNS cutover
 and Cloudflare API origin configuration must target the replacement address.
 The authoritative Home PostgreSQL database remains on the Windows host.
+Use the standard SSH listener on port 22: the hosted GitHub runner can reach
+this listener, while its connection to port 2222 timed out.
+
+The former S3 access key returns `InvalidAccessKeyId`, and the current public
+manifest returns HTTP 404. `MAP_OBJECT_STORE_ENABLED` is disabled during
+recovery so the API serves the retained map tiles from Home PostgreSQL.
+Do not re-enable S3 until valid credentials, a readable manifest and browser
+CORS have been verified.
 Changing these configuration files alone does not establish a successful
 production recovery: bootstrap the replacement, verify the authenticated Home
 relay and WEB release, then cut over DNS and run public acceptance checks.
@@ -22,9 +30,10 @@ relay and WEB release, then cut over DNS and run public acceptance checks.
 - **REG.RU** provides public API routing and immutable object storage for published
   regional S3 map bundles/manifests; it is **not** an independently restorable
   production PostgreSQL replica. Home→REG.RU currently uses WSS/wstunnel relay.
-- **Cloudflare** hosts the public WEB/edge path for `sterdez.online`.
-  WEB can remain visible while Home is unavailable, but ingestion, GEO and many
-  API operations cannot be considered healthy or fresh.
+- **Cloudflare** manages DNS and the alternate WEB/edge deployment. Canonical
+  DNS currently points directly at the REG.RU VPS, which serves WEB through
+  Caddy. WEB can remain visible while Home is unavailable, but ingestion, GEO
+  and API operations still require the authoritative Home origin.
 - On publication, a MapDataset version must pass DB→dataset→S3 quality checks
   and be atomically promoted; a failed build must leave the last verified
   map release intact. The dedicated P1/P11 workflows are the production

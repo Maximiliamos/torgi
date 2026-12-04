@@ -24,8 +24,8 @@ env:
   SSH_HOST: 37.140.195.69
   # Port 443 is owned by Caddy after the initial bootstrap. Ongoing deploys
   # must use the dedicated SSH listener configured on the server.
-  SSH_BOOTSTRAP_PORT: "2222"
-  SSH_DEPLOY_PORT: "2222"
+  SSH_BOOTSTRAP_PORT: "22"
+  SSH_DEPLOY_PORT: "22"
   API_HOSTNAME: 37-140-195-69.sslip.io
   HOME_RELAY_HOSTNAME: home-relay.37-140-195-69.sslip.io
   WSS_HOSTNAME: relay.37-140-195-69.sslip.io
@@ -38,7 +38,7 @@ jobs:
     environment: production
     env:
       SSH_HOST: 37.140.195.69
-      SSH_PORT: "2222"
+      SSH_PORT: "22"
     steps:
       - name: Prepare SSH identity
         env:

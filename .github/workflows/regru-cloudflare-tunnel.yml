@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 15
     env:
       SSH_HOST: 37.140.195.69
-      SSH_PORT: "2222"
+      SSH_PORT: "22"
     steps:
       - name: Prepare SSH identity
         env:
