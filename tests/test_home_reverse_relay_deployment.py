@@ -10,7 +10,7 @@ CLOUDFLARE_WORKFLOW = ROOT / ".github" / "workflows" / "cloudflare-edge-deploy.y
 
 def test_home_relay_uses_wss_443_instead_of_raw_ssh() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "wss://relay.194-226-126-233.sslip.io" in workflow
+    assert "wss://relay.37-140-195-69.sslip.io" in workflow
     assert "tcp://0.0.0.0:18080:127.0.0.1:18000" in workflow
 
 
@@ -47,11 +47,11 @@ def test_home_relay_has_watchdog_and_public_stability_gate() -> None:
 def test_home_relay_bypasses_the_workstation_vpn_for_regru_only() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "Pin REG.RU relay outside the workstation VPN" in workflow
-    assert "$destination = '194.226.126.233/32'" in workflow
+    assert "$destination = '37.140.195.69/32'" in workflow
     assert "Get-NetAdapter -Physical" in workflow
     assert "DestinationPrefix '0.0.0.0/0'" in workflow
     assert "Get-CimInstance Win32_IP4PersistedRouteTable" in workflow
-    assert "route.exe -p add 194.226.126.233 mask 255.255.255.255" in workflow
+    assert "route.exe -p add 37.140.195.69 mask 255.255.255.255" in workflow
     assert "PolicyStore ActiveStore" in workflow
     assert "REG.RU relay route did not converge on the physical uplink" in workflow
 
@@ -82,7 +82,7 @@ def test_production_functional_gate_can_target_the_direct_regru_origin() -> None
 
 def test_regular_regru_deploy_preserves_wss_ingress() -> None:
     workflow = REGRU_WORKFLOW.read_text(encoding="utf-8")
-    assert "WSS_HOSTNAME: relay.194-226-126-233.sslip.io" in workflow
+    assert "WSS_HOSTNAME: relay.37-140-195-69.sslip.io" in workflow
     assert "WSS_HOSTNAME='$WSS_HOSTNAME' bash -s" in workflow
     assert len(re.findall(r"^\s*\$\{WSS_HOSTNAME\} \{", workflow, re.MULTILINE)) == 1
     assert re.search(
@@ -167,7 +167,7 @@ def test_production_web_builds_require_the_yandex_maps_key() -> None:
 def test_api_proxy_promotes_home_relay_and_keeps_legacy_read_fallback() -> None:
     config = (ROOT / "WEB" / "api-proxy" / "wrangler.jsonc").read_text(encoding="utf-8")
     worker = (ROOT / "WEB" / "api-proxy" / "worker.mjs").read_text(encoding="utf-8")
-    assert '"PRIMARY_API_ORIGIN": "https://home-relay.194-226-126-233.sslip.io"' in config
-    assert '"SECONDARY_API_ORIGIN": "https://194-226-126-233.sslip.io"' in config
-    assert 'DEFAULT_PRIMARY_ORIGIN = "https://home-relay.194-226-126-233.sslip.io"' in worker
+    assert '"PRIMARY_API_ORIGIN": "https://home-relay.37-140-195-69.sslip.io"' in config
+    assert '"SECONDARY_API_ORIGIN": "https://37-140-195-69.sslip.io"' in config
+    assert 'DEFAULT_PRIMARY_ORIGIN = "https://home-relay.37-140-195-69.sslip.io"' in worker
     assert "const fallbackOrigin = SAFE_METHODS.has(request.method)" in worker
