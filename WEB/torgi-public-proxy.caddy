@@ -1,0 +1,28 @@
+# Home uses this read-only gateway when the canonical API bypasses Cloudflare.
+handle /__public-source/torgi* {
+    route {
+        @torgi_public_read {
+            method GET HEAD
+            path /__public-source/torgi/new/api/public/* /__public-source/torgi/new/public/*
+        }
+        handle @torgi_public_read {
+            uri strip_prefix /__public-source/torgi
+            header Cache-Control "no-store"
+            reverse_proxy https://torgi.gov.ru {
+                header_up Host torgi.gov.ru
+                header_up -Cookie
+                header_up -Authorization
+                header_up -X-API-Key
+                header_down -Set-Cookie
+                transport http {
+                    dial_timeout 3s
+                    response_header_timeout 6s
+                    tls_timeout 4s
+                    tls_server_name torgi.gov.ru
+                    tls_trust_pool file /etc/caddy/authorities/russian_trusted_root_ca.crt /etc/caddy/authorities/russian_trusted_sub_ca.crt /etc/caddy/authorities/russian_trusted_sub_ca_2024.crt
+                }
+            }
+        }
+        respond "Not Found" 404
+    }
+}
