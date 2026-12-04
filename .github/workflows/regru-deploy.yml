@@ -395,6 +395,15 @@ jobs:
             -p "$SSH_DEPLOY_PORT" "root@$SSH_HOST" \
             'install -d -m 700 /opt/bankrotai; base64 -d > /opt/bankrotai/caddy.env; chmod 600 /opt/bankrotai/caddy.env'
 
+          ssh -i "$HOME/.ssh/regru_deploy" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts.deploy" -p "$SSH_DEPLOY_PORT" \
+            "root@$SSH_HOST" 'install -d -m 755 /opt/bankrotai/certs'
+          scp -i "$HOME/.ssh/regru_deploy" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts.deploy" -P "$SSH_DEPLOY_PORT" \
+            certs/russian_trusted_root_ca.crt certs/russian_trusted_sub_ca.crt \
+            certs/russian_trusted_sub_ca_2024.crt WEB/torgi-public-proxy.caddy \
+            "root@$SSH_HOST:/opt/bankrotai/certs/"
+
           scp \
             -i "$HOME/.ssh/regru_deploy" \
             -o BatchMode=yes \
@@ -426,6 +435,7 @@ jobs:
           cat > /opt/bankrotai/Caddyfile.next <<CADDY
           ${API_HOSTNAME}, sterdez.online, www.sterdez.online, api.sterdez.online {
             encode zstd gzip
+            import /etc/caddy/authorities/torgi-public-proxy.caddy
 
             @backend path /api /api/* /health /health/*
             handle @backend {
@@ -507,6 +517,7 @@ jobs:
           docker run --rm \
             --env-file /opt/bankrotai/caddy.env \
             -v /opt/bankrotai/Caddyfile.next:/etc/caddy/Caddyfile:ro \
+            -v /opt/bankrotai/certs:/etc/caddy/authorities:ro \
             caddy:2-alpine \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           docker network inspect bankrotai >/dev/null 2>&1 || docker network create bankrotai
@@ -528,7 +539,7 @@ jobs:
               --name bankrotai-caddy --restart unless-stopped --network bankrotai \
               --add-host host.docker.internal:host-gateway \
               --env-file /opt/bankrotai/caddy.env -p 80:80 -p 443:443 \
-              -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro \
+              -v /opt/bankrotai/certs:/etc/caddy/authorities:ro -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro \
               -v /opt/bankrotai/web:/srv:ro \
               -v bankrotai_caddy_data:/data -v bankrotai_caddy_config:/config \
               caddy:2-alpine >/dev/null
@@ -543,7 +554,7 @@ jobs:
             --env-file /opt/bankrotai/caddy.env \
             -p 80:80 \
             -p 443:443 \
-            -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro \
+            -v /opt/bankrotai/certs:/etc/caddy/authorities:ro -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro \
             -v /opt/bankrotai/web:/srv:ro \
             -v bankrotai_caddy_data:/data \
             -v bankrotai_caddy_config:/config \

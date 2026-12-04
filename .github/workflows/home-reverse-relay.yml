@@ -101,13 +101,13 @@ jobs:
           sed -i -E "s#reverse_proxy [^ ]+:18081#reverse_proxy bankrotai-wstunnel:18081#g" /opt/bankrotai/Caddyfile
           sed -i -E "s#reverse_proxy [^ ]+:18080#reverse_proxy bankrotai-wstunnel:18080#g" /opt/bankrotai/Caddyfile
           docker run --rm --env-file /opt/bankrotai/caddy.env \
-            -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2-alpine \
+            -v /opt/bankrotai/certs:/etc/caddy/authorities:ro -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2-alpine \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           docker rm -f bankrotai-caddy >/dev/null 2>&1 || true
           docker run -d --name bankrotai-caddy --restart unless-stopped --network bankrotai \
             --add-host host.docker.internal:host-gateway --env-file /opt/bankrotai/caddy.env \
             -p 80:80 -p 443:443 \
-            -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro -v /opt/bankrotai/web:/srv:ro \
+            -v /opt/bankrotai/certs:/etc/caddy/authorities:ro -v /opt/bankrotai/Caddyfile:/etc/caddy/Caddyfile:ro -v /opt/bankrotai/web:/srv:ro \
             -v bankrotai_caddy_data:/data -v bankrotai_caddy_config:/config caddy:2-alpine
           sleep 3
           if ! docker exec bankrotai-caddy sh -c "wget -S -O /dev/null http://bankrotai-wstunnel:18081/ 2>&1 | grep -F 'HTTP/'"; then
