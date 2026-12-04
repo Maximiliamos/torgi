@@ -92,6 +92,13 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.functional_audit
         working-directory: WEB
         run: npx playwright test e2e/production-readonly.spec.ts
+      - name: Verify live database map fallback
+        if: ${{ !inputs.functional_audit && vars.MAP_OBJECT_STORE_ENABLED != 'true' }}
+        working-directory: WEB
+        env:
+          E2E_PRODUCTION_AUDIT: "1"
+          E2E_MAP_S3_ENABLED: "false"
+        run: npx playwright test e2e/production-map-availability.spec.ts --grep 'filtered map|API map' --workers=1
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
