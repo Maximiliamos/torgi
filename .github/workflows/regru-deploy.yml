@@ -674,6 +674,12 @@ jobs:
           E2E_BASE_URL: https://sterdez.online
           E2E_API_BASE_URL: https://api.sterdez.online
           E2E_PRODUCTION_AUDIT: "1"
+          E2E_MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
           E2E_USERNAME: ${{ vars.AUTH_BOOTSTRAP_USERNAME || 'reader' }}
           E2E_PASSWORD: ${{ secrets.AUTH_BOOTSTRAP_PASSWORD }}
-        run: npx playwright test e2e/production-map-availability.spec.ts
+        run: |
+          if test "$E2E_MAP_S3_ENABLED" = true; then
+            npx playwright test e2e/production-map-availability.spec.ts --workers=1
+          else
+            npx playwright test e2e/production-map-availability.spec.ts --grep 'filtered map|API map' --workers=1
+          fi

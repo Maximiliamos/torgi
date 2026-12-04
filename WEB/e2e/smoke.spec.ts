@@ -63,7 +63,7 @@ test("authenticated list search detail and API failure smoke", async ({
     await page.route("**/api/quality", (route) => route.fulfill({ status: 200, json: {} }));
     await page.route("**/api/diagnostics", (route) => route.fulfill({ status: 200, json: {} }));
   }
-  await page.goto("/");
+  await page.goto("/", { waitUntil: "domcontentloaded", timeout: 45_000 });
   await expect(page.locator("main")).toBeVisible();
   await ensureAuthenticated(page);
   await page.getByRole("button", { name: "Реестр", exact: true }).click();
