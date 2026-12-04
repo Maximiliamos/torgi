@@ -296,7 +296,11 @@ test("real production auth, registry, sources, GEO, images and source links", as
     "/api/cadastre/search?query=76%3A17%3A010101%3A20019",
   );
   expect(cadastre.status).toBe(200);
-  expect(cadastre.body).toHaveProperty("cadastral_number");
+  expect(cadastre.body).toMatchObject({
+    kind: "object",
+    query: "76:17:010101:20019",
+    object: { cadastral_number: "76:17:010101:20019" },
+  });
 
   await page.getByRole("button", { name: "Карта", exact: true }).click();
   const mapFrame = page.locator('iframe[title="Яндекс.Карта лотов"]');
@@ -316,7 +320,8 @@ test("real production auth, registry, sources, GEO, images and source links", as
   await page.getByRole("button", { name: "Сделка", exact: true }).click();
   await expect(page.getByText("Работа со сделкой")).toBeVisible();
   await page.getByRole("button", { name: "Надёжность", exact: true }).click();
-  await expect(page.getByText("Состояние источников")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("table", { name: "Состояние источников" }))
+    .toBeVisible({ timeout: 30_000 });
 
   const logoutResponse = page.waitForResponse(
     (response) => response.url().endsWith("/api/auth/logout") && response.request().method() === "POST",

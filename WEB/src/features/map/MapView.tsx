@@ -1319,7 +1319,7 @@ export function MapView({
   const [loading, setLoading] = React.useState(false);
   const [isAdmin, setIsAdmin] = React.useState(false);
   const [qaMode, setQaMode] = React.useState(false);
-  const qa = useEtpQa(isAdmin);
+  const qa = useEtpQa(isAdmin && qaMode);
   const [cadQuery, setCadQuery] = React.useState("");
   const [cadSearch, setCadSearch] = React.useState<CadastreSearchResponse | null>(null);
   const [cad, setCad] = React.useState<CadastreObject | null>(null);
