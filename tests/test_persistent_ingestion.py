@@ -2039,3 +2039,28 @@ def test_fedresurs_blocked_run_keeps_existing_rate_limit_cooldown(sessions, monk
         after = source_resilience_status(session, "fedresurs.ru")
         assert after["circuit_state"] == "open"
         assert after["circuit_open_until"] == before["circuit_open_until"]
+
+
+@pytest.mark.parametrize(("description", "code"), [
+    ("Земельный участок, кадастровый номер 81:01:0000001:10", "59"),
+    ("Квартира, Ярославская область, г. Ярославль, ул. Свободы, д. 1", "76"),
+])
+def test_fedresurs_public_asset_region_reaches_both_database_projections(sessions, monkeypatch, description, code):
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    incoming = FedresursBiddingsConnector._normalize(
+        "0bfb1414-f35a-4333-90b1-4cc43f356eee", {}, {},
+        {"number": 1, "tradeObject": description, "startPrice": 100,
+         "status": {"code": "BiddingDeclared"}},
+    )
+    service = NationwideIngestionService(sessions, connector_factory=lambda _: FakeConnector([[incoming]]))
+    run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+    output = asyncio.run(service.run(run_id, (SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),)))
+    assert output["status"] == "success"
+    with sessions() as session:
+        source = session.scalars(select(SourceLot)).one()
+        projected = session.scalars(select(ProcessedLot)).one()
+        assert source.region_code == projected.region_code == code
+        assert projected.region_name == incoming.region_name

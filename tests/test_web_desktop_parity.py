@@ -278,6 +278,12 @@ def test_fedresurs_public_search_passes_region_and_nested_cursor(monkeypatch) ->
     assert response.status_code == 200
     assert captured["region"] == "Республика Ингушетия"
     assert response.json()["meta"]["search_state"] == "running"
+    continued = client.get("/api/search/fedresurs", params={"page": 101, "cursor": "opaque"})
+    assert continued.status_code == 200
+    assert captured["cursor"] == "opaque"
+    assert client.get("/api/search/tbankrot", params={"page": 101}).status_code == 422
+    assert client.get("/api/search/fedresurs", params={"price_min": "inf"}).status_code == 422
+
 
 
 

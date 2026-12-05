@@ -691,7 +691,7 @@ async def search_auction_source(
     category: str = Query("", max_length=100),
     price_min: float | None = Query(None, ge=0),
     price_max: float | None = Query(None, ge=0),
-    page: int = Query(1, ge=1, le=100),
+    page: int = Query(1, ge=1, le=10_000),
     page_size: int = Query(20, ge=1, le=100),
     include_closed: bool = False,
     cursor: str | None = Query(None, max_length=100),
@@ -699,6 +699,8 @@ async def search_auction_source(
 ):
     """Search a public auction catalogue without mutating the local read model."""
 
+    if source != "fedresurs" and page > 100:
+        raise HTTPException(status_code=422, detail="page must be <= 100 for this source")
     if price_min is not None and price_max is not None and price_min > price_max:
         raise HTTPException(status_code=422, detail="price_min must be <= price_max")
     region_name = _normalize_public_region(region)

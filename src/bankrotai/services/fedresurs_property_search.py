@@ -21,7 +21,8 @@ from uuid import UUID
 
 from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector, FedresursPublicError
 from bankrotai.domain import NormalizedLot
-from bankrotai.regions import REGIONS_BY_CODE, normalize_region_code, region_code_from_cadastral_number, region_code_from_text
+from bankrotai.regions import REGIONS_BY_CODE, normalize_region_code
+from bankrotai.services.fedresurs_location import asset_region_codes
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ def resolve_property_region(client: FedresursBiddingsConnector, value: str) -> P
         raise ValueError("Не удалось определить регион местонахождения имущества")
     definition = REGIONS_BY_CODE[code]
     # Distinctive names find assets held by debtors registered elsewhere.
-    names = [definition.name.split("(")[0], *definition.aliases[:1]]
+    names = [definition.name.split("(")[0], *re.findall(r"\(([^)]+)\)", definition.name), *definition.aliases]
     terms: list[str] = []
     for candidate in names:
         term = re.sub(r"\b(?:Республика|область|край|автономная|автономный|округ|г)\b[.]?", " ", candidate, flags=re.I)
@@ -58,18 +59,6 @@ def resolve_property_region(client: FedresursBiddingsConnector, value: str) -> P
         if len(term) >= 4 and term.casefold() not in {x.casefold() for x in terms}:
             terms.append(term)
     return PropertyRegion(code, name, str(matched["code"]), tuple(terms))
-
-
-def asset_region_codes(lot: NormalizedLot) -> set[str]:
-    numbers = lot.raw_data.get("cadastral_numbers") or ([lot.cadastral_number] if lot.cadastral_number else [])
-    codes = {code for number in numbers if (code := region_code_from_cadastral_number(number))}
-    if codes:
-        return codes
-    # References to a court, organizer or viewing office are not asset location.
-    primary = re.split(r"ознакомлени|организатор торгов|арбитражн\w* суд|контактн|по предварительной записи", lot.description, maxsplit=1, flags=re.I)[0]
-    address = lot.address if lot.address and lot.address.casefold() in primary.casefold() else ""
-    code = region_code_from_text(address or primary[:700])
-    return {code} if code else set()
 
 
 def candidate_batches(client: FedresursBiddingsConnector, region: PropertyRegion | None, search: str, include_closed: bool, price_min: float | None, price_max: float | None) -> Iterator[tuple[list[NormalizedLot], int, int]]:

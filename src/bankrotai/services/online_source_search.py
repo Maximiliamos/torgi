@@ -43,6 +43,7 @@ async def search_fedresurs_public(
         raise HTTPException(status_code=422, detail="Fedresurs continuation requires a source cursor")
     from bankrotai.services.fedresurs_property_search import property_search_snapshot
     try:
+        FedresursBiddingsFilters(page_size=min(page_size, 15), price_min=price_min, price_max=price_max)
         return await asyncio.to_thread(
             property_search_snapshot, region=region, search=search, price_min=price_min,
             price_max=price_max, page_size=page_size, include_closed=include_closed,
