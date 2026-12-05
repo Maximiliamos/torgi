@@ -484,3 +484,23 @@ GitHub Actions запускается для push и pull request в `main`: Ruf
 - `GET` не предназначен для массовой синхронизации; используйте Celery endpoint и проверку статуса.
 - Домашний ПК остаётся основной точкой выполнения PostgreSQL/Redis/Photon/workers; при его полном отключении публичный WEB и уже опубликованные S3 map bundles могут оставаться доступными, но ingest/GEO/map refresh и основная API-функциональность не обновляются.
 - Текущий REG.RU secondary route не следует считать независимой disaster-recovery копией production БД.
+
+
+### Fedresurs bulk-access safety / production acceptance
+
+Public catalogue diagnostics showed HTTP 403 during the later read-only probe.
+Automatic background ingestion is fail-closed until the operator confirms
+permitted automated access and its rate budget. Set the worker environment
+`FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT` to the UTC ISO-8601 time of that
+confirmation; do not set it solely to suppress a provider refusal. A subsequent
+401/403 records a durable refusal and requires renewed confirmation. A failed
+scheduled preflight prevents a second request during the same run. The source
+retains committed resume checkpoints, does not archive missing records, and
+does not disable healthy peers merely because bulk access has not been approved.
+The interactive catalogue remains independent of automatic bulk ingestion.
+No paid API or new infrastructure is introduced.
+
+Regional completion and skipped overlapping procedure counts are recorded in
+source checkpoints. A successful scan of the selected region scope does not
+prove all national records or a 12-hour freshness SLA. Map source stage is
+promoted only after persisted active records and a successful regional walk.

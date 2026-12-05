@@ -397,6 +397,20 @@ class NationwideIngestionService:
         connector = self.connector_factory(spec.source_id)
         self._upsert_source_run(run_id, result, started_at=started)
         try:
+            if spec.source_id == "fedresurs.ru":
+                from bankrotai.services.fedresurs_access import automatic_access_error
+                from bankrotai.services.ingestion_incremental import filter_signature, resume_checkpoint_for_source
+
+                result.filter_signature = filter_signature(spec)
+                if spec.resume_from_checkpoint:
+                    prior = resume_checkpoint_for_source(self.session_factory, run_id, spec.source_id, result.filter_signature)
+                    if prior:
+                        committed_cursor = prior["resume_cursor"]
+                        committed_checkpoint = prior["connector_checkpoint"]
+                with self.session_factory() as session:
+                    access_error = automatic_access_error(session, run_id)
+                if access_error:
+                    raise RuntimeError(access_error)
             discovery_started = time.perf_counter()
             prepared = await self._await_with_lease_heartbeat(
                 run_id, connector.prepare_catalogue(spec.filters),

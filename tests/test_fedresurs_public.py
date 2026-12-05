@@ -52,7 +52,7 @@ class Session:
         self.lots = [deepcopy(LOT)] if lots is None else lots
         self.calls = []
 
-    def get(self, url, *, params=None, headers, timeout):
+    def get(self, url, *, params=None, headers, timeout, allow_redirects=False):
         self.calls.append((url, params, headers))
         assert "Authorization" not in headers
         if url.endswith("/reference-book/regions"):
@@ -290,3 +290,32 @@ def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
     page = asyncio.run(client.search(filters))
     assert page.metadata["continuation_required"] is True
     assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429])
+def test_access_refusal_and_redirect_stop_before_next_request(status):
+    session = Session()
+    calls = []
+
+    def refused(*args, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["allow_redirects"] is False
+        return Response({}, status)
+
+    session.get = refused
+    with pytest.raises(FedresursPublicError, match="access_limited|HTTP"):
+        asyncio.run(connector(session).search(FedresursBiddingsFilters()))
+    assert len(calls) == 1
+
+
+def test_unknown_auction_type_does_not_claim_current_price():
+    row = {**LOT, "status": {"code": "ApplicationSessionStarted"}}
+    assert FedresursBiddingsConnector._normalize(GUID, {}, {}, row).current_price is None
+
+
+def test_explicit_current_price_is_not_replaced_by_initial():
+    row = {**LOT, "currentPrice": 420000, "status": {"code": "ApplicationSessionStarted"}}
+    lot = FedresursBiddingsConnector._normalize(GUID, {}, {**CARD, "type": {"code": "PublicOffer"}}, row)
+    assert lot.start_price == 858600
+    assert lot.current_price == 420000
+    assert lot.raw_data["current_price_evidence"] == "explicit_lot_field"

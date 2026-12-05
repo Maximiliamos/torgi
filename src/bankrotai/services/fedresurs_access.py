@@ -1,0 +1,41 @@
+"""Fail closed on public-source access refusal; do not block other sources."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from bankrotai.db import LotSyncRun, SourceHealthState
+from bankrotai.services.incremental_detail_cache import parse_timestamp
+
+SOURCE = "fedresurs.ru"
+APPROVAL_ENV = "FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT"
+
+
+def automatic_access_error(session: Session, run_id: str | None = None) -> str | None:
+    # A public website responding once is not permission for a nationwide
+    # automated sweep. Set this timestamp only after confirming permission and
+    # the allowed request budget with the operator. No account or paid API required
+    # by the code, and no automatic reset after a provider refusal.
+    approved = parse_timestamp(os.environ.get(APPROVAL_ENV))
+    now = datetime.now(timezone.utc)
+    if approved is None or approved > now:
+        return "Fedresurs access_limited: automatic bulk access not approved"
+    state = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == SOURCE))
+    metadata: dict[str, Any] = dict(state.metadata_json or {}) if state is not None else {}
+    refused = parse_timestamp(metadata.get("fedresurs_access_refused_at"))
+    if refused is not None and approved <= refused:
+        return "Fedresurs access_limited: provider refused access; renewed operator approval required"
+    retry_at = parse_timestamp(metadata.get("next_retry_at"))
+    if metadata.get("last_error_category") == "http_429" and retry_at and retry_at > now:
+        return f"Fedresurs HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
+    if run_id:
+        run = session.get(LotSyncRun, run_id)
+        checkpoint = dict(run.checkpoint_json or {}) if run is not None else {}
+        evidence = (checkpoint.get("preflight") or {}).get("results", {}).get(SOURCE)
+        if isinstance(evidence, dict) and not evidence.get("success"):
+            return str(evidence.get("error") or evidence.get("message") or "Fedresurs preflight failed")[:500]
+    return None

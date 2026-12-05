@@ -13,6 +13,7 @@ from bankrotai.connectors.base import ConnectorPage
 from bankrotai.connectors.registry.fedresurs_public import FedresursPublicError
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+from bankrotai.services.incremental_detail_cache import catalogue_fingerprint
 
 if TYPE_CHECKING:
     from bankrotai.connectors.registry.fedresurs_public import (
@@ -50,6 +51,7 @@ class CrawlState:
     expected_cursor: str | None = None
     completed_procedures: int = 0
     region_counts: dict[str, int] = field(default_factory=dict)
+    seen_procedures: dict[str, str] = field(default_factory=dict)
 
 
 def _catalogue_page(
@@ -230,8 +232,14 @@ def search_batch(
     selected = rows[offset:offset + BATCH_PROCEDURES]
     items: list[NormalizedLot] = []
     detail_attempts = 0
+    repeated = 0
     for bidding in selected:
         guid = _guid(bidding)
+        fingerprint = catalogue_fingerprint({key: bidding.get(key) for key in ("guid", "number", "type", "status", "dateStart", "dateFinish", "dateCreate")})
+        if state.seen_procedures.get(guid) == fingerprint:
+            state.witnesses.discard(guid)
+            repeated += 1
+            continue
         lots = list(individual_rows(connector, guid))
         prelim = [connector._normalize(guid, bidding, {}, lot) for lot in lots]
         if any(is_sale_real_estate_lot(lot) for lot in prelim):
@@ -241,6 +249,7 @@ def search_batch(
         else:
             items.extend(prelim)
         state.witnesses.discard(guid)
+        state.seen_procedures[guid] = fingerprint
     offset += len(selected)
     next_cursor: str | None = f"r:{index}:{offset}"
     if offset == len(rows):
@@ -266,7 +275,8 @@ def search_batch(
         "verified_property_lots": sum(is_sale_real_estate_lot(lot) for lot in items),
         "has_more": next_cursor is not None, "next_cursor": next_cursor,
         "complete_source_inventory": False, "archival_enabled": False,
-        "source_scope": state.scope, "regions_completed": len(state.region_counts),
+        "source_scope": state.scope, "overlapping_procedures_skipped": repeated,
+        "regions_completed": len(state.region_counts),
         "regions_total": len(state.regions), "pages_fetched": max(1, len(selected)),
         "resume_checkpoint": checkpoint,
         "continuation_required": next_cursor is not None and time.monotonic() >= state.deadline,

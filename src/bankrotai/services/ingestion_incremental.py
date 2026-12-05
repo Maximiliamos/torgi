@@ -106,12 +106,10 @@ def resume_checkpoint_for_source(
                 return None
             planned = fedresurs and row.status == "partial" and checkpoint.get("phase") == "continuation_required"
             classification = classify_source_error(row.error_message)
-            if not planned and (
+            if not fedresurs and not planned and (
                 not classification.retryable
                 or classification.category not in SAFE_RESUME_ERROR_CATEGORIES
             ):
-                if fedresurs:
-                    return None
                 continue
             connector_checkpoint = checkpoint.get("connector_checkpoint")
             resume_cursor = checkpoint.get("resume_cursor")
@@ -120,7 +118,7 @@ def resume_checkpoint_for_source(
                     "connector_checkpoint": connector_checkpoint,
                     "resume_cursor": resume_cursor,
                     "resumed_from_run_id": str(row.sync_run_id),
-                    "planned_continuation": planned,
+                    "planned_continuation": planned or fedresurs,
                     "pages_scanned": int(row.pages_scanned or 0),
                     "items_seen": int(row.items_seen or 0),
                     "items_inserted": int(row.items_inserted or 0),
@@ -171,6 +169,16 @@ def prepare_source(
 
 
 def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str | None) -> None:
+    if result.source_system == "fedresurs.ru":
+        for key in ("regions_completed", "regions_total", "overlapping_procedures_skipped"):
+            value = metadata.get(key)
+            if type(value) is int and value >= 0:
+                if key == "overlapping_procedures_skipped":
+                    result.overlapping_procedures_skipped += value
+                else:
+                    setattr(result, key, value)
+        if metadata.get("source_scope") in {"all_provider_regions", "nationwide_uncapped"}:
+            result.source_scope = metadata["source_scope"]
     result.detail_attempts += int(metadata.get("detail_attempts") or 0)
     result.detail_skipped_unchanged += int(metadata.get("detail_skipped_unchanged") or 0)
     result.catalogue_observations += max(0, int(metadata.get("catalogue_lots") or 0))
@@ -270,6 +278,10 @@ def update_eta(result: Any) -> None:
 def checkpoint_payload(result: Any) -> dict[str, Any]:
     return {
         "category_pages": result.category_pages,
+        "source_scope": result.source_scope,
+        "regions_completed": result.regions_completed,
+        "regions_total": result.regions_total,
+        "overlapping_procedures_skipped": result.overlapping_procedures_skipped,
         "current_category": result.current_category,
         "total_pages": result.total_pages,
         "progress_current": result.progress_current,

@@ -375,6 +375,8 @@ def record_source_outcome(
         return source_resilience_status(session, source_system, now=now)
 
     classification = classify_source_error(error)
+    if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+        metadata["fedresurs_access_refused_at"] = now.isoformat()
     consecutive = int(metadata.get("consecutive_operational_failures") or 0)
     if classification.operational:
         consecutive += 1
@@ -544,11 +546,18 @@ def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -
         import asyncio
 
         from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+        from bankrotai.db import read_session_scope
+        from bankrotai.services.fedresurs_access import automatic_access_error
 
+        with read_session_scope() as session:
+            access_error = automatic_access_error(session)
+        if access_error:
+            return {"success": False, "source_system": source_system, "error": access_error}
         connector = FedresursBiddingsConnector(timeout=(timeout_seconds, timeout_seconds))
         try:
             health = asyncio.run(connector.healthcheck())
-            return {"success": health.status == "healthy", "source_system": source_system, "message": health.message}
+            return {"success": health.status == "healthy", "source_system": source_system,
+                    "message": health.message, "error": None if health.status == "healthy" else health.message}
         finally:
             connector.session.close()
     if source_system == "sberbank-ast.ru":

@@ -101,8 +101,14 @@ class FedresursBiddingsConnector(AuctionConnector):
             response = self.session.get(
                 f"{self.BASE_URL}/{path}", params=params,
                 headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*", "Referer": self.SITE_URL},
-                timeout=timeout,
+                timeout=timeout, allow_redirects=False,
             )
+            if 300 <= response.status_code < 400:
+                raise FedresursPublicError("Fedresurs access_limited: unexpected redirect")
+            if response.status_code in {401, 403, 429}:
+                retry = getattr(response, "headers", {}).get("Retry-After", "")
+                suffix = f"; retry-after: {retry}" if str(retry).isdigit() else ""
+                raise FedresursPublicError(f"Fedresurs HTTP {response.status_code}; request stopped{suffix}")
             response.raise_for_status()
             payload = response.json()
         except requests.HTTPError as exc:
@@ -256,13 +262,25 @@ class FedresursBiddingsConnector(AuctionConnector):
             raise FedresursPublicError("Invalid Fedresurs lot price")
         period, bidding_period = card.get("applicationPeriod") or {}, card.get("biddingPeriod") or {}
         message = card.get("message") or {}
-        auction_type = (card.get("type") or {}).get("code")
+        auction_type = (card.get("type") or {}).get("code") or {
+            "Открытый аукцион": "OpenAuction", "Закрытый аукцион": "CloseAuction",
+            "Открытый конкурс": "OpenConcours", "Закрытый конкурс": "CloseConcours",
+            "Публичное предложение": "PublicOffer", "Закрытое публичное предложение": "ClosePublicOffer",
+        }.get(bidding.get("type"))
         # The observed public-offer priceReduction is prose, not a verified
         # machine-readable schedule. Never invent a current price from it.
         current_price = price if state == "scheduled" else None
-        if auction_type not in {"PublicOffer", "ClosePublicOffer"} and state == "active" and status == "ApplicationSessionStarted":
+        if auction_type in {"OpenAuction", "CloseAuction", "OpenConcours", "CloseConcours"} and state == "active" and status == "ApplicationSessionStarted":
             current_price = price
         raw["current_price_evidence"] = "initial_before_bidding" if current_price is not None else "unverified"
+        if lot.get("currentPrice") is not None:
+            try:
+                observed = float(lot["currentPrice"])
+                if math.isfinite(observed) and observed > 0:
+                    current_price = observed
+                    raw["current_price_evidence"] = "explicit_lot_field"
+            except (TypeError, ValueError):
+                pass
         category = classify_category(title, description)
         if category == "other" and category_titles:
             category = classify_category(" ".join(category_titles), "")
