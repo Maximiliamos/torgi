@@ -59,7 +59,10 @@ class Session:
             return Response([{"code": "94", "description": "Регион каталога"}])
         if url.endswith("/biddings"):
             offset = params["offset"]
-            return Response({"pageData": [{"guid": GUID if offset == 0 else OTHER_GUID, "number": "23849–ОАОФ"}] if offset < 2 else [], "found": 2})
+            rows = [{"guid": guid, "number": "23849–ОАОФ"} for guid in (GUID, OTHER_GUID)]
+            return Response({"pageData": rows[offset:offset + params["limit"]], "found": len(rows)})
+        if url.endswith("/main"):
+            return Response({"number": "23849–ОАОФ", "status": {"code": "BiddingDeclared"}})
         if url.endswith("/lots"):
             offset, limit = params["offset"], params["limit"]
             assert 1 <= limit <= 15  # Match the website's accepted page window.
@@ -121,6 +124,7 @@ def test_explicit_detail_lookup_preserves_authoritative_deadlines():
     assert lot.bankruptcy_case_number == "А00-123/2026"
     assert lot.auction_manager_name == "Тестовый управляющий"
     assert lot.raw_data["lot"]["number"] == 1
+    assert lot.procedure_number == "23849–ОАОФ"
 
 
 @pytest.mark.parametrize("cursor", ["../admin", "-1:0:-", "10000:0:-", "0:15:-", "0:0:not-a-guid"])
@@ -162,12 +166,54 @@ def test_repeated_lot_page_is_detected_before_it_can_loop_forever():
         asyncio.run(client.search(FedresursBiddingsFilters(page_size=2), first.next_cursor))
 
 
-def test_registry_uses_public_catalogue_and_discovery_cannot_archive_missing_lots():
+def test_registry_uses_public_catalogue_and_full_sync_cannot_archive_missing_lots():
     from bankrotai.connectors.registry import connector_registry
     from bankrotai.services.ingestion import default_source_specs, source_full_specs
 
     assert isinstance(connector_registry.create("fedresurs.ru"), FedresursBiddingsConnector)
-    assert "fedresurs.ru" not in {spec.source_id for spec in default_source_specs()}
+    assert "fedresurs.ru" in {spec.source_id for spec in default_source_specs()}
     spec, = source_full_specs("fedresurs.ru")
     assert spec.reconcile_missing is False
-    assert spec.max_batches == 10
+    assert spec.max_batches is None
+    assert spec.require_source_end is True
+    assert spec.filters.full_catalogue is True
+
+
+def test_full_catalogue_batches_all_biddings_and_all_lots():
+    session = Session(lots=[{**LOT, "number": n} for n in range(1, 18)])
+    client = connector(session)
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    metadata = asyncio.run(client.prepare_catalogue(filters))
+    assert metadata == {"pages": 1, "procedures": 2}
+    page = asyncio.run(client.search(filters))
+    assert len(page.items) == 34
+    assert len({lot.external_id for lot in page.items}) == 34
+    assert page.next_cursor is None
+    assert page.metadata["progress_current"] == 2
+    assert page.metadata["archival_enabled"] is False
+    catalogue_calls = [call for call in session.calls if call[0].endswith("/biddings")]
+    assert len(catalogue_calls) == 1
+    assert catalogue_calls[0][1]["limit"] == 15
+
+
+def test_full_catalogue_rejects_ambiguous_search_cap():
+    session = Session()
+    session.get = lambda *_args, **_kwargs: Response({"pageData": [{"guid": GUID}], "found": 10000})
+    with pytest.raises(FedresursPublicError, match="search cap"):
+        asyncio.run(connector(session).prepare_catalogue(FedresursBiddingsFilters(full_catalogue=True)))
+
+
+def test_active_public_offer_does_not_invent_current_price():
+    public_card = {**CARD, "type": {"code": "PublicOffer"}}
+    lot = {**LOT, "status": {"code": "ApplicationSessionStarted"}, "priceReduction": "Цена снижается по периодам"}
+    normalized = FedresursBiddingsConnector._normalize(GUID, {}, public_card, lot)
+    assert normalized.start_price == 858600
+    assert normalized.current_price is None
+    assert normalized.raw_data["current_price_evidence"] == "unverified"
+
+
+def test_full_catalogue_rejects_duplicate_procedure():
+    session = Session()
+    session.get = lambda *_args, **_kwargs: Response({"pageData": [{"guid": GUID}, {"guid": GUID}], "found": 2})
+    with pytest.raises(FedresursPublicError, match="Repeated"):
+        asyncio.run(connector(session).prepare_catalogue(FedresursBiddingsFilters(full_catalogue=True)))

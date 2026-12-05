@@ -30,6 +30,7 @@ _SOURCE_PROBE_URLS = {
     # torgi-russia.ru alias does not resolve from the production Home runner.
     "torgi-russia.ru": "https://xn----etbpba5admdlad.xn--p1ai/search",
     "bidexpert.ru": "https://bidexpert.ru/",
+    "fedresurs.ru": "https://fedresurs.ru/backend/biddings",
     # These sources participate in the approved seven-source production set.
     # A circuit probe only proves that the public source is reachable again;
     # the ingestion connector still performs its own fail-closed parser and
@@ -539,6 +540,17 @@ def sources_due_for_probe(session: Session, *, now: datetime | None = None) -> l
 
 
 def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
+    if source_system == "fedresurs.ru":
+        import asyncio
+
+        from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+
+        connector = FedresursBiddingsConnector(timeout=(timeout_seconds, timeout_seconds))
+        try:
+            health = asyncio.run(connector.healthcheck())
+            return {"success": health.status == "healthy", "source_system": source_system, "message": health.message}
+        finally:
+            connector.session.close()
     if source_system == "sberbank-ast.ru":
         from bankrotai.services.sberbank_ast_health import probe_sberbank_ast_catalogue
 

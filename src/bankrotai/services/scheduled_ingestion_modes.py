@@ -19,7 +19,7 @@ SEVEN_SOURCE_IDS = frozenset({
     "cdtrf.ru",
     "nistp.ru",
 })
-SCHEDULED_SOURCE_IDS = SEVEN_SOURCE_IDS | frozenset(ADDITIONAL_ETP_SOURCE_IDS)
+SCHEDULED_SOURCE_IDS = SEVEN_SOURCE_IDS | frozenset(ADDITIONAL_ETP_SOURCE_IDS) | {"fedresurs.ru"}
 
 
 def production_scheduled_specs() -> tuple[Any, ...]:

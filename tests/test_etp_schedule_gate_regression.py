@@ -18,7 +18,10 @@ def test_scheduled_nistp_detail_cap_matches_deployed_readonly_gate() -> None:
               "centerr.ru", "etpu.ru", "fabrikant.ru", "rus-on.ru", "sberbank-ast.ru",
               "sistematorg.com", "utpl.ru", "vertrades.ru", "zakazrf.ru"}
     assert wanted <= set(specs)
-    assert len(specs) == len(default_source_specs()) == 20
+    assert len(specs) == len(default_source_specs()) == 21
+    assert specs["fedresurs.ru"].filters.full_catalogue is True
+    assert specs["fedresurs.ru"].require_source_end is True
+    assert specs["fedresurs.ru"].reconcile_missing is False
     assert all(
         specs[source].reconcile_missing is False
         and specs[source].max_batches == (3500 if source in {"rus-on.ru", "sistematorg.com"} else 500)
