@@ -445,7 +445,7 @@ jobs:
           cat > /opt/bankrotai/Caddyfile.next <<CADDY
           {
             servers {
-              protocols h1 h2
+              protocols h1
             }
           }
 
