@@ -766,6 +766,17 @@ def _schedule_partial_source_retries(
     from bankrotai.services.source_resilience import source_retry_decision
 
     scheduled: list[dict[str, Any]] = []
+    for source in result.get("sources", []):
+        if not isinstance(source, dict) or source.get("source_system") != "fedresurs.ru" or source.get("status") != "partial" or source.get("error") != "fedresurs_cycle_continuation":
+            continue
+        if _source_is_paused("fedresurs.ru"):
+            continue
+        try:
+            queued = automatic_nationwide_source_retry_task.apply_async(args=["fedresurs.ru", "incremental"], countdown=60)
+            scheduled.append({"source_system": "fedresurs.ru", "status": "queued", "task_id": str(queued.id), "reason": "regional_cycle_continuation"})
+        except Exception as exc:
+            logger.exception("Could not schedule Fedresurs regional continuation")
+            scheduled.append({"source_system": "fedresurs.ru", "status": "schedule_failed", "error": str(exc)[:500]})
     failed_records = {
         str(source.get("source_system")): source
         for source in result.get("sources", [])

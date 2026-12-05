@@ -176,6 +176,7 @@ def test_registry_uses_public_catalogue_and_full_sync_cannot_archive_missing_lot
     assert spec.reconcile_missing is False
     assert spec.max_batches is None
     assert spec.require_source_end is True
+    assert spec.resume_from_checkpoint is True
     assert spec.filters.full_catalogue is True
 
 
@@ -196,11 +197,38 @@ def test_full_catalogue_batches_all_biddings_and_all_lots():
     assert catalogue_calls[0][1]["limit"] == 15
 
 
-def test_full_catalogue_rejects_ambiguous_search_cap():
+def test_capped_catalogue_uses_every_provider_region(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "CATALOGUE_CAP", 2)
     session = Session()
-    session.get = lambda *_args, **_kwargs: Response({"pageData": [{"guid": GUID}], "found": 10000})
-    with pytest.raises(FedresursPublicError, match="search cap"):
-        asyncio.run(connector(session).prepare_catalogue(FedresursBiddingsFilters(full_catalogue=True)))
+    original = session.get
+
+    def regional(url, **kwargs):
+        if url.endswith("/reference-book/regions"):
+            return Response([{"code": "1"}, {"code": "2"}])
+        if url.endswith("/biddings"):
+            params = kwargs["params"]
+            rows = [{"guid": GUID}, {"guid": OTHER_GUID}]
+            if params.get("regionCode"):
+                rows = [rows[int(params["regionCode"]) - 1]]
+            return Response({"pageData": rows, "found": len(rows)})
+        return original(url, **kwargs)
+
+    session.get = regional
+    client = connector(session)
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    assert asyncio.run(client.prepare_catalogue(filters))["regions"] == 2
+    first = asyncio.run(client.search(filters))
+    assert first.next_cursor == "r:1:0"
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(first.metadata["resume_checkpoint"]) == first.next_cursor
+    second = asyncio.run(resumed.search(filters, first.next_cursor))
+    assert [lot.external_id for lot in first.items + second.items] == [f"{GUID}:1", f"{OTHER_GUID}:1"]
+    assert second.next_cursor is None
+    assert second.metadata["complete_source_inventory"] is False
+    assert second.metadata["regions_completed"] == 2
 
 
 def test_active_public_offer_does_not_invent_current_price():

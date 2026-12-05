@@ -48,7 +48,7 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
         ),
         SourceSyncSpec(
             "fedresurs.ru", FedresursBiddingsFilters(full_catalogue=True),
-            reconcile_missing=False, require_source_end=True,
+            reconcile_missing=False, require_source_end=True, resume_from_checkpoint=True,
         ),
         SourceSyncSpec(
             "bidexpert.ru",

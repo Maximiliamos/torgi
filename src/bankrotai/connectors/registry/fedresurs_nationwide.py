@@ -1,17 +1,18 @@
-"""Strict discovery and per-lot traversal for scheduled Fedresurs imports.
-
-Use only observed public GET endpoints and ordinary catalogue filters.
-A capped, drifting or incomplete catalogue must fail, not certify coverage.
-"""
+"""Resumable, non-reconciling public Fedresurs regional catalogue traversal."""
 from __future__ import annotations
 
+import hashlib
+import re
+import time
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from bankrotai.connectors.base import ConnectorPage
 from bankrotai.connectors.registry.fedresurs_public import FedresursPublicError
 from bankrotai.domain import NormalizedLot
+from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
 if TYPE_CHECKING:
     from bankrotai.connectors.registry.fedresurs_public import (
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 PAGE_SIZE = 15
 CATALOGUE_CAP = 10_000
 BATCH_PROCEDURES = 10
+SLICE_SECONDS = 60 * 60
+ACTIVE = {"onlyAvailableToParticipate": "true"}
 
 
 def _guid(row: dict[str, Any]) -> str:
@@ -28,6 +31,25 @@ def _guid(row: dict[str, Any]) -> str:
         return str(UUID(str(row.get("guid"))))
     except ValueError as exc:
         raise FedresursPublicError("Invalid catalogue bidding GUID") from exc
+
+
+def _digest(values: list[str] | tuple[str, ...]) -> str:
+    return hashlib.sha256("\n".join(values).encode()).hexdigest()
+
+
+@dataclass
+class CrawlState:
+    regions: tuple[str, ...]
+    scope: str
+    witnesses: set[str]
+    deadline: float
+    rows: list[dict[str, Any]] | None = None
+    loaded_region: int = -1
+    manifest_digest: str | None = None
+    resume_digest: str | None = None
+    expected_cursor: str | None = None
+    completed_procedures: int = 0
+    region_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _catalogue_page(
@@ -63,38 +85,96 @@ def _collect(
             raise FedresursPublicError("Fedresurs catalogue changed during discovery; retry required")
 
 
-def discover(
-    connector: FedresursBiddingsConnector, filters: FedresursBiddingsFilters,
-) -> tuple[list[dict[str, Any]], int]:
+def _types(connector: FedresursBiddingsConnector) -> dict[str, str]:
+    rows = connector._request("reference-book/bidding-types")
+    if not isinstance(rows, list):
+        raise FedresursPublicError("Invalid Fedresurs bidding types")
+    result = {str(row["code"]): str(row["name"]) for row in rows
+              if isinstance(row, dict) and row.get("code") and row.get("name")}
+    if not result or len(result) != len(rows):
+        raise FedresursPublicError("Incomplete Fedresurs bidding type reference")
+    return result
+
+
+def prepare(connector: FedresursBiddingsConnector, filters: FedresursBiddingsFilters) -> dict[str, Any]:
     if filters.region_code or filters.search_text or filters.price_min is not None or filters.price_max is not None or filters.trade_type != "all" or filters.include_closed:
         raise ValueError("Full Fedresurs scan requires the unfiltered active catalogue")
-    params = {"onlyAvailableToParticipate": "true"}
+    first = _catalogue_page(connector, ACTIVE, 0)
+    if first[1] < CATALOGUE_CAP:
+        inventory, pages = _collect(connector, ACTIVE, first)
+        connector._nationwide_state = CrawlState(
+            ("",), "nationwide_uncapped", set(), time.monotonic() + SLICE_SECONDS,
+            rows=list(inventory.values()), loaded_region=0, manifest_digest=_digest(list(inventory)),
+        )
+        return {"pages": pages, "procedures": len(inventory)}
+    reference = connector._get_regions()
+    codes = tuple(sorted({str(row["code"]) for row in reference if str(row.get("code", "")).isdigit()}))
+    if not codes or len(codes) != len(reference):
+        raise FedresursPublicError("Invalid Fedresurs region reference")
+    witnesses = {_guid(row) for row in first[0]}
+    connector._nationwide_state = CrawlState(
+        codes, "all_provider_regions", witnesses, time.monotonic() + SLICE_SECONDS,
+    )
+    return {"pages": 1, "regions": len(codes), "national_count_capped": True}
+
+
+def _region_rows(
+    connector: FedresursBiddingsConnector, code: str,
+) -> dict[str, dict[str, Any]]:
+    params = {**ACTIVE, **({"regionCode": code} if code else {})}
     first = _catalogue_page(connector, params, 0)
-    total = first[1]
-    if total < CATALOGUE_CAP:
-        inventory, pages = _collect(connector, params, first)
-        return list(inventory.values()), pages
-    # The nationwide search window is limited. The public region filter can
-    # partition it, but a union alone is not proof: compare to the unfiltered
-    # reported total and refuse an ambiguous count exactly at the cap.
-    if total == CATALOGUE_CAP:
-        raise FedresursPublicError("Nationwide reported count equals search cap; true total unverified")
-    regions = connector._get_regions()
-    codes = sorted({str(row.get("code")) for row in regions if str(row.get("code", "")).isdigit()})
-    if not codes:
-        raise FedresursPublicError("Fedresurs region reference is empty")
-    inventory = {}
-    pages = 1
-    for code in codes:
-        regional = {**params, "regionCode": code}
-        found, checked = _collect(connector, regional, _catalogue_page(connector, regional, 0))
-        pages += checked
-        inventory.update(found)
-    if len(inventory) != total or not {_guid(row) for row in first[0]} <= inventory.keys():
-        raise FedresursPublicError("Regional union does not cover the reported nationwide catalogue")
-    if _catalogue_page(connector, params, 0)[1] != total:
-        raise FedresursPublicError("Nationwide catalogue changed during discovery")
-    return list(inventory.values()), pages + 1
+    if first[1] < CATALOGUE_CAP:
+        return _collect(connector, params, first)[0]
+    inventory: dict[str, dict[str, Any]] = {}
+    for kind, name in _types(connector).items():
+        scoped = {**params, "tradeType": kind}
+        rows, _ = _collect(connector, scoped, _catalogue_page(connector, scoped, 0))
+        if any(row.get("type") != name for row in rows.values()) or inventory.keys() & rows.keys():
+            raise FedresursPublicError("Fedresurs trade type partition is not disjoint")
+        inventory.update(rows)
+    if len(inventory) < first[1] or not {_guid(row) for row in first[0]} <= inventory.keys():
+        raise FedresursPublicError("Fedresurs type partitions do not cover observed regional window")
+    return inventory
+
+
+def _cursor(value: str | None) -> tuple[int, int]:
+    if value is None:
+        return 0, 0
+    match = re.fullmatch(r"r:(\d{1,3}):(\d{1,6})", value)
+    if not match:
+        raise ValueError("Invalid Fedresurs nationwide cursor")
+    return int(match[1]), int(match[2])
+
+
+def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -> str | None:
+    state = connector._nationwide_state
+    if not isinstance(state, CrawlState) or checkpoint.get("version") != 2 or checkpoint.get("scope") != state.scope:
+        return None
+    if checkpoint.get("regions_digest") != _digest(state.regions):
+        return None
+    try:
+        cursor = checkpoint["next_cursor"]
+        index, offset = _cursor(cursor)
+        witness = {_guid({"guid": value}) for value in checkpoint["witnesses"]}
+        completed = checkpoint["completed_procedures"]
+        counts = checkpoint["region_counts"]
+        if index >= len(state.regions) or type(completed) is not int or completed < 0:
+            return None
+        if not isinstance(counts, dict) or set(counts) != set(state.regions[:index]):
+            return None
+        if any(type(value) is not int or value < 0 for value in counts.values()) or sum(counts.values()) != completed:
+            return None
+        digest = checkpoint.get("manifest_digest")
+        if offset and (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            return None
+    except (KeyError, TypeError, ValueError, FedresursPublicError):
+        return None
+    state.witnesses, state.completed_procedures, state.region_counts = witness, completed, counts
+    state.resume_digest = digest if offset else None
+    state.expected_cursor = cursor
+    state.rows = None
+    state.loaded_region = -1
+    return str(cursor)
 
 
 def individual_rows(
@@ -125,24 +205,68 @@ def individual_rows(
 def search_batch(
     connector: FedresursBiddingsConnector, filters: FedresursBiddingsFilters, cursor: str | None,
 ) -> ConnectorPage:
-    if connector._nationwide_rows is None:
-        connector._nationwide_rows, _ = discover(connector, filters)
-    rows = connector._nationwide_rows
-    if cursor is not None and (not cursor.isdigit() or int(cursor) < 1 or int(cursor) >= len(rows)):
-        raise ValueError("Invalid Fedresurs nationwide cursor")
-    offset = int(cursor or 0)
+    if not isinstance(connector._nationwide_state, CrawlState):
+        prepare(connector, filters)
+    state: CrawlState = connector._nationwide_state
+    if cursor != state.expected_cursor:
+        raise ValueError("Unexpected Fedresurs nationwide cursor")
+    index, offset = _cursor(cursor)
+    if index >= len(state.regions):
+        raise ValueError("Invalid Fedresurs region cursor")
+    code = state.regions[index]
+    if state.rows is None or state.loaded_region != index:
+        inventory = _region_rows(connector, code)
+        state.rows = list(inventory.values())
+        state.loaded_region = index
+        state.manifest_digest = _digest(list(inventory))
+        if offset and state.resume_digest != state.manifest_digest:
+            # Offset on a changed live catalogue is unsafe. Revisit this region.
+            offset = 0
+        state.resume_digest = None
+    rows = state.rows
+    if offset > len(rows):
+        raise FedresursPublicError("Fedresurs resume offset exceeds verified manifest")
     selected = rows[offset:offset + BATCH_PROCEDURES]
     items: list[NormalizedLot] = []
+    detail_attempts = 0
     for bidding in selected:
         guid = _guid(bidding)
-        card = connector._get(f"biddings/{guid}")
-        items.extend(connector._normalize(guid, bidding, card, lot) for lot in individual_rows(connector, guid))
-    next_offset = offset + len(selected)
-    next_cursor = str(next_offset) if next_offset < len(rows) else None
+        lots = list(individual_rows(connector, guid))
+        prelim = [connector._normalize(guid, bidding, {}, lot) for lot in lots]
+        if any(is_sale_real_estate_lot(lot) for lot in prelim):
+            card = connector._get(f"biddings/{guid}")
+            items.extend(connector._normalize(guid, bidding, card, lot) for lot in lots)
+            detail_attempts += 1
+        else:
+            items.extend(prelim)
+        state.witnesses.discard(guid)
+    offset += len(selected)
+    next_cursor = f"r:{index}:{offset}"
+    if offset == len(rows):
+        state.region_counts[code] = len(rows)
+        state.completed_procedures += len(rows)
+        state.rows = None
+        next_cursor = f"r:{index+1}:0" if index+1 < len(state.regions) else None
+    if next_cursor is None and state.witnesses:
+        raise FedresursPublicError("Regional scan did not observe every nationwide sample procedure")
+    checkpoint = None
+    if next_cursor:
+        _, next_offset = _cursor(next_cursor)
+        checkpoint = {"version": 2, "scope": state.scope, "regions_digest": _digest(state.regions),
+                      "next_cursor": next_cursor, "manifest_digest": state.manifest_digest if next_offset else None,
+                      "witnesses": sorted(state.witnesses), "completed_procedures": state.completed_procedures,
+                      "region_counts": dict(state.region_counts)}
+    state.expected_cursor = next_cursor
     return ConnectorPage(items, next_cursor, {
-        "progress_current": next_offset, "progress_total": len(rows),
-        "total_biddings": len(rows), "catalogue_lots": len(items),
+        "current_category": f"region:{code}" if code else "nationwide",
+        "progress_current": state.completed_procedures + (offset if state.rows is not None else 0),
+        "progress_total": len(rows) if state.scope == "nationwide_uncapped" else None,
+        "catalogue_lots": len(items), "detail_attempts": detail_attempts,
+        "verified_property_lots": sum(is_sale_real_estate_lot(lot) for lot in items),
         "has_more": next_cursor is not None, "next_cursor": next_cursor,
         "complete_source_inventory": False, "archival_enabled": False,
-        "pages_fetched": max(1, len(selected)),
+        "source_scope": state.scope, "regions_completed": len(state.region_counts),
+        "regions_total": len(state.regions), "pages_fetched": max(1, len(selected)),
+        "resume_checkpoint": checkpoint,
+        "continuation_required": next_cursor is not None and time.monotonic() >= state.deadline,
     })

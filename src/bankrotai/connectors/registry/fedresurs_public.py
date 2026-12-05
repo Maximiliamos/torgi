@@ -84,7 +84,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         self._last_request = 0.0
         self._deadline = time.monotonic() + request_budget_seconds if request_budget_seconds is not None else None
         self._previous_pages: dict[tuple[str, int], tuple[str, ...]] = {}
-        self._nationwide_rows: list[dict[str, Any]] | None = None
+        self._nationwide_state: Any = None
 
     def _request(self, path: str, params: dict[str, Any] | None = None) -> Any:
         delay = self.request_interval - (time.monotonic() - self._last_request)
@@ -105,6 +105,9 @@ class FedresursBiddingsConnector(AuctionConnector):
             )
             response.raise_for_status()
             payload = response.json()
+        except requests.HTTPError as exc:
+            status_code = exc.response.status_code if exc.response is not None else "unknown"
+            raise FedresursPublicError(f"Fedresurs HTTP {status_code}; request stopped") from exc
         except (requests.RequestException, ValueError) as exc:
             raise FedresursPublicError("Публичный каталог Федресурса временно недоступен") from exc
         return payload
@@ -215,11 +218,14 @@ class FedresursBiddingsConnector(AuctionConnector):
     async def prepare_catalogue(self, filters: Any) -> dict[str, Any] | None:
         if not isinstance(filters, FedresursBiddingsFilters) or not filters.full_catalogue:
             return None
-        from bankrotai.connectors.registry.fedresurs_nationwide import discover
+        from bankrotai.connectors.registry.fedresurs_nationwide import prepare
 
-        rows, pages = await asyncio.to_thread(discover, self, filters)
-        self._nationwide_rows = rows
-        return {"pages": pages, "procedures": len(rows)}
+        return await asyncio.to_thread(prepare, self, filters)
+
+    def restore_resume_checkpoint(self, checkpoint: dict[str, Any]) -> str | None:
+        from bankrotai.connectors.registry.fedresurs_nationwide import restore
+
+        return restore(self, checkpoint)
 
     @staticmethod
     def _normalize(guid: str, bidding: dict[str, Any], card: dict[str, Any], lot: dict[str, Any]) -> NormalizedLot:
@@ -254,7 +260,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         # The observed public-offer priceReduction is prose, not a verified
         # machine-readable schedule. Never invent a current price from it.
         current_price = price if state == "scheduled" else None
-        if auction_type != "PublicOffer" and state == "active" and status == "ApplicationSessionStarted":
+        if auction_type not in {"PublicOffer", "ClosePublicOffer"} and state == "active" and status == "ApplicationSessionStarted":
             current_price = price
         raw["current_price_evidence"] = "initial_before_bidding" if current_price is not None else "unverified"
         category = classify_category(title, description)
