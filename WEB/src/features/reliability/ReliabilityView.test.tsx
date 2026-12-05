@@ -43,6 +43,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 describe("Reliability acceptance gaps", () => {
+  it("keeps dashboard sections available while primary checks are still pending", () => {
+    vi.mocked(fetchReliabilitySummary).mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(fetchReliabilitySources).mockImplementationOnce(() => new Promise(() => {}));
+    render(<ReliabilityView refreshToken={0} role="reader" />);
+    expect(screen.getByRole("heading", { name: /Источники данных/ })).toHaveTextContent("(—)");
+    expect(screen.getByRole("heading", { name: /GEO · координаты/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Инфраструктура" })).toBeVisible();
+    expect(screen.getByText("Загружаем результаты проверки…")).toBeVisible();
+    expect(screen.getByText("Проверка проблем ещё не завершена.")).toBeVisible();
+    expect(screen.queryByText("Актуальных проблем по доступным проверкам не обнаружено.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Источники по заданным условиям не найдены.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Экспорт отчёта" })).toBeDisabled();
+  });
+
   it("shows the dashboard while supplementary journal, capabilities and history are pending", async () => {
     vi.mocked(fetchOperationsProgress).mockImplementationOnce(() => new Promise(() => {}));
     vi.mocked(fetchCapabilities).mockImplementationOnce(() => new Promise(() => {}));
