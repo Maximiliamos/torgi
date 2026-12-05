@@ -835,13 +835,19 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
                 processed.region_name,
             )
             if current_geo_input != previous_geo_input:
+                from bankrotai.services.geo_cadastral_retention import retain_verified_cadastral_point
+
+                retain_point = retain_verified_cadastral_point(
+                    session, processed, previous_cadastral_number=previous_geo_input[1],
+                )
                 processed.needs_geo_check = True
                 processed.geo_input_hash = None
-                processed.current_geo_lat = None
-                processed.current_geo_lon = None
-                processed.current_geo_source = None
-                processed.current_geo_confidence = None
-                processed.current_geo_observed_at = None
+                if not retain_point:
+                    processed.current_geo_lat = None
+                    processed.current_geo_lon = None
+                    processed.current_geo_source = None
+                    processed.current_geo_confidence = None
+                    processed.current_geo_observed_at = None
 
         if normalized.start_price is not None:
             processed.start_price = _to_decimal(normalized.start_price)
