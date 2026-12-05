@@ -433,8 +433,16 @@ jobs:
           DOCKER_GATEWAY="$(docker network inspect bankrotai --format '{{(index .IPAM.Config 0).Gateway}}')"
           test -n "$DOCKER_GATEWAY"
           cat > /opt/bankrotai/Caddyfile.next <<CADDY
+          {
+            servers {
+              protocols h1 h2
+            }
+          }
+
           ${API_HOSTNAME}, sterdez.online, www.sterdez.online, api.sterdez.online {
             encode zstd gzip
+            # Docker publishes TCP only; retire cached HTTP/3 alternatives.
+            header Alt-Svc "clear"
             import /etc/caddy/authorities/torgi-public-proxy.caddy
 
             @backend path /api /api/* /health /health/*
