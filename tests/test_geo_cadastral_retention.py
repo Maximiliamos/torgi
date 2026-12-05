@@ -1,0 +1,115 @@
+from datetime import datetime
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from bankrotai.db import Base, LotGeoSnapshot
+from bankrotai.domain import NormalizedLot
+from bankrotai.logic import persist_lot
+
+
+@pytest.fixture
+def context():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = NormalizedLot(
+            external_id="retention:1", source="fedresurs", source_system="fedresurs.ru",
+            title="Земельный участок", description="Описание", category="land",
+            region_slug="76", region_name="Ярославская область",
+            address="Ярославль", cadastral_number="76:23:010101:1", vin=None,
+            area=100, start_price=100, current_price=100, auction_status="active",
+            lot_url="https://fedresurs.ru/biddings/1", source_url="https://fedresurs.ru/biddings/1",
+            detail_level="detail", raw_data={},
+        )
+        record = persist_lot(session, lot)
+        record.current_geo_lat, record.current_geo_lon = 57.63, 39.87
+        record.current_geo_source, record.current_geo_confidence = "nspd", "high"
+        record.current_geo_observed_at = datetime(2026, 12, 4, 10)
+        record.needs_geo_check = False
+        record.geo_input_hash = "old-input"
+        snapshot = LotGeoSnapshot(
+            lot_id=record.id, geo_source="nspd", geo_method="cadastral", geo_confidence="high",
+            centroid_lat=57.63, centroid_lon=39.87, observed_at=record.current_geo_observed_at,
+            metadata_json={
+                "query": lot.cadastral_number, "cadastral_number": lot.cadastral_number,
+                "verified_response_sha256": "a" * 64,
+                "primary_source_url": "https://nspd.gov.ru/api/geoportal/v2/search/geoportal?query=76%3A23%3A010101%3A1",
+                "primary_checked_at_utc": "2026-12-04T09:59:59+00:00",
+            },
+        )
+        session.add(snapshot)
+        session.commit()
+        yield session, lot, record, snapshot
+    engine.dispose()
+
+
+def test_text_edit_keeps_exact_registry_point_and_original_observation(context):
+    session, lot, record, snapshot = context
+    lot.description = "Уточнён порядок осмотра и контакт организатора"
+    lot.address = "г. Ярославль"
+    updated = persist_lot(session, lot)
+    assert updated.id == record.id
+    assert (updated.current_geo_lat, updated.current_geo_lon) == (57.63, 39.87)
+    assert updated.current_geo_observed_at == snapshot.observed_at
+    assert updated.needs_geo_check and updated.geo_input_hash is None
+    assert snapshot.metadata_json["primary_checked_at_utc"] == "2026-12-04T09:59:59+00:00"
+
+
+def test_legacy_current_registry_point_requires_stored_registry_identity(context):
+    session, lot, record, snapshot = context
+    snapshot.metadata_json = {"query": lot.cadastral_number, "cadastral_number": lot.cadastral_number,
+        "source": "nspd", "status": "GEOCODED", "info": {"Кадастровый номер": lot.cadastral_number}}
+    session.commit()
+    lot.description = "Новые сведения о порядке осмотра"
+    updated = persist_lot(session, lot)
+    assert updated.current_geo_lat == 57.63
+    assert updated.current_geo_observed_at == snapshot.observed_at and updated.needs_geo_check
+
+
+@pytest.mark.parametrize("change", [
+    "cadastre", "missing_sha", "wrong_query", "foreign_host", "wrong_path", "credentials",
+    "naive_time", "future_time", "wrong_point", "wrong_observation", "low_confidence",
+    "address_source", "error", "wrong_region", "missing_point",
+])
+def test_spatial_changes_or_unproven_snapshots_still_clear_projection(context, change):
+    session, lot, record, snapshot = context
+    metadata = dict(snapshot.metadata_json)
+    if change == "cadastre":
+        lot.cadastral_number = "76:23:010101:2"
+    elif change == "missing_sha":
+        metadata.pop("verified_response_sha256")
+    elif change == "wrong_query":
+        metadata["query"] = "76:23:010101:2"
+    elif change == "foreign_host":
+        metadata["primary_source_url"] = metadata["primary_source_url"].replace("nspd.gov.ru", "example.com")
+    elif change == "wrong_path":
+        metadata["primary_source_url"] = metadata["primary_source_url"].replace("/api/geoportal/v2/search/geoportal", "/")
+    elif change == "credentials":
+        metadata["primary_source_url"] = metadata["primary_source_url"].replace("https://", "https://user:pass@")
+    elif change == "naive_time":
+        metadata["primary_checked_at_utc"] = "2026-12-04T09:59:59"
+    elif change == "future_time":
+        metadata["primary_checked_at_utc"] = "2026-12-05T09:59:59+00:00"
+    elif change == "wrong_point":
+        snapshot.centroid_lat = 58
+    elif change == "wrong_observation":
+        snapshot.observed_at = datetime(2026, 12, 3, 10)
+    elif change == "low_confidence":
+        snapshot.geo_confidence = "low"
+    elif change == "address_source":
+        record.current_geo_source = snapshot.geo_source = "photon"
+    elif change == "error":
+        metadata["error"] = "Registry refused this lookup"
+    elif change == "wrong_region":
+        record.region_code = "14"
+    else:
+        record.current_geo_lat = None
+    snapshot.metadata_json = metadata
+    session.commit()
+    lot.description = "Изменён текст"
+    updated = persist_lot(session, lot)
+    assert updated.current_geo_lat is None and updated.current_geo_lon is None
+    assert updated.needs_geo_check
+    assert snapshot.centroid_lon == 39.87
