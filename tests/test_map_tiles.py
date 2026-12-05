@@ -81,6 +81,22 @@ def test_map_source_fingerprint_changes_when_map_input_changes():
     assert before != after
 
 
+def test_historical_cadastral_district_keeps_irkutsk_point_and_original_identity():
+    factory = _database()
+    with factory() as session:
+        lot = session.scalar(select(ProcessedLot))
+        lot.region_code = "38"
+        lot.cadastral_number = "85:03:130101:553"
+        lot.current_geo_lat, lot.current_geo_lon = 53.173650291, 103.797477697
+        session.commit()
+    result = build_map_dataset(factory)
+    assert result["promotion_status"] == "published" and result["point_count"] == 1
+    with factory() as session:
+        tile = session.scalar(select(MapTile).where(MapTile.dataset_id == result["current_dataset_id"], MapTile.z == 12))
+        assert tile.payload_json["yandex"]["features"][0]["properties"]["region_code"] == "38"
+        assert session.scalar(select(ProcessedLot.cadastral_number)) == "85:03:130101:553"
+
+
 def test_builder_publishes_cluster_and_point_tiles_atomically(monkeypatch):
     factory = _database()
     info = Mock()
