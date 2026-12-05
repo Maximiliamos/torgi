@@ -92,6 +92,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.functional_audit
         working-directory: WEB
         run: |
+          unset E2E_PASSWORD E2E_USERNAME
           node scripts/write-anonymous-probe-config.cjs
           cd ../output/playwright/anonymous-network
           for mode in normal http1; do

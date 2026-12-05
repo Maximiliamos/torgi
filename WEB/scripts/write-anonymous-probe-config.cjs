@@ -16,7 +16,7 @@ if (!executablePath) throw new Error('Installed headless shell not found');
 const out = path.resolve('../output/playwright/anonymous-network');
 fs.mkdirSync(out, {recursive:true});
 for (const mode of ['normal', 'http1']) {
-  const launchOptions = {headless:true, executablePath,
+  const launchOptions = {headless:true, executablePath, chromiumSandbox:process.platform !== "linux",
     ...(mode === 'http1' ? {args:['--disable-http2', '--disable-quic']} : {})};
   fs.writeFileSync(path.join(out, `${mode}.json`), JSON.stringify({browser:{launchOptions}}));
 }
