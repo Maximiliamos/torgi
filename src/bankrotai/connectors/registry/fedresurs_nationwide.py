@@ -25,6 +25,10 @@ CATALOGUE_CAP = 10_000
 BATCH_PROCEDURES = 10
 SLICE_SECONDS = 60 * 60
 ACTIVE = {"onlyAvailableToParticipate": "true"}
+# Old slices were collected while shares/heritage could be excluded. Replay
+# them under the current property policy instead of certifying partial coverage.
+# Eligibility/normalization changes must advance this semantic checkpoint version.
+CHECKPOINT_VERSION = 3
 
 
 def _guid(row: dict[str, Any]) -> str:
@@ -166,7 +170,7 @@ def _cursor(value: str | None) -> tuple[int, int]:
 
 def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -> str | None:
     state = connector._nationwide_state
-    if not isinstance(state, CrawlState) or checkpoint.get("version") != 2 or checkpoint.get("scope") != state.scope:
+    if not isinstance(state, CrawlState) or checkpoint.get("version") != CHECKPOINT_VERSION or checkpoint.get("scope") != state.scope:
         return None
     if checkpoint.get("regions_digest") != _digest(state.regions):
         return None
@@ -285,7 +289,7 @@ def search_batch(
     checkpoint = None
     if next_cursor:
         _, next_offset = _cursor(next_cursor)
-        checkpoint = {"version": 2, "scope": state.scope, "regions_digest": _digest(state.regions),
+        checkpoint = {"version": CHECKPOINT_VERSION, "scope": state.scope, "regions_digest": _digest(state.regions),
                       "next_cursor": next_cursor, "manifest_digest": state.manifest_digest if next_offset else None,
                       "witnesses": sorted(state.witnesses), "completed_procedures": state.completed_procedures,
                       "region_counts": dict(state.region_counts),

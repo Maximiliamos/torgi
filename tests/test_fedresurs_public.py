@@ -292,6 +292,27 @@ def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
     assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
 
 
+def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+    from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+
+    monkeypatch.setattr(full, "BATCH_PROCEDURES", 1)
+    session = Session(lots=[{**LOT, "tradeObject": "Доля 1/2 в праве собственности: " + LOT["tradeObject"]}])
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    first = connector(session)
+    asyncio.run(first.prepare_catalogue(filters))
+    page = asyncio.run(first.search(filters))
+    checkpoint = {**page.metadata["resume_checkpoint"], "version": 2}
+    assert page.next_cursor == "r:0:1"
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(checkpoint) is None
+    replayed = asyncio.run(resumed.search(filters))
+    assert replayed.items[0].external_id == page.items[0].external_id
+    assert is_sale_real_estate_lot(replayed.items[0])
+    assert replayed.metadata["resume_checkpoint"]["version"] == full.CHECKPOINT_VERSION
+
+
 def test_resume_preserves_verified_procedures_across_overlapping_regions(monkeypatch):
     from bankrotai.connectors.registry import fedresurs_nationwide as full
 
