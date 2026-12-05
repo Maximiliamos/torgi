@@ -72,6 +72,8 @@ def fast_source_specs(*, gis_publish_date_from: str) -> tuple[SourceSyncSpec, ..
         filters = spec.filters
         if spec.source_id == "torgi.gov.ru":
             filters = replace(filters, publish_date_from=gis_publish_date_from)
+        elif spec.source_id == "fedresurs.ru":
+            filters = replace(filters, full_catalogue=False)
         specs.append(replace(spec, filters=filters, reconcile_missing=False, max_batches=1, require_source_end=False))
     return tuple(specs)
 

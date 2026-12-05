@@ -217,8 +217,9 @@ class FedresursBiddingsConnector(AuctionConnector):
             return None
         from bankrotai.connectors.registry.fedresurs_nationwide import discover
 
-        self._nationwide_rows, pages = await asyncio.to_thread(discover, self, filters)
-        return {"pages": pages, "procedures": len(self._nationwide_rows)}
+        rows, pages = await asyncio.to_thread(discover, self, filters)
+        self._nationwide_rows = rows
+        return {"pages": pages, "procedures": len(rows)}
 
     @staticmethod
     def _normalize(guid: str, bidding: dict[str, Any], card: dict[str, Any], lot: dict[str, Any]) -> NormalizedLot:
@@ -300,7 +301,10 @@ class FedresursBiddingsConnector(AuctionConnector):
 
     async def healthcheck(self) -> ConnectorHealth:
         try:
-            await asyncio.to_thread(self._get, "biddings", {"limit": 1, "offset": 0})
+            payload = await asyncio.to_thread(self._get, "biddings", {"limit": 1, "offset": 0, "onlyAvailableToParticipate": "true"})
+            rows, found = self._page(payload)
+            if len(rows) != min(1, found):
+                raise FedresursPublicError("Incomplete Fedresurs health probe")
             return ConnectorHealth("healthy", "Public Fedresurs catalogue is available")
         except Exception as exc:
             return ConnectorHealth("unavailable", str(exc))

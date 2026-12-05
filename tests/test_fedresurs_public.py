@@ -217,3 +217,9 @@ def test_full_catalogue_rejects_duplicate_procedure():
     session.get = lambda *_args, **_kwargs: Response({"pageData": [{"guid": GUID}, {"guid": GUID}], "found": 2})
     with pytest.raises(FedresursPublicError, match="Repeated"):
         asyncio.run(connector(session).prepare_catalogue(FedresursBiddingsFilters(full_catalogue=True)))
+
+
+def test_healthcheck_rejects_invalid_json_contract():
+    session = Session()
+    session.get = lambda *_args, **_kwargs: Response({"message": "not a catalogue"})
+    assert asyncio.run(connector(session).healthcheck()).status == "unavailable"
