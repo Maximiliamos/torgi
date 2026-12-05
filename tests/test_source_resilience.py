@@ -49,6 +49,7 @@ def _sessions():
         ("HTTP 429 too many requests", "http_429", True, True),
         ("HTTP 503 upstream unavailable", "http_5xx", True, True),
         ("HTTP 403 forbidden", "authentication", False, False),
+        ("Fedresurs HTTP 451; request stopped", "access_limited", False, False),
         ("access_limited by upstream", "access_limited", False, False),
         ("source coverage guard rejected reconciliation", "coverage_guard", False, True),
         ("JSONDecodeError: unexpected payload", "parser_contract", False, True),

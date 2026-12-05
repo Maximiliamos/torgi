@@ -107,10 +107,11 @@ class FedresursBiddingsConnector(AuctionConnector):
             )
             if 300 <= response.status_code < 400:
                 raise FedresursPublicError("Fedresurs access_limited: unexpected redirect")
-            if response.status_code in {401, 403, 429}:
+            if response.status_code in {401, 403, 429, 451}:
                 retry = getattr(response, "headers", {}).get("Retry-After", "")
                 suffix = f"; retry-after: {retry}" if str(retry).isdigit() else ""
-                raise FedresursPublicError(f"Fedresurs HTTP {response.status_code}; request stopped{suffix}")
+                location = ", ".join(f"{key}={params[key]}" for key in ("limit", "offset", "regionCode", "tradeType") if params and key in params)
+                raise FedresursPublicError(f"Fedresurs HTTP {response.status_code}; request stopped{suffix}; endpoint={path}; {location}")
             response.raise_for_status()
             payload = response.json()
         except requests.HTTPError as exc:
