@@ -64,3 +64,32 @@ def ensure_automatic_access(session_factory: Callable[[], Session], run_id: str,
         error = automatic_access_error(session, run_id)
     if error:
         raise RuntimeError(error)
+
+
+def queue_scheduled_fallback(skipped: dict[str, Any], *, session_factory: Callable[[], Session],
+                            paused: Callable[[str], bool], enqueue: Callable[..., Any]) -> dict[str, Any] | None:
+    """Keep the new, non-archiving source runnable when required peers are down.
+
+    The full scheduled attempt stays skipped. Only independently healthy,
+    approved Fedresurs gets a separate durable source-only run.
+    """
+    if (skipped.get("reason") != "required_source_not_runnable"
+            or SOURCE in skipped.get("missing_sources", []) or paused(SOURCE)):
+        return None
+    with session_factory() as session:
+        error = automatic_access_error(session)
+    if error:
+        return None
+    from bankrotai.services.source_resilience import probe_source_endpoint, record_source_probe
+
+    probe = probe_source_endpoint(SOURCE)
+    with session_factory() as session:
+        record_source_probe(session, SOURCE, success=bool(probe.get("success")), error=probe.get("error"))
+        session.commit()
+    if not probe.get("success"):
+        return {"source_system": SOURCE, "status": "blocked", "preflight": probe}
+    try:
+        task = enqueue(args=[SOURCE, "incremental"], countdown=60)
+        return {"source_system": SOURCE, "status": "queued", "task_id": str(task.id), "preflight": probe}
+    except Exception as exc:
+        return {"source_system": SOURCE, "status": "schedule_failed", "error": str(exc)[:500]}

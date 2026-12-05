@@ -1052,6 +1052,13 @@ def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
         required_sources=SCHEDULED_SOURCE_IDS, preflight_runner=run_scheduled_source_preflight,
     )
     if skipped is not None:
+        from bankrotai.services.fedresurs_access import queue_scheduled_fallback
+
+        fallback = queue_scheduled_fallback(skipped, session_factory=SessionLocal,
+            paused=_source_is_paused, enqueue=automatic_nationwide_source_retry_task.apply_async)
+        if fallback is not None:
+            skipped["isolated_source_fallback"] = fallback
+            attempt.attach_result_details({"isolated_source_fallback": fallback})
         return skipped
     assert scheduled_run_specs is not None and preflight is not None
     result = _run_automatic_nationwide_refresh(
