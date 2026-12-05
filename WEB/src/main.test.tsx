@@ -69,6 +69,30 @@ describe("App states", () => {
     expect(await screen.findByText("Ничего не найдено")).toBeInTheDocument();
   });
 
+  it("pages Fedresurs lots using source cursors, including empty filtered pages", async () => {
+    vi.mocked(fetchLots).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(searchOnline).mockClear();
+    const cursor = "0:15:0bfb1414-f35a-4333-90b1-4cc43f356eee";
+    vi.mocked(searchOnline).mockResolvedValue({
+      source: "fedresurs", items: [], meta: { next_cursor: cursor, has_more: true },
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Поиск" }));
+    fireEvent.click(screen.getByRole("button", { name: "Федресурс" }));
+    expect(screen.getByDisplayValue("Все виды имущества")).toHaveAttribute("readonly");
+    fireEvent.click(screen.getByRole("button", { name: "Найти онлайн" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Вперёд" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Вперёд" }));
+    await waitFor(() => expect(searchOnline).toHaveBeenLastCalledWith(
+      "fedresurs", expect.objectContaining({ page: 2, cursor }),
+    ));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Назад" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Назад" }));
+    await waitFor(() => expect(searchOnline).toHaveBeenLastCalledWith(
+      "fedresurs", expect.objectContaining({ page: 1, cursor: undefined }),
+    ));
+  });
+
   it("counts only non-default registry filters", () => {
     expect(registryActiveFilterCount({
       city_slug: "yaroslavl", page: 1, per_page: 18, search: "", categories: [],

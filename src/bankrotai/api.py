@@ -116,6 +116,9 @@ from bankrotai.services.etp_cdtrf_canary import create_cdtrf_canary_router
 from bankrotai.services.etp_direct_catalogue_api import create_etp_pilot_catalogue_router
 from bankrotai.services.etp_incremental_preview_api import create_etp_incremental_preview_router
 from bankrotai.services.etp_qa_map_api import create_etp_qa_map_router
+from bankrotai.services.online_source_search import (
+    normalized_lot_to_dict as _normalized_lot_to_dict, refresh_fedresurs_lot, search_fedresurs_public,
+)
 from bankrotai.services.etp_parser_checklist_api import create_etp_parser_checklist_router
 from bankrotai.services.lot_issue_report_api import create_lot_issue_report_router
 from bankrotai.regions import REGION_DIRECTORY
@@ -562,30 +565,6 @@ def logout(response: Response):
 def current_user(actor: AuthenticatedUser = Depends(require_user)):
     return {"id": actor.id, "username": actor.username, "role": actor.role}
 
-def _normalized_lot_to_dict(lot) -> dict:
-    return {
-        "external_id": lot.external_id,
-        "source": lot.source,
-        "source_system": lot.source_system,
-        "title": lot.title,
-        "description": lot.description,
-        "category": lot.category,
-        "region_slug": lot.region_slug,
-        "region_name": lot.region_name,
-        "address": lot.address,
-        "cadastral_number": lot.cadastral_number,
-        "area": lot.area,
-        "start_price": lot.start_price,
-        "current_price": lot.current_price,
-        "auction_status": lot.auction_status,
-        "lot_url": lot.lot_url,
-        "source_url": lot.source_url,
-        "detail_level": lot.detail_level,
-        "published_at": lot.published_at.isoformat() if lot.published_at else None,
-        "raw_data": lot.raw_data,
-    }
-
-
 def _cached_public_source_lots(
     source_system: str,
     *,
@@ -715,6 +694,7 @@ async def search_auction_source(
     page: int = Query(1, ge=1, le=100),
     page_size: int = Query(20, ge=1, le=100),
     include_closed: bool = False,
+    cursor: str | None = Query(None, max_length=100),
 ):
     """Search a public auction catalogue without mutating the local read model."""
 
@@ -765,6 +745,8 @@ async def search_auction_source(
                 TorgiGovClient(timeout=torgi_request_timeout, base_url=settings.torgi_gov_base_url).search_lots,
                 filters,
             )
+        elif source == "fedresurs":
+            lots, metadata = await search_fedresurs_public(search=search, region=region, price_min=price_min, price_max=price_max, page_size=page_size, include_closed=include_closed, cursor=cursor, page=page)
         elif source == "tbankrot":
             filters = TBankrotSearchFilters(
                 search_text=search,
@@ -843,7 +825,7 @@ def import_online_lot(
             except Exception as exc:
                 logger.warning("TBankrot detail enrichment failed for explicit import %s: %s", request.external_id, exc)
                 raw_data["detail_enrichment_status"] = "failed"
-    normalized = NormalizedLot(
+    normalized = refresh_fedresurs_lot(request.external_id) if request.source_system == "fedresurs.ru" else NormalizedLot(
         **value,
         vin=None,
         area=None,

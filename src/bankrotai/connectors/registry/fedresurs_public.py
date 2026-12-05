@@ -1,0 +1,278 @@
+"""Public fedresurs.ru biddings catalogue, with individual-lot identities.
+
+The website's regionNumber filter is sent as regionCode to its backend.
+Catalogue regions describe the bidding/debtor, not necessarily the property.
+This live, availability-filtered catalogue never proves archival coverage.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+import time
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+from uuid import UUID
+
+import requests
+from bs4 import BeautifulSoup
+
+from bankrotai.connectors.base import AuctionConnector, ConnectorHealth, ConnectorPage
+from bankrotai.domain import NormalizedLot
+from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
+from bankrotai.logic import _to_datetime
+from bankrotai.services.asset_category import classify_category
+
+
+class FedresursPublicError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class FedresursBiddingsFilters:
+    region_code: str | None = None
+    search_text: str = ""
+    page_size: int = 15
+    include_closed: bool = False
+    price_min: float | None = None
+    price_max: float | None = None
+    trade_type: str = "all"
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.page_size <= 15:
+            raise ValueError("Fedresurs page_size must be between 1 and 15")
+        if self.region_code and not re.fullmatch(r"\d{1,3}", self.region_code):
+            raise ValueError("Fedresurs region_code must be a region code")
+        for value in (self.price_min, self.price_max):
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise ValueError("Invalid Fedresurs price")
+        if self.price_min is not None and self.price_max is not None and self.price_min > self.price_max:
+            raise ValueError("Fedresurs price_min must not exceed price_max")
+
+    @classmethod
+    def from_url(cls, url: str) -> FedresursBiddingsFilters:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname not in {"fedresurs.ru", "www.fedresurs.ru"} or parsed.path.rstrip("/") != "/biddings":
+            raise ValueError("Expected an HTTPS fedresurs.ru/biddings URL")
+        values = {key: items[-1] for key, items in parse_qs(parsed.query).items()}
+        price = json.loads(values.get("price", "null")) or {}
+        return cls(
+            region_code=values.get("regionNumber") if values.get("regionNumber") not in {None, "all", "null"} else None,
+            search_text=values.get("searchString", ""),
+            page_size=int(values.get("limit", "15")),
+            include_closed=values.get("onlyAvailableToParticipate", "false").lower() != "true",
+            price_min=float(price["begin"]) if price.get("begin") is not None else None,
+            price_max=float(price["end"]) if price.get("end") is not None else None,
+            trade_type=values.get("tradeType", "all"),
+        )
+
+
+class FedresursBiddingsConnector(AuctionConnector):
+    source_id = "fedresurs.ru"
+    capabilities = frozenset({"search", "fetch_lot"})
+    safe_for_reconciliation = False
+    BASE_URL = "https://fedresurs.ru/backend"
+    SITE_URL = "https://fedresurs.ru/biddings"
+
+    def __init__(self, *, session: requests.Session | None = None, timeout: tuple[float, float] = (3, 10), request_interval: float = .25, request_budget_seconds: float | None = None) -> None:
+        self.session = session or requests.Session()
+        self.timeout = timeout
+        self.request_interval = request_interval
+        self._last_request = 0.0
+        self._deadline = time.monotonic() + request_budget_seconds if request_budget_seconds is not None else None
+        self._previous_pages: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def _request(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        delay = self.request_interval - (time.monotonic() - self._last_request)
+        if delay > 0:
+            time.sleep(delay)
+        self._last_request = time.monotonic()
+        timeout = self.timeout
+        if self._deadline is not None:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise FedresursPublicError("Федресурс не ответил за отведённое время")
+            timeout = (min(timeout[0], remaining / 2), min(timeout[1], remaining / 2))
+        try:
+            response = self.session.get(
+                f"{self.BASE_URL}/{path}", params=params,
+                headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*", "Referer": self.SITE_URL},
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise FedresursPublicError("Публичный каталог Федресурса временно недоступен") from exc
+        return payload
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = self._request(path, params)
+        if not isinstance(payload, dict):
+            raise FedresursPublicError("Unexpected Fedresurs response envelope")
+        return payload
+
+    @staticmethod
+    def _page(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+        rows, found = payload.get("pageData"), payload.get("found")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows) or type(found) is not int or found < 0:
+            raise FedresursPublicError("Unexpected Fedresurs pageData/found contract")
+        return rows, found
+
+    def resolve_region(self, region: str) -> str | None:
+        if not region.strip():
+            return None
+        if re.fullmatch(r"\d{1,3}", region.strip()):
+            return region.strip()
+        rows = self._get_regions()
+        key = region.strip().casefold()
+        match = next((str(row["code"]) for row in rows if key in {str(row.get("code", "")).casefold(), str(row.get("description", "")).casefold()}), None)
+        if match is None:
+            raise ValueError("Регион не найден в справочнике Федресурса")
+        return match
+
+    def _get_regions(self) -> list[dict[str, Any]]:
+        # This endpoint has a list envelope, unlike biddings and lots.
+        rows = self._request("reference-book/regions")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise FedresursPublicError("Unexpected Fedresurs regions contract")
+        return rows
+
+    @staticmethod
+    def _cursor(cursor: str | None) -> tuple[int, int, str | None]:
+        if cursor is None:
+            return 0, 0, None
+        match = re.fullmatch(r"(\d{1,5}):(\d{1,6}):([a-fA-F0-9-]{36}|-)", cursor)
+        if match is None:
+            raise ValueError("Invalid Fedresurs cursor")
+        offset, lot_offset, guid = int(match[1]), int(match[2]), match[3]
+        if guid != "-":
+            guid = str(UUID(guid))
+        if offset >= 10_000 or (lot_offset and guid == "-"):
+            raise ValueError("Invalid Fedresurs cursor range")
+        return offset, lot_offset, None if guid == "-" else guid
+
+    def _search_sync(self, filters: FedresursBiddingsFilters, cursor: str | None = None) -> ConnectorPage:
+        offset, lot_offset, pinned_guid = self._cursor(cursor)
+        params: dict[str, Any] = {"limit": 1, "offset": offset}
+        if filters.region_code:
+            params["regionCode"] = filters.region_code
+        if not filters.include_closed:
+            params["onlyAvailableToParticipate"] = "true"
+        if filters.search_text.strip():
+            params["searchString"] = filters.search_text.strip()
+        if filters.trade_type != "all":
+            params["tradeType"] = filters.trade_type
+        if filters.price_min is not None:
+            params["lotStartPrice"] = filters.price_min
+        if filters.price_max is not None:
+            params["lotFinishPrice"] = filters.price_max
+        rows, found = self._page(self._get("biddings", params))
+        if not rows and pinned_guid is None:
+            if offset < found:
+                raise FedresursPublicError("Fedresurs returned an empty page before the advertised end")
+            return ConnectorPage([], metadata={"total_biddings": found, "has_more": False})
+        bidding = rows[0] if rows and (pinned_guid is None or rows[0].get("guid") == pinned_guid) else {}
+        guid = str(UUID(pinned_guid or str(bidding.get("guid", ""))))
+        card = self._get(f"biddings/{guid}")
+        lots, lot_count = self._page(self._get(f"biddings/{guid}/lots", {"limit": filters.page_size, "offset": lot_offset}))
+        identities = tuple(str(row.get("number")) for row in lots)
+        previous = self._previous_pages.get((guid, lot_offset - filters.page_size))
+        if lot_offset and identities and identities == previous:
+            raise FedresursPublicError("Fedresurs lot pagination did not advance")
+        self._previous_pages[(guid, lot_offset)] = identities
+        if not lots and lot_offset < lot_count:
+            raise FedresursPublicError("Fedresurs returned an incomplete lot page")
+        items = [self._normalize(guid, bidding, card, row) for row in lots]
+        if len(set(item.external_id for item in items)) != len(items):
+            raise FedresursPublicError("Fedresurs returned duplicate lot numbers")
+        if filters.price_min is not None:
+            items = [item for item in items if item.start_price is not None and item.start_price >= filters.price_min]
+        if filters.price_max is not None:
+            items = [item for item in items if item.start_price is not None and item.start_price <= filters.price_max]
+        next_cursor: str | None
+        if lot_offset + len(lots) < lot_count:
+            next_cursor = f"{offset}:{lot_offset + len(lots)}:{guid}"
+        else:
+            next_cursor = f"{offset + 1}:0:-" if offset + 1 < min(found, 10_000) else None
+        return ConnectorPage(items, next_cursor, {
+            "total_biddings": found, "bidding_lots": lot_count, "has_more": next_cursor is not None,
+            "next_cursor": next_cursor, "complete_source_inventory": False,
+            "catalogue_capped": found >= 10_000, "archival_enabled": False,
+        })
+
+    async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
+        values = filters if isinstance(filters, FedresursBiddingsFilters) else FedresursBiddingsFilters(**(filters or {}))
+        return await asyncio.to_thread(self._search_sync, values, cursor)
+
+    @staticmethod
+    def _normalize(guid: str, bidding: dict[str, Any], card: dict[str, Any], lot: dict[str, Any]) -> NormalizedLot:
+        number = lot.get("number")
+        if type(number) is not int or number < 1:
+            raise FedresursPublicError("Fedresurs lot has no stable positive lot number")
+        description = BeautifulSoup(str(lot.get("tradeObject") or ""), "html.parser").get_text(" ", strip=True)
+        if not description:
+            raise FedresursPublicError("Fedresurs lot has no property description")
+        title = re.sub(r"\s+", " ", description)[:500]
+        cadastres = extract_cadastral_numbers(description)
+        raw: dict[str, Any] = {"bidding": bidding, "card": card, "lot": lot, "lot_number": number, "cadastral_numbers": cadastres}
+        if cadastres:
+            raw["region_code"] = cadastres[0].split(":", 1)[0]
+        status = (lot.get("status") or bidding.get("status") or {}).get("code", "")
+        state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed"}.get(status, "unknown")
+        start = lot.get("startPrice")
+        try:
+            price = float(start) if start is not None else None
+        except (ValueError, TypeError) as exc:
+            raise FedresursPublicError("Invalid Fedresurs lot price") from exc
+        if price is not None and (not math.isfinite(price) or price < 0):
+            raise FedresursPublicError("Invalid Fedresurs lot price")
+        period, bidding_period = card.get("applicationPeriod") or {}, card.get("biddingPeriod") or {}
+        message = card.get("message") or {}
+        return NormalizedLot(
+            external_id=f"{guid}:{number}", source="fedresurs", source_system="fedresurs.ru",
+            title=title, description=description[:5000], category=classify_category(title, description),
+            region_slug=None, region_name=None, address=extract_address(description),
+            cadastral_number=cadastres[0] if cadastres else None, vin=None, area=extract_area(description),
+            start_price=price, current_price=price, auction_status=state,
+            lot_url=f"https://fedresurs.ru/biddings/{guid}", source_url=f"https://fedresurs.ru/biddings/{guid}",
+            detail_level="public_api_lot", raw_data=raw,
+            published_at=_to_datetime(message.get("datePublish") or bidding.get("dateCreate")),
+            procedure_number=bidding.get("number"), efresb_message_number=message.get("number"),
+            debtor_name=(card.get("debtor") or bidding.get("bankrupt") or {}).get("name"),
+            platform_name=(card.get("tradePlace") or bidding.get("tradePlace") or {}).get("name"),
+            organizer_name=(card.get("organizer") or {}).get("name"),
+            auction_manager_name=(card.get("arbitrManager") or {}).get("name"),
+            bankruptcy_case_number=(card.get("legalCase") or {}).get("number"),
+            application_start_at=_to_datetime(period.get("startDate")),
+            application_deadline=_to_datetime(period.get("endDate")),
+            auction_at=_to_datetime(bidding_period.get("startDate")),
+            deposit_percent=lot.get("advancePercent"), auction_step_percent=lot.get("stepPricePercent"),
+            auction_type=(card.get("type") or {}).get("code"),
+        )
+
+    def fetch_lot_sync(self, external_id: str) -> NormalizedLot:
+        guid, number = external_id.rsplit(":", 1)
+        guid = str(UUID(guid))
+        if not number.isdigit() or int(number) < 1:
+            raise ValueError("Invalid Fedresurs lot identity")
+        card = self._get(f"biddings/{guid}")
+        for offset in range(0, 10_000, 15):
+            rows, found = self._page(self._get(f"biddings/{guid}/lots", {"limit": 15, "offset": offset}))
+            for row in rows:
+                if str(row.get("number")) == number:
+                    return self._normalize(guid, {}, card, row)
+            if not rows or offset + len(rows) >= found:
+                break
+        raise FedresursPublicError("Fedresurs lot was not found in its bidding")
+
+    async def fetch_lot(self, external_id: str) -> NormalizedLot:
+        return await asyncio.to_thread(self.fetch_lot_sync, external_id)
+
+    async def healthcheck(self) -> ConnectorHealth:
+        try:
+            await asyncio.to_thread(self._get, "biddings", {"limit": 1, "offset": 0})
+            return ConnectorHealth("healthy", "Public Fedresurs catalogue is available")
+        except Exception as exc:
+            return ConnectorHealth("unavailable", str(exc))

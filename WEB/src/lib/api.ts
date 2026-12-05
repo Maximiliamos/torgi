@@ -3,7 +3,7 @@ export type { MapLot } from "./map-lot";
 
 export type SortMode = "recommended" | "price_asc" | "price_desc" | "discount" | "newest";
 export type MainView = "search" | "registry" | "map" | "deal" | "reliability" | "tbankrot";
-export type SearchSource = "torgi-gov" | "tbankrot" | "lot-online";
+export type SearchSource = "torgi-gov" | "tbankrot" | "lot-online" | "fedresurs";
 
 export type LotListItem = {
   id: number;
