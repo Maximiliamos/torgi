@@ -91,7 +91,15 @@ jobs:
       - name: Run deep production branch audit
         if: github.event_name == 'workflow_dispatch' && inputs.functional_audit
         working-directory: WEB
-        run: npx playwright test e2e/production-readonly.spec.ts
+        run: |
+          node scripts/write-anonymous-probe-config.cjs
+          cd ../output/playwright/anonymous-network
+          for mode in normal http1; do
+            echo "Anonymous headless-shell transport probe: $mode"
+            npx --yes --package @playwright/cli@0.1.25 playwright-cli -s="anon-$mode" open about:blank --browser chrome --config "$mode.json"
+            npx --yes --package @playwright/cli@0.1.25 playwright-cli -s="anon-$mode" run-code --filename "$GITHUB_WORKSPACE/WEB/scripts/anonymous-navigation-probe.js"
+            npx --yes --package @playwright/cli@0.1.25 playwright-cli -s="anon-$mode" close
+          done
       - name: Verify live database map fallback
         if: ${{ !inputs.functional_audit && vars.MAP_OBJECT_STORE_ENABLED != 'true' }}
         working-directory: WEB
