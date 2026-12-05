@@ -121,4 +121,13 @@ def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:
         r"\s*(?:аренда|арендный|субаренда|(?:продажа\s+)?прав[оа]\s+аренды)\b",
         primary_object_title(lot.title or ""), re.IGNORECASE,
     )
-    return not lease_transaction and not title_is_lease and not has_disallowed_real_estate_terms(text)
+    share_is_lease = re.match(
+        r"\s*(?:продажа\s+)?(?:\d+\s*/\s*\d+\s*)?дол(?:я|и|ю|ей|е)\s+"
+        r"(?:\d+\s*/\s*\d+\s*)?(?:в\s+)?прав[оеа]\s+аренды\b",
+        primary_object_title(lot.title or ""), re.IGNORECASE,
+    )
+    ownership_allowed = (
+        getattr(lot, "source_system", None) == "fedresurs.ru"
+        or not has_disallowed_real_estate_terms(text)
+    )
+    return not lease_transaction and not title_is_lease and not share_is_lease and ownership_allowed

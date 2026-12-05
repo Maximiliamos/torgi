@@ -51,3 +51,15 @@ def test_trade_only_legacy_identifier_cannot_certify_an_individual_property(sour
         "category":"land","title":"Земельный участок"})
     assert map_property_eligible({"source_system":source,"external_id":source+":12345:2",
         "category":"land","title":"Земельный участок"})
+
+
+@pytest.mark.parametrize("title", ["Доля 1/2 в квартире", "Здание — объект культурного наследия"])
+def test_fedresurs_shares_and_heritage_reach_map_with_existing_other_source_policy(title):
+    row = {"identity_source_system": "fedresurs.ru", "category": "apartment", "title": title}
+    assert map_property_eligible(row)
+    assert not map_property_eligible({**row, "identity_source_system": "torgi.gov.ru"})
+
+
+@pytest.mark.parametrize("title", ["Право аренды земельного участка", "Доля в праве аренды помещения", "Аренда здания — объект культурного наследия"])
+def test_fedresurs_still_excludes_lease_transactions(title):
+    assert not map_property_eligible({"identity_source_system": "fedresurs.ru", "category": "land", "title": title})
