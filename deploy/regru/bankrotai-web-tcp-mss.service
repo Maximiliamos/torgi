@@ -1,0 +1,13 @@
+[Unit]
+Description=BankrotAI HTTPS TCP segment compatibility
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/bankrotai/regru-web-tcp-mss.sh start
+ExecStop=/opt/bankrotai/regru-web-tcp-mss.sh stop
+
+[Install]
+WantedBy=multi-user.target

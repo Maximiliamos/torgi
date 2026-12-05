@@ -412,6 +412,11 @@ jobs:
             -P "$SSH_DEPLOY_PORT" \
             "$RUNNER_TEMP/bankrotai-web.tgz" "root@$SSH_HOST:/opt/bankrotai/web-release.tgz"
 
+          scp -i "$HOME/.ssh/regru_deploy" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts.deploy" -P "$SSH_DEPLOY_PORT" \
+            scripts/regru-web-tcp-mss.sh deploy/regru/bankrotai-web-tcp-mss.service \
+            "root@$SSH_HOST:/opt/bankrotai/"
+
           ssh \
             -i "$HOME/.ssh/regru_deploy" \
             -o BatchMode=yes \
@@ -420,6 +425,11 @@ jobs:
             -p "$SSH_DEPLOY_PORT" "root@$SSH_HOST" \
             "API_HOSTNAME='$API_HOSTNAME' HOME_RELAY_HOSTNAME='$HOME_RELAY_HOSTNAME' WSS_HOSTNAME='$WSS_HOSTNAME' bash -s" <<'REMOTE'
           set -euo pipefail
+          chmod 755 /opt/bankrotai/regru-web-tcp-mss.sh
+          install -m 644 /opt/bankrotai/bankrotai-web-tcp-mss.service /etc/systemd/system/bankrotai-web-tcp-mss.service
+          systemctl daemon-reload
+          systemctl enable bankrotai-web-tcp-mss.service
+          systemctl restart bankrotai-web-tcp-mss.service
           rm -rf /opt/bankrotai/web.next
           install -d -m 755 /opt/bankrotai/web.next
           tar -xzf /opt/bankrotai/web-release.tgz -C /opt/bankrotai/web.next
