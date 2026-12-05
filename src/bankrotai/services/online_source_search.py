@@ -37,21 +37,19 @@ def normalized_lot_to_dict(lot: NormalizedLot) -> dict:
 
 async def search_fedresurs_public(
     *, search: str, region: str, price_min: float | None, price_max: float | None,
-    page_size: int, include_closed: bool, cursor: str | None, page: int,
+    page_size: int, include_closed: bool, cursor: str | None, page: int, refresh: bool = False,
 ) -> tuple[list[NormalizedLot], dict]:
     if page > 1 and cursor is None:
         raise HTTPException(status_code=422, detail="Fedresurs continuation requires a source cursor")
-    connector = FedresursBiddingsConnector(timeout=(1.5, 2.0), request_budget_seconds=6)
+    from bankrotai.services.fedresurs_property_search import property_search_snapshot
     try:
-        region_code = await asyncio.to_thread(connector.resolve_region, region)
-        filters = FedresursBiddingsFilters(
-            region_code=region_code, search_text=search, page_size=min(page_size, 15),
-            price_min=price_min, price_max=price_max, include_closed=include_closed,
+        return await asyncio.to_thread(
+            property_search_snapshot, region=region, search=search, price_min=price_min,
+            price_max=price_max, page_size=page_size, include_closed=include_closed,
+            cursor=cursor, refresh=refresh,
         )
-        result = await connector.search(filters, cursor)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return result.items, result.metadata
 
 
 def refresh_fedresurs_lot(external_id: str) -> NormalizedLot:

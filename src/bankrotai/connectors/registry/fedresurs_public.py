@@ -266,7 +266,7 @@ class FedresursBiddingsConnector(AuctionConnector):
             "Открытый аукцион": "OpenAuction", "Закрытый аукцион": "CloseAuction",
             "Открытый конкурс": "OpenConcours", "Закрытый конкурс": "CloseConcours",
             "Публичное предложение": "PublicOffer", "Закрытое публичное предложение": "ClosePublicOffer",
-        }.get(bidding.get("type"))
+        }.get(str(bidding.get("type") or ""))
         # The observed public-offer priceReduction is prose, not a verified
         # machine-readable schedule. Never invent a current price from it.
         current_price = price if state == "scheduled" else None

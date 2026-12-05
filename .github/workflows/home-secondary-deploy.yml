@@ -32,6 +32,7 @@ jobs:
       CONFIG_ROOT: C:\ProgramData\BankrotAI
       API_KEY: ${{ secrets.KOYEB_SERVICE_KEY }}
       SESSION_SECRET: ${{ secrets.AUTH_SESSION_SECRET }}
+      FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT: ${{ vars.FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT }}
       MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
       MAP_S3_ENDPOINT: ${{ vars.REGRU_S3_ENDPOINT || 'https://s3.regru.cloud' }}
       MAP_S3_BUCKET: ${{ vars.REGRU_S3_BUCKET || 'sterdez-map' }}
@@ -581,6 +582,7 @@ jobs:
           [System.IO.File]::WriteAllLines($workerConfigPath, @(
             'APP_ENV=production'
             'API_READ_ONLY=false'
+            "FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT=$env:FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT"
             'DATABASE_TRUSTED_LOCAL=true'
             'TORGI_GOV_BASE_URL=https://api.sterdez.online/__public-source/torgi'
             'PHOTON_BASE_URL=http://bankrotai-photon:2322'

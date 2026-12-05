@@ -292,6 +292,36 @@ def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
     assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
 
 
+def test_resume_preserves_verified_procedures_across_overlapping_regions(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "CATALOGUE_CAP", 2)
+    session = Session()
+    original = session.get
+
+    def regional(url, **kwargs):
+        if url.endswith("/reference-book/regions"):
+            return Response([{"code": "1"}, {"code": "2"}])
+        if url.endswith("/biddings"):
+            rows = [{"guid": GUID}] if kwargs["params"].get("regionCode") else [{"guid": GUID}, {"guid": GUID}]
+            return Response({"pageData": rows, "found": len(rows)})
+        return original(url, **kwargs)
+
+    session.get = regional
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    first = connector(session)
+    asyncio.run(first.prepare_catalogue(filters))
+    page = asyncio.run(first.search(filters))
+    before = len([call for call in session.calls if call[0].endswith("/lots")])
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(page.metadata["resume_checkpoint"]) == page.next_cursor
+    second = asyncio.run(resumed.search(filters, page.next_cursor))
+    assert second.items == []
+    assert second.metadata["overlapping_procedures_skipped"] == 1
+    assert len([call for call in session.calls if call[0].endswith("/lots")]) == before
+
+
 @pytest.mark.parametrize("status", [302, 401, 403, 429])
 def test_access_refusal_and_redirect_stop_before_next_request(status):
     session = Session()

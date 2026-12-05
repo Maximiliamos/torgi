@@ -64,6 +64,22 @@ def _collect(
     connector: FedresursBiddingsConnector, params: dict[str, Any],
     first: tuple[list[dict[str, Any]], int],
 ) -> tuple[dict[str, dict[str, Any]], int]:
+    # A live catalogue can gain a row while its pages are being read. Retry
+    # discovery from zero, never accept shifted offsets as a complete manifest.
+    for attempt in range(3):
+        try:
+            return _collect_once(connector, params, first)
+        except FedresursPublicError as exc:
+            if attempt == 2 or not str(exc).startswith(("Incomplete Fedresurs catalogue", "Repeated Fedresurs bidding", "Fedresurs catalogue changed")):
+                raise
+            first = _catalogue_page(connector, params, 0)
+    raise AssertionError("unreachable")
+
+
+def _collect_once(
+    connector: FedresursBiddingsConnector, params: dict[str, Any],
+    first: tuple[list[dict[str, Any]], int],
+) -> tuple[dict[str, dict[str, Any]], int]:
     rows, total = first
     if total >= CATALOGUE_CAP:
         raise FedresursPublicError("Fedresurs catalogue partition is capped; completeness unverified")
@@ -160,6 +176,12 @@ def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -
         witness = {_guid({"guid": value}) for value in checkpoint["witnesses"]}
         completed = checkpoint["completed_procedures"]
         counts = checkpoint["region_counts"]
+        seen = checkpoint.get("seen_procedures", {})
+        if not isinstance(seen, dict) or any(
+            _guid({"guid": guid}) != guid or not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+            for guid, value in seen.items()
+        ):
+            return None
         if index >= len(state.regions) or type(completed) is not int or completed < 0:
             return None
         if not isinstance(counts, dict) or set(counts) != set(state.regions[:index]):
@@ -172,6 +194,7 @@ def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -
     except (KeyError, TypeError, ValueError, FedresursPublicError):
         return None
     state.witnesses, state.completed_procedures, state.region_counts = witness, completed, counts
+    state.seen_procedures = dict(seen)
     state.resume_digest = digest if offset else None
     state.expected_cursor = cursor
     state.rows = None
@@ -265,7 +288,8 @@ def search_batch(
         checkpoint = {"version": 2, "scope": state.scope, "regions_digest": _digest(state.regions),
                       "next_cursor": next_cursor, "manifest_digest": state.manifest_digest if next_offset else None,
                       "witnesses": sorted(state.witnesses), "completed_procedures": state.completed_procedures,
-                      "region_counts": dict(state.region_counts)}
+                      "region_counts": dict(state.region_counts),
+                      "seen_procedures": dict(state.seen_procedures)}
     state.expected_cursor = next_cursor
     return ConnectorPage(items, next_cursor, {
         "current_category": f"region:{code}" if code else "nationwide",
