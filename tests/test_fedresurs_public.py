@@ -251,3 +251,42 @@ def test_healthcheck_rejects_invalid_json_contract():
     session = Session()
     session.get = lambda *_args, **_kwargs: Response({"message": "not a catalogue"})
     assert asyncio.run(connector(session).healthcheck()).status == "unavailable"
+
+
+def test_resumed_changed_manifest_restarts_current_region(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "BATCH_PROCEDURES", 1)
+    session = Session()
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    first = connector(session)
+    asyncio.run(first.prepare_catalogue(filters))
+    page = asyncio.run(first.search(filters))
+    assert page.next_cursor == "r:0:1"
+    original = session.get
+
+    def changed(url, **kwargs):
+        if url.endswith("/biddings"):
+            return Response({"pageData": [{"guid": OTHER_GUID}, {"guid": GUID}], "found": 2})
+        return original(url, **kwargs)
+
+    session.get = changed
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(page.metadata["resume_checkpoint"]) == page.next_cursor
+    second = asyncio.run(resumed.search(filters, page.next_cursor))
+    assert second.items[0].external_id == f"{OTHER_GUID}:1"
+    assert second.next_cursor == "r:0:1"
+
+
+def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "BATCH_PROCEDURES", 1)
+    monkeypatch.setattr(full, "SLICE_SECONDS", 0)
+    client = connector()
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    asyncio.run(client.prepare_catalogue(filters))
+    page = asyncio.run(client.search(filters))
+    assert page.metadata["continuation_required"] is True
+    assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor

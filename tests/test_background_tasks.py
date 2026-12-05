@@ -847,3 +847,21 @@ def test_tbankrot_is_paused_by_default_even_without_database_setting(monkeypatch
     assert tasks._source_is_paused("tbankrot.ru") is True
     assert captured == {"key": "source_paused:tbankrot.ru", "default": "true"}
     assert tasks._source_is_paused("bidexpert.ru") is False
+
+
+def test_fedresurs_planned_continuation_is_queued_once_and_respects_pause():
+    from bankrotai.services.scheduled_ingestion_modes import queue_fedresurs_continuation
+
+    row = {"source_system": "fedresurs.ru", "status": "partial", "error": "fedresurs_cycle_continuation"}
+    calls = []
+
+    def enqueue(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(id="fedresurs-next")
+
+    result = {"sources": [row, row]}
+    assert queue_fedresurs_continuation(result, paused=lambda _: True, enqueue=enqueue) == []
+    assert not calls
+    queued = queue_fedresurs_continuation(result, paused=lambda _: False, enqueue=enqueue)
+    assert queued[0]["task_id"] == "fedresurs-next"
+    assert calls == [{"args": ["fedresurs.ru", "incremental"], "countdown": 60}]

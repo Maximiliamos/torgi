@@ -224,6 +224,7 @@ def search_batch(
             offset = 0
         state.resume_digest = None
     rows = state.rows
+    assert rows is not None
     if offset > len(rows):
         raise FedresursPublicError("Fedresurs resume offset exceeds verified manifest")
     selected = rows[offset:offset + BATCH_PROCEDURES]
@@ -241,7 +242,7 @@ def search_batch(
             items.extend(prelim)
         state.witnesses.discard(guid)
     offset += len(selected)
-    next_cursor = f"r:{index}:{offset}"
+    next_cursor: str | None = f"r:{index}:{offset}"
     if offset == len(rows):
         state.region_counts[code] = len(rows)
         state.completed_procedures += len(rows)
