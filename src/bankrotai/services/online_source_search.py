@@ -1,4 +1,4 @@
-"""Bounded browser-facing Fedresurs search and authoritative explicit import."""
+"""Public online-search payloads and bounded Fedresurs source operations."""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +9,30 @@ from bankrotai.connectors.registry.fedresurs_public import (
     FedresursBiddingsConnector, FedresursBiddingsFilters, FedresursPublicError,
 )
 from bankrotai.domain import NormalizedLot
+
+
+def normalized_lot_to_dict(lot: NormalizedLot) -> dict:
+    return {
+        "external_id": lot.external_id,
+        "source": lot.source,
+        "source_system": lot.source_system,
+        "title": lot.title,
+        "description": lot.description,
+        "category": lot.category,
+        "region_slug": lot.region_slug,
+        "region_name": lot.region_name,
+        "address": lot.address,
+        "cadastral_number": lot.cadastral_number,
+        "area": lot.area,
+        "start_price": lot.start_price,
+        "current_price": lot.current_price,
+        "auction_status": lot.auction_status,
+        "lot_url": lot.lot_url,
+        "source_url": lot.source_url,
+        "detail_level": lot.detail_level,
+        "published_at": lot.published_at.isoformat() if lot.published_at else None,
+        "raw_data": lot.raw_data,
+    }
 
 
 async def search_fedresurs_public(
