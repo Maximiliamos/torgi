@@ -23,6 +23,7 @@ from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConn
 from bankrotai.domain import NormalizedLot
 from bankrotai.regions import REGIONS_BY_CODE, normalize_region_code
 from bankrotai.services.fedresurs_location import asset_region_codes
+from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,8 @@ def candidate_batches(client: FedresursBiddingsConnector, region: PropertyRegion
                 raise FedresursPublicError("Федресурс вернул повторный или некорректный номер лота")
             seen_numbers.add(number)
             lot = client._normalize(guid, bidding, {}, raw)
+            if not is_sale_real_estate_lot(lot):
+                continue
             codes = asset_region_codes(lot)
             if region and region.code not in codes:
                 unknown += not codes

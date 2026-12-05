@@ -79,7 +79,7 @@ describe("App states", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Поиск" }));
     fireEvent.click(screen.getByRole("button", { name: "Федресурс" }));
-    expect(screen.getByDisplayValue("Все виды имущества")).toHaveAttribute("readonly");
+    expect(screen.getByDisplayValue("Вся недвижимость")).toHaveAttribute("readonly");
     fireEvent.click(screen.getByRole("button", { name: "Найти онлайн" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Вперёд" })).not.toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "Вперёд" }));

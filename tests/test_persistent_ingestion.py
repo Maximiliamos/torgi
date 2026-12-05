@@ -2064,3 +2064,26 @@ def test_fedresurs_public_asset_region_reaches_both_database_projections(session
         projected = session.scalars(select(ProcessedLot)).one()
         assert source.region_code == projected.region_code == code
         assert projected.region_name == incoming.region_name
+
+
+
+def test_fedresurs_imports_property_shares_and_heritage_but_not_lease(sessions, monkeypatch):
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    incoming = [FedresursBiddingsConnector._normalize(
+        "0bfb1414-f35a-4333-90b1-4cc43f356eee", {}, {},
+        {"number": number, "tradeObject": title, "startPrice": 100, "status": {"code": "BiddingDeclared"}},
+    ) for number, title in enumerate((
+        "Доля 1/2 в квартире, Ярославская область",
+        "Здание — объект культурного наследия, Ярославская область",
+        "Право аренды земельного участка, Ярославская область",
+    ), 1)]
+    service = NationwideIngestionService(sessions, connector_factory=lambda _: FakeConnector([incoming]))
+    run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+    result = asyncio.run(service.run(run_id, (SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),)))
+    assert result["status"] == "success"
+    with sessions() as session:
+        assert {row.external_id for row in session.scalars(select(SourceLot))} == {incoming[0].external_id, incoming[1].external_id}
+        assert {row.external_id for row in session.scalars(select(ProcessedLot))} == {incoming[0].external_id, incoming[1].external_id}
