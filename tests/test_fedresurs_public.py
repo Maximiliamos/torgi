@@ -62,6 +62,7 @@ class Session:
             return Response({"pageData": [{"guid": GUID if offset == 0 else OTHER_GUID, "number": "23849–ОАОФ"}] if offset < 2 else [], "found": 2})
         if url.endswith("/lots"):
             offset, limit = params["offset"], params["limit"]
+            assert 1 <= limit <= 15  # Match the website's accepted page window.
             return Response({"pageData": self.lots[offset:offset + limit], "found": len(self.lots)})
         return Response(deepcopy(CARD))
 

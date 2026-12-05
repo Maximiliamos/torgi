@@ -41,8 +41,8 @@ class FedresursBiddingsFilters:
     trade_type: str = "all"
 
     def __post_init__(self) -> None:
-        if not 1 <= self.page_size <= 100:
-            raise ValueError("Fedresurs page_size must be between 1 and 100")
+        if not 1 <= self.page_size <= 15:
+            raise ValueError("Fedresurs page_size must be between 1 and 15")
         if self.region_code and not re.fullmatch(r"\d{1,3}", self.region_code):
             raise ValueError("Fedresurs region_code must be a region code")
         for value in (self.price_min, self.price_max):
@@ -258,8 +258,8 @@ class FedresursBiddingsConnector(AuctionConnector):
         if not number.isdigit() or int(number) < 1:
             raise ValueError("Invalid Fedresurs lot identity")
         card = self._get(f"biddings/{guid}")
-        for offset in range(0, 10_000, 100):
-            rows, found = self._page(self._get(f"biddings/{guid}/lots", {"limit": 100, "offset": offset}))
+        for offset in range(0, 10_000, 15):
+            rows, found = self._page(self._get(f"biddings/{guid}/lots", {"limit": 15, "offset": offset}))
             for row in rows:
                 if str(row.get("number")) == number:
                     return self._normalize(guid, {}, card, row)

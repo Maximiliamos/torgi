@@ -15,7 +15,7 @@ def operator_source_full_specs(
         # Explicit bounded discovery; do not add a public search window to the
         # accepted nationwide schedule or reconcile missing provider records.
         return (SourceSyncSpec(
-            source_id, FedresursBiddingsFilters(page_size=25),
+            source_id, FedresursBiddingsFilters(page_size=15),
             reconcile_missing=False, max_batches=10,
         ),)
 
