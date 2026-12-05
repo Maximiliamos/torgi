@@ -40,6 +40,7 @@ from bankrotai.services.source_eligibility_evidence import persist_exclusions, c
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
 from bankrotai.services.mets_identity_aliases import resolve_mets_alias_lots, source_presence_identities
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
+from bankrotai.services.fedresurs_access import prior_checkpoint, ensure_automatic_access
 from bankrotai.services.ingestion_concurrency import run_bounded_sources, run_serialized_reconciliation
 from bankrotai.services.ingestion_quarantine import enforce_source_quarantine_limit, merge_page_quarantine, partition_normalized_lots
 from bankrotai.services.ingestion_incremental import (
@@ -49,7 +50,6 @@ from bankrotai.services.ingestion_incremental import (
 from bankrotai.services.etp_nistp_schedule_guard import (
     catalogue_row_eligible_for_detail, independent_detail_proven,
 )
-
 
 logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = {"active", "published", "open", "scheduled", "applications_submission"}
@@ -72,6 +72,8 @@ def fast_source_specs(*, gis_publish_date_from: str) -> tuple[SourceSyncSpec, ..
         filters = spec.filters
         if spec.source_id == "torgi.gov.ru":
             filters = replace(filters, publish_date_from=gis_publish_date_from)
+        elif spec.source_id == "fedresurs.ru":
+            filters = replace(filters, full_catalogue=False)
         specs.append(replace(spec, filters=filters, reconcile_missing=False, max_batches=1, require_source_end=False))
     return tuple(specs)
 
@@ -390,9 +392,12 @@ class NationwideIngestionService:
         started = utc_now()
         wall_started = time.perf_counter()
         active_baseline = self._active_source_count(spec.source_id, region_code=spec.archive_region_code)
+        committed: tuple[str | None, dict[str, Any] | None] = (None, None)
         connector = self.connector_factory(spec.source_id)
         self._upsert_source_run(run_id, result, started_at=started)
         try:
+            committed = prior_checkpoint(self.session_factory, run_id, spec, result)
+            ensure_automatic_access(self.session_factory, run_id, spec.source_id)
             discovery_started = time.perf_counter()
             prepared = await self._await_with_lease_heartbeat(
                 run_id, connector.prepare_catalogue(spec.filters),
@@ -406,6 +411,7 @@ class NationwideIngestionService:
                 ) * 1000
                 self._upsert_source_run(run_id, result, started_at=started)
             cursor = prepare_source(self.session_factory, connector, spec, run_id, result)
+            committed = (result.resume_cursor, result.connector_checkpoint)
             if spec.reconcile_missing and not connector.safe_for_reconciliation:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
@@ -453,10 +459,17 @@ class NationwideIngestionService:
                 if result.items_failed:
                     raise RuntimeError("source detail enrichment failed: " + (result.error or "unverified records"))
                 enforce_source_quarantine_limit(result)
+                committed = (result.resume_cursor, result.connector_checkpoint)
                 result.elapsed_seconds = time.perf_counter() - wall_started
                 update_eta(result)
                 self._heartbeat(run_id)
                 self._upsert_source_run(run_id, result, started_at=started)
+                if spec.source_id == "fedresurs.ru" and page.metadata.get("continuation_required") and page.next_cursor:
+                    result.status = "partial"
+                    result.phase = "continuation_required"
+                    result.error = "fedresurs_cycle_continuation"
+                    self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
+                    return result
                 if page.next_cursor is None:
                     reached_source_end = True
                     result.resume_cursor = None
@@ -544,6 +557,8 @@ class NationwideIngestionService:
             result.phase = "complete"
             result.progress_current = result.progress_total
         except Exception as exc:
+            if spec.source_id == "fedresurs.ru":
+                result.resume_cursor, result.connector_checkpoint = committed
             # Never present failed reconciliation as complete coverage.
             result.complete_source_run = False
             result.status = "failed"

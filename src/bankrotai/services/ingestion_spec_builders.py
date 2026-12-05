@@ -1,6 +1,7 @@
 """Core nationwide source specifications, separate from ETP scheduling gates."""
 from __future__ import annotations
 
+from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsFilters
 from bankrotai.scraper_contracts import (
     BidExpertSearchFilters,
     LotOnlineSearchFilters,
@@ -44,6 +45,10 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
         SourceSyncSpec(
             "torgi-russia.ru", TorgiRussiaSearchFilters(),
             reconcile_missing=False, require_source_end=True,
+        ),
+        SourceSyncSpec(
+            "fedresurs.ru", FedresursBiddingsFilters(full_catalogue=True),
+            reconcile_missing=False, require_source_end=True, resume_from_checkpoint=True,
         ),
         SourceSyncSpec(
             "bidexpert.ru",

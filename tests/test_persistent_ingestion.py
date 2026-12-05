@@ -1074,9 +1074,11 @@ def test_operator_nonreconciling_accepts_proven_last_page(sessions) -> None:
 def test_fast_source_specs_are_bounded_and_gis_uses_overlap_date() -> None:
     specs = fast_source_specs(gis_publish_date_from="2026-08-22")
 
-    assert len(specs) == 20
-    assert len({spec.source_id for spec in specs}) == 20
-    assert {"m-ets.ru", "cdtrf.ru", "nistp.ru"} <= {spec.source_id for spec in specs}
+    assert len(specs) == 21
+    assert len({spec.source_id for spec in specs}) == 21
+    assert {"m-ets.ru", "cdtrf.ru", "nistp.ru", "fedresurs.ru"} <= {spec.source_id for spec in specs}
+    fedresurs, = (spec for spec in specs if spec.source_id == "fedresurs.ru")
+    assert fedresurs.filters.full_catalogue is False
     assert all(spec.reconcile_missing is False and spec.max_batches == 1 for spec in specs)
     assert specs[0].filters.publish_date_from == "2026-08-22"
 
@@ -1955,3 +1957,85 @@ def test_reconciliation_failure_rolls_back_all_missing_archive_changes(
         after = session.scalars(select(SourceLot).order_by(SourceLot.external_id)).all()
         assert [row.missing_successful_runs for row in after] == [1, 1]
         assert all(row.is_active is True and row.is_archived is False for row in after)
+
+
+def test_fedresurs_bulk_gate_blocks_only_source_and_preserves_peer(sessions, monkeypatch):
+    from dataclasses import replace
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV
+
+    monkeypatch.delenv(APPROVAL_ENV, raising=False)
+    incoming = replace(lot("fed-property"), source="fedresurs", source_system="fedresurs.ru")
+    peer = lot("peer-property")
+    calls = []
+
+    class Fed(FakeConnector):
+        async def search(self, filters, cursor=None):
+            calls.append(cursor)
+            return await super().search(filters, cursor)
+
+    connectors = {"fedresurs.ru": Fed([[incoming]]), "test-source": FakeConnector([[peer]])}
+    service = NationwideIngestionService(sessions, connector_factory=connectors.__getitem__)
+    run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=2)
+    output = asyncio.run(service.run(run_id, (
+        SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),
+        SourceSyncSpec("test-source", {}, reconcile_missing=False),
+    )))
+    assert output["status"] == "partial"
+    assert not calls
+    assert "access_limited" in output["sources"][0]["error"]
+    with sessions() as session:
+        assert {row.external_id for row in session.scalars(select(SourceLot))} == {"peer-property"}
+
+
+def test_fedresurs_approved_offline_ingestion_persists_property_and_rejects_vehicle(sessions, monkeypatch):
+    from dataclasses import replace
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    incoming = replace(lot("fed-property"), source="fedresurs", source_system="fedresurs.ru")
+    vehicle = replace(incoming, external_id="fed-vehicle", title="Автомобиль", description="Автомобиль", category="car", cadastral_number=None, address=None)
+    service = NationwideIngestionService(sessions, connector_factory=lambda _: FakeConnector([[incoming, vehicle]]))
+    spec = (SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),)
+    for _ in range(2):
+        run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+        output = asyncio.run(service.run(run_id, spec))
+        assert output["status"] == "success"
+        assert output["sources"][0]["items_rejected"] == 1
+    with sessions() as session:
+        source = session.scalars(select(SourceLot)).one()
+        projected = session.scalars(select(ProcessedLot)).one()
+        assert source.external_id == projected.external_id == "fed-property"
+        assert projected.cadastral_number == incoming.cadastral_number
+        assert projected.address == incoming.address
+        assert source.is_archived is False
+
+
+def test_fedresurs_provider_refusal_requires_renewed_approval(sessions, monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, automatic_access_error
+    from bankrotai.services.source_resilience import record_source_outcome
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    with sessions.begin() as session:
+        assert automatic_access_error(session) is None
+        record_source_outcome(session, "fedresurs.ru", success=False, error="Fedresurs HTTP 403")
+        assert "renewed operator approval" in automatic_access_error(session)
+    with sessions() as session:
+        assert "renewed operator approval" in automatic_access_error(session)
+
+
+def test_fedresurs_blocked_run_keeps_existing_rate_limit_cooldown(sessions, monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, automatic_access_error
+    from bankrotai.services.source_resilience import record_source_outcome, source_resilience_status
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    with sessions.begin() as session:
+        for _ in range(3):
+            record_source_outcome(session, "fedresurs.ru", success=False, error="Fedresurs HTTP 429; retry-after: 7200")
+        before = source_resilience_status(session, "fedresurs.ru")
+        assert before["circuit_state"] == "open"
+        blocked = automatic_access_error(session)
+        assert blocked and "cooldown" in blocked
+        record_source_outcome(session, "fedresurs.ru", success=False, error=blocked)
+        after = source_resilience_status(session, "fedresurs.ru")
+        assert after["circuit_state"] == "open"
+        assert after["circuit_open_until"] == before["circuit_open_until"]

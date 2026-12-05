@@ -32,7 +32,7 @@ from bankrotai.services.ingestion import (
     run_nationwide_sync,
 )
 from bankrotai.services.scheduled_ingestion_modes import (
-    SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs,
+    SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation,
 )
 from bankrotai.services.scheduled_source_preflight import run_scheduled_source_preflight
 from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt
@@ -741,7 +741,7 @@ def _unpaused_source_specs(specs: tuple[Any, ...]) -> tuple[Any, ...]:
         spec
         for spec in specs
         if not _source_is_paused(str(spec.source_id))
-        and not _source_is_circuit_blocked(str(spec.source_id))
+        and (str(spec.source_id) == "fedresurs.ru" or not _source_is_circuit_blocked(str(spec.source_id)))
     )
 
 
@@ -765,7 +765,7 @@ def _schedule_partial_source_retries(
     """Retry only failed sources using the source-specific resilience decision."""
     from bankrotai.services.source_resilience import source_retry_decision
 
-    scheduled: list[dict[str, Any]] = []
+    scheduled = queue_fedresurs_continuation(result, paused=_source_is_paused, enqueue=automatic_nationwide_source_retry_task.apply_async)
     failed_records = {
         str(source.get("source_system")): source
         for source in result.get("sources", [])

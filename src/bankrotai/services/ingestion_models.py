@@ -62,4 +62,8 @@ class SourceSyncResult:
     detail_rejection_reasons: dict[str, int] = field(default_factory=dict)
     retry_count: int = 0
     eta_seconds: float | None = None
+    source_scope: str | None = None
+    regions_completed: int = 0
+    regions_total: int = 0
+    overlapping_procedures_skipped: int = 0
     seen_external_ids: set[str] = field(default_factory=set, repr=False)

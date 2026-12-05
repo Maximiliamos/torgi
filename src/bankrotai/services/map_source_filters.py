@@ -8,7 +8,7 @@ from __future__ import annotations
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import aliased
 
-from bankrotai.db import ProcessedLot
+from bankrotai.db import LotSyncSourceRun, ProcessedLot
 
 SOURCE_LABELS = {
     "torgi.gov.ru": "ГИС Торги",
@@ -79,6 +79,16 @@ def map_source_catalogue(session) -> dict:
         select(ProcessedLot.source_system).distinct()
         .where(ProcessedLot.is_archived.is_(False))
     ))
+    # Do not call a manually imported or partially scanned source accepted.
+    fedresurs_scan = session.scalars(select(LotSyncSourceRun.checkpoint_json).where(
+        LotSyncSourceRun.source_system == "fedresurs.ru", LotSyncSourceRun.status == "success",
+    ).order_by(LotSyncSourceRun.finished_at.desc(), LotSyncSourceRun.id.desc()).limit(20)).all()
+    fedresurs_connected = "fedresurs.ru" in present and any(
+        isinstance(checkpoint, dict) and checkpoint.get("source_scope") in {"all_provider_regions", "nationwide_uncapped"}
+        and type(checkpoint.get("regions_total")) is int and checkpoint["regions_total"] > 0
+        and checkpoint.get("regions_completed") == checkpoint["regions_total"]
+        for checkpoint in fedresurs_scan
+    )
     return {
         "items": [
             {
@@ -88,7 +98,7 @@ def map_source_catalogue(session) -> dict:
                 # Deployment or a successful catalogue preview alone is not enough.
                 "ingestion_stage": (
                     "connected"
-                    if key in CONNECTED or (key == "cdtrf.ru" and key in present)
+                    if key in CONNECTED or (key == "cdtrf.ru" and key in present) or (key == "fedresurs.ru" and fedresurs_connected)
                     else "pilot"
                 ),
                 "has_database_records": key in present,

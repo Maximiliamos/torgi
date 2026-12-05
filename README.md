@@ -21,12 +21,27 @@ Production WEB доступен по адресу [https://sterdez.online](https
 каталога не записывается как регион имущества: он может отличаться от адреса
 и кадастрового номера конкретного лота.
 
-Пагинация продолжает состав текущих торгов, затем переходит к следующим.
-Операторский режим `source:fedresurs.ru` ограничен десятью страницами лотов;
-он не архивирует пропавшие записи. Массовое расписание принятых источников
-сохранено. Поисковый предел Федресурса в 10 000 торгов не считается полным
-покрытием реестра. Старый клиент API публикаций с учётной записью оператора
-сохранён в `connectors/registry/fedresurs.py` для явного подключения.
+Пагинация онлайн-поиска продолжает состав текущих торгов, затем переходит к следующим.
+Штатный и операторский режимы используют полный активный каталог: пакетная
+выборка процедур по 15, все вложенные страницы лотов, контроль общего числа
+и повторов. При ограничении национального счётчика используются все регионы
+справочника, а при ограничении региона — отдельные типы торгов. Региональный
+обход не выдаётся за доказанный полный национальный реестр. Длительный проход
+разбивается на возобновляемые части с контрольной точкой после записи лотов;
+следующий штатный цикл или source-only continuation продолжает работу.
+В расписание 09:00/21:00 МСК добавлен Федресурс (20 штатных источников;
+21 общая спецификация, включая отдельно учитываемый Т-Банкрот).
+Первичное обследование Home: 90 регионов, сумма 69 807 процедур по региональным
+счётчикам, национальная выдача ограничена 10 000. Сумма не доказывает число
+уникальных процедур. Полный первичный импорт и интервал обновления деталей
+ещё требуют приёмки.
+Общие правила продажи недвижимости, GEO и карты остаются обязательными.
+Исчезновение из активного каталога не является доказательством завершения
+продажи; архивирование отсутствующих записей запрещено. Текущая цена
+публичного предложения не подменяется начальной, если не подтверждена.
+Кодовая готовность не подтверждает production-приёмку: полный проход,
+время, покрытие, цены, GEO и карта требуют отдельной живой проверки.
+Старый платный клиент сохранён в `connectors/registry/fedresurs.py` для явного подключения.
 
 ## ЭТП: текущий инженерный handoff (06.11.2026)
 
@@ -469,3 +484,23 @@ GitHub Actions запускается для push и pull request в `main`: Ruf
 - `GET` не предназначен для массовой синхронизации; используйте Celery endpoint и проверку статуса.
 - Домашний ПК остаётся основной точкой выполнения PostgreSQL/Redis/Photon/workers; при его полном отключении публичный WEB и уже опубликованные S3 map bundles могут оставаться доступными, но ingest/GEO/map refresh и основная API-функциональность не обновляются.
 - Текущий REG.RU secondary route не следует считать независимой disaster-recovery копией production БД.
+
+
+### Fedresurs bulk-access safety / production acceptance
+
+Public catalogue diagnostics showed HTTP 403 during the later read-only probe.
+Automatic background ingestion is fail-closed until the operator confirms
+permitted automated access and its rate budget. Set the worker environment
+`FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT` to the UTC ISO-8601 time of that
+confirmation; do not set it solely to suppress a provider refusal. A subsequent
+401/403 records a durable refusal and requires renewed confirmation. A failed
+scheduled preflight prevents a second request during the same run. The source
+retains committed resume checkpoints, does not archive missing records, and
+does not disable healthy peers merely because bulk access has not been approved.
+The interactive catalogue remains independent of automatic bulk ingestion.
+No paid API or new infrastructure is introduced.
+
+Regional completion and skipped overlapping procedure counts are recorded in
+source checkpoints. A successful scan of the selected region scope does not
+prove all national records or a 12-hour freshness SLA. Map source stage is
+promoted only after persisted active records and a successful regional walk.

@@ -30,6 +30,7 @@ _SOURCE_PROBE_URLS = {
     # torgi-russia.ru alias does not resolve from the production Home runner.
     "torgi-russia.ru": "https://xn----etbpba5admdlad.xn--p1ai/search",
     "bidexpert.ru": "https://bidexpert.ru/",
+    "fedresurs.ru": "https://fedresurs.ru/backend/biddings",
     # These sources participate in the approved seven-source production set.
     # A circuit probe only proves that the public source is reachable again;
     # the ingestion connector still performs its own fail-closed parser and
@@ -374,6 +375,14 @@ def record_source_outcome(
         return source_resilience_status(session, source_system, now=now)
 
     classification = classify_source_error(error)
+    # A blocked scheduled attempt is not a new upstream observation; preserve
+    # the existing cooldown/refusal instead of reopening the circuit by mistake.
+    if source_system == "fedresurs.ru" and classification.category == "access_limited" and "source circuit cooldown" in str(error):
+        until = _parse_timestamp(metadata.get("circuit_open_until"))
+        if metadata.get("circuit_state") == "open" and until is not None and until > now:
+            return source_resilience_status(session, source_system, now=now)
+    if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+        metadata["fedresurs_access_refused_at"] = now.isoformat()
     consecutive = int(metadata.get("consecutive_operational_failures") or 0)
     if classification.operational:
         consecutive += 1
@@ -390,7 +399,7 @@ def record_source_outcome(
         and consecutive >= SOURCE_CIRCUIT_FAILURE_THRESHOLD
     )
     open_until = (
-        now + timedelta(seconds=SOURCE_CIRCUIT_COOLDOWN_SECONDS)
+        now + timedelta(seconds=max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, delay or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS)
         if circuit_open
         else None
     )
@@ -539,6 +548,24 @@ def sources_due_for_probe(session: Session, *, now: datetime | None = None) -> l
 
 
 def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
+    if source_system == "fedresurs.ru":
+        import asyncio
+
+        from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+        from bankrotai.db import read_session_scope
+        from bankrotai.services.fedresurs_access import automatic_access_error
+
+        with read_session_scope() as session:
+            access_error = automatic_access_error(session)
+        if access_error:
+            return {"success": False, "source_system": source_system, "error": access_error}
+        connector = FedresursBiddingsConnector(timeout=(timeout_seconds, timeout_seconds))
+        try:
+            health = asyncio.run(connector.healthcheck())
+            return {"success": health.status == "healthy", "source_system": source_system,
+                    "message": health.message, "error": None if health.status == "healthy" else health.message}
+        finally:
+            connector.session.close()
     if source_system == "sberbank-ast.ru":
         from bankrotai.services.sberbank_ast_health import probe_sberbank_ast_catalogue
 
@@ -602,6 +629,8 @@ def record_source_probe(
         )
     else:
         classification = classify_source_error(error)
+        if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+            metadata["fedresurs_access_refused_at"] = now.isoformat()
         metadata.update(
             {
                 "last_error_category": classification.category,
@@ -610,7 +639,8 @@ def record_source_probe(
             }
         )
         if classification.operational:
-            open_until = now + timedelta(seconds=SOURCE_CIRCUIT_COOLDOWN_SECONDS)
+            cooldown = max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, classification.retry_after_seconds or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS
+            open_until = now + timedelta(seconds=cooldown)
             metadata["circuit_state"] = "open"
             metadata["circuit_open_until"] = open_until.isoformat()
             metadata["next_retry_at"] = open_until.isoformat()

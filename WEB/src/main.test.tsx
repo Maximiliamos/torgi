@@ -93,6 +93,35 @@ describe("App states", () => {
     ));
   });
 
+  it("polls an unfinished Fedresurs search without reporting an empty result", async () => {
+    vi.mocked(searchOnline).mockClear();
+    vi.mocked(searchOnline).mockResolvedValueOnce({source: "fedresurs", items: [], meta: {search_state: "running", scanned_biddings: 1}})
+      .mockResolvedValue({source: "fedresurs", items: [], meta: {search_state: "complete", total: 0}});
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", {name: "Поиск"}));
+    fireEvent.click(screen.getByRole("button", {name: "Федресурс"}));
+    fireEvent.click(screen.getByRole("button", {name: "Найти онлайн"}));
+    expect(await screen.findByText(/Поиск продолжается/)).toBeInTheDocument();
+    expect(screen.queryByText("Ничего не найдено")).not.toBeInTheDocument();
+    await waitFor(() => expect(searchOnline).toHaveBeenCalledTimes(2), {timeout: 3000});
+    expect(searchOnline).toHaveBeenLastCalledWith("fedresurs", expect.objectContaining({refresh: false}));
+    expect(await screen.findByText("Ничего не найдено")).toBeInTheDocument();
+  });
+
+  it("ignores a response for a region that has already changed", async () => {
+    let finish!: (value: Awaited<ReturnType<typeof searchOnline>>) => void;
+    vi.mocked(searchOnline).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", {name: "Поиск"}));
+    fireEvent.click(screen.getByRole("button", {name: "Федресурс"}));
+    fireEvent.change(screen.getByLabelText("Регион онлайн-поиска"), {target: {value: "Республика Ингушетия"}});
+    fireEvent.click(screen.getByRole("button", {name: "Найти онлайн"}));
+    fireEvent.change(screen.getByLabelText("Регион онлайн-поиска"), {target: {value: "Ярославская область"}});
+    finish({source: "fedresurs", items: [], meta: {search_state: "failed", warnings: ["OLD REGION RESPONSE"]}});
+    await waitFor(() => expect(screen.getByRole("button", {name: "Найти онлайн"})).not.toBeDisabled());
+    expect(screen.queryByText("OLD REGION RESPONSE")).not.toBeInTheDocument();
+  });
+
   it("counts only non-default registry filters", () => {
     expect(registryActiveFilterCount({
       city_slug: "yaroslavl", page: 1, per_page: 18, search: "", categories: [],

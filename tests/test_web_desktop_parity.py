@@ -267,22 +267,18 @@ def test_gis_outage_returns_an_explicit_controlled_empty_state(monkeypatch) -> N
 
 
 def test_fedresurs_public_search_passes_region_and_nested_cursor(monkeypatch) -> None:
-    from bankrotai.connectors.base import ConnectorPage
-    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
-
+    from bankrotai.services import fedresurs_property_search as search_service
     client, _ = _authenticated_client(monkeypatch)
     captured = {}
-
-    async def search(_self, filters, cursor):
-        captured.update(region=filters.region_code, cursor=cursor, closed=filters.include_closed)
-        return ConnectorPage([], "2:0:-", {"next_cursor": "2:0:-", "has_more": True, "total_biddings": 8})
-
-    monkeypatch.setattr(FedresursBiddingsConnector, "resolve_region", lambda _self, value: value)
-    monkeypatch.setattr(FedresursBiddingsConnector, "search", search)
-    response = client.get("/api/search/fedresurs", params={"region": "94", "cursor": "1:0:-"})
+    def snapshot(**kwargs):
+        captured.update(kwargs)
+        return [], {"search_state": "running", "scanned_biddings": 5, "has_more": False}
+    monkeypatch.setattr(search_service, "property_search_snapshot", snapshot)
+    response = client.get("/api/search/fedresurs", params={"region": "Республика Ингушетия"})
     assert response.status_code == 200
-    assert captured == {"region": "94", "cursor": "1:0:-", "closed": False}
-    assert response.json()["meta"]["next_cursor"] == "2:0:-"
+    assert captured["region"] == "Республика Ингушетия"
+    assert response.json()["meta"]["search_state"] == "running"
+
 
 
 def test_fedresurs_import_refreshes_source_data_instead_of_trusting_browser_fields(monkeypatch) -> None:

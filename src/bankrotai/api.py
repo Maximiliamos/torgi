@@ -695,6 +695,7 @@ async def search_auction_source(
     page_size: int = Query(20, ge=1, le=100),
     include_closed: bool = False,
     cursor: str | None = Query(None, max_length=100),
+    refresh: bool = False,
 ):
     """Search a public auction catalogue without mutating the local read model."""
 
@@ -746,7 +747,7 @@ async def search_auction_source(
                 filters,
             )
         elif source == "fedresurs":
-            lots, metadata = await search_fedresurs_public(search=search, region=region, price_min=price_min, price_max=price_max, page_size=page_size, include_closed=include_closed, cursor=cursor, page=page)
+            lots, metadata = await search_fedresurs_public(search=search, region=region, price_min=price_min, price_max=price_max, page_size=page_size, include_closed=include_closed, cursor=cursor, page=page, refresh=refresh)
         elif source == "tbankrot":
             filters = TBankrotSearchFilters(
                 search_text=search,

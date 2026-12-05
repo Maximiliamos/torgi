@@ -19,7 +19,7 @@ SEVEN_SOURCE_IDS = frozenset({
     "cdtrf.ru",
     "nistp.ru",
 })
-SCHEDULED_SOURCE_IDS = SEVEN_SOURCE_IDS | frozenset(ADDITIONAL_ETP_SOURCE_IDS)
+SCHEDULED_SOURCE_IDS = SEVEN_SOURCE_IDS | frozenset(ADDITIONAL_ETP_SOURCE_IDS) | {"fedresurs.ru"}
 
 
 def production_scheduled_specs() -> tuple[Any, ...]:
@@ -112,3 +112,22 @@ def retry_spec_count(source_system: str, source_mode: str) -> tuple[str, int]:
     if source_mode == "full":
         return f"source:{source_system}", len(source_full_specs(source_system))
     raise ValueError(f"Unsupported source retry mode: {source_mode}")
+
+
+def queue_fedresurs_continuation(
+    result: dict[str, Any], *, paused: Callable[[str], bool], enqueue: Callable[..., Any],
+) -> list[dict[str, Any]]:
+    """Queue at most one continuation; other sources keep their existing retry policy."""
+    planned = any(
+        isinstance(source, dict) and source.get("source_system") == "fedresurs.ru"
+        and source.get("status") == "partial" and source.get("error") == "fedresurs_cycle_continuation"
+        for source in result.get("sources", [])
+    )
+    if not planned or paused("fedresurs.ru"):
+        return []
+    try:
+        queued = enqueue(args=["fedresurs.ru", "incremental"], countdown=60)
+        return [{"source_system": "fedresurs.ru", "status": "queued", "task_id": str(queued.id),
+                 "reason": "regional_cycle_continuation"}]
+    except Exception as exc:
+        return [{"source_system": "fedresurs.ru", "status": "schedule_failed", "error": str(exc)[:500]}]

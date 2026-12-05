@@ -199,34 +199,44 @@ test("real production auth, registry, sources, GEO, images and source links", as
   }
 
   await searchView.getByRole("button", { name: "Федресурс", exact: true }).click();
-  await searchView.getByLabel("Регион онлайн-поиска").fill("94");
-  const fedresursResponse = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === "/api/search/fedresurs",
-  );
-  await searchView.getByRole("button", { name: "Найти онлайн" }).click();
-  const fedresurs = await fedresursResponse;
-  expect(fedresurs.status()).toBe(200);
-  const fedresursPayload = await fedresurs.json() as {
-    items: Array<{ external_id: string; source_system: string; source_url: string }>;
-    meta: { has_more: boolean; next_cursor?: string };
+  await searchView.getByLabel("Регион онлайн-поиска").fill("Республика Ингушетия");
+  type FedPayload = {
+    items: Array<{ external_id: string; source_system: string; source_url: string; cadastral_number?: string; region_name?: string }>;
+    meta: { search_state: string; has_more: boolean; next_cursor?: string; warnings?: string[] };
   };
-  expect(Array.isArray(fedresursPayload.items)).toBe(true);
-  for (const lot of fedresursPayload.items) {
-    expect(lot.external_id).toMatch(/^[a-f0-9-]{36}:\d+$/);
-    expect(lot.source_system).toBe("fedresurs.ru");
-    expect(new URL(lot.source_url).hostname).toBe("fedresurs.ru");
-  }
-  if (fedresursPayload.items.length) {
+  let fedPayload: FedPayload | undefined;
+  const collectFed = async (response: import("@playwright/test").Response) => {
+    if (new URL(response.url()).pathname === "/api/search/fedresurs") {
+      expect(response.status()).toBe(200);
+      fedPayload = await response.json() as FedPayload;
+    }
+  };
+  page.on("response", collectFed);
+  try {
+    await searchView.getByRole("button", { name: "Найти онлайн" }).click();
+    await expect.poll(() => fedPayload?.meta.search_state, {timeout: 180_000})
+      .toMatch(/^(ready|complete)$/);
+    const first = fedPayload!;
+    expect(first.items.length).toBeGreaterThan(1);
+    if (first.meta.has_more) expect(first.items).toHaveLength(15);
+    for (const lot of first.items) {
+      expect(lot.external_id).toMatch(/^[a-f0-9-]{36}:\d+$/);
+      expect(lot.source_system).toBe("fedresurs.ru");
+      expect(new URL(lot.source_url).hostname).toBe("fedresurs.ru");
+      if (lot.cadastral_number) expect(lot.cadastral_number).toMatch(/^06:/);
+      expect(lot.region_name).toBe("Республика Ингушетия");
+    }
     await expect(searchView.locator(".onlineCard").first()).toBeVisible();
-  }
-  if (fedresursPayload.meta.has_more) {
-    const nextFedresurs = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === "/api/search/fedresurs" &&
-        url.searchParams.get("cursor") === fedresursPayload.meta.next_cursor;
-    });
-    await searchView.getByRole("button", { name: "Вперёд", exact: true }).click();
-    expect((await nextFedresurs).status()).toBe(200);
+    if (first.meta.has_more) {
+      fedPayload = undefined;
+      await searchView.getByRole("button", { name: "Вперёд", exact: true }).click();
+      await expect.poll(() => fedPayload?.meta.search_state, {timeout: 180_000})
+        .toMatch(/^(ready|complete)$/);
+      const firstIds = new Set(first.items.map((lot) => lot.external_id));
+      expect(fedPayload!.items.every((lot) => !firstIds.has(lot.external_id))).toBe(true);
+    }
+  } finally {
+    page.off("response", collectFed);
   }
 
   const mapResponse = await browserJson<{

@@ -39,6 +39,7 @@ class FedresursBiddingsFilters:
     price_min: float | None = None
     price_max: float | None = None
     trade_type: str = "all"
+    full_catalogue: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= self.page_size <= 15:
@@ -83,6 +84,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         self._last_request = 0.0
         self._deadline = time.monotonic() + request_budget_seconds if request_budget_seconds is not None else None
         self._previous_pages: dict[tuple[str, int], tuple[str, ...]] = {}
+        self._nationwide_state: Any = None
 
     def _request(self, path: str, params: dict[str, Any] | None = None) -> Any:
         delay = self.request_interval - (time.monotonic() - self._last_request)
@@ -99,10 +101,19 @@ class FedresursBiddingsConnector(AuctionConnector):
             response = self.session.get(
                 f"{self.BASE_URL}/{path}", params=params,
                 headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*", "Referer": self.SITE_URL},
-                timeout=timeout,
+                timeout=timeout, allow_redirects=False,
             )
+            if 300 <= response.status_code < 400:
+                raise FedresursPublicError("Fedresurs access_limited: unexpected redirect")
+            if response.status_code in {401, 403, 429}:
+                retry = getattr(response, "headers", {}).get("Retry-After", "")
+                suffix = f"; retry-after: {retry}" if str(retry).isdigit() else ""
+                raise FedresursPublicError(f"Fedresurs HTTP {response.status_code}; request stopped{suffix}")
             response.raise_for_status()
             payload = response.json()
+        except requests.HTTPError as exc:
+            status_code = exc.response.status_code if exc.response is not None else "unknown"
+            raise FedresursPublicError(f"Fedresurs HTTP {status_code}; request stopped") from exc
         except (requests.RequestException, ValueError) as exc:
             raise FedresursPublicError("Публичный каталог Федресурса временно недоступен") from exc
         return payload
@@ -204,7 +215,23 @@ class FedresursBiddingsConnector(AuctionConnector):
 
     async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
         values = filters if isinstance(filters, FedresursBiddingsFilters) else FedresursBiddingsFilters(**(filters or {}))
+        if values.full_catalogue:
+            from bankrotai.connectors.registry.fedresurs_nationwide import search_batch
+
+            return await asyncio.to_thread(search_batch, self, values, cursor)
         return await asyncio.to_thread(self._search_sync, values, cursor)
+
+    async def prepare_catalogue(self, filters: Any) -> dict[str, Any] | None:
+        if not isinstance(filters, FedresursBiddingsFilters) or not filters.full_catalogue:
+            return None
+        from bankrotai.connectors.registry.fedresurs_nationwide import prepare
+
+        return await asyncio.to_thread(prepare, self, filters)
+
+    def restore_resume_checkpoint(self, checkpoint: dict[str, Any]) -> str | None:
+        from bankrotai.connectors.registry.fedresurs_nationwide import restore
+
+        return restore(self, checkpoint)
 
     @staticmethod
     def _normalize(guid: str, bidding: dict[str, Any], card: dict[str, Any], lot: dict[str, Any]) -> NormalizedLot:
@@ -216,10 +243,15 @@ class FedresursBiddingsConnector(AuctionConnector):
             raise FedresursPublicError("Fedresurs lot has no property description")
         title = re.sub(r"\s+", " ", description)[:500]
         cadastres = extract_cadastral_numbers(description)
-        raw: dict[str, Any] = {"bidding": bidding, "card": card, "lot": lot, "lot_number": number, "cadastral_numbers": cadastres}
+        # Avoid storing private identifiers unrelated to the offered property.
+        public_card = {key: value for key, value in card.items() if key not in {"debtor", "arbitrManager"}}
+        public_bidding = {key: value for key, value in bidding.items() if key not in {"bankrupt", "debtor"}}
+        classifiers = lot.get("classifiers")
+        category_titles = [value for value in classifiers if isinstance(value, str)] if isinstance(classifiers, list) else []
+        raw: dict[str, Any] = {"bidding": public_bidding, "card": public_card, "lot": lot, "lot_number": number, "cadastral_numbers": cadastres, "category_titles": category_titles}
         if cadastres:
             raw["region_code"] = cadastres[0].split(":", 1)[0]
-        status = (lot.get("status") or bidding.get("status") or {}).get("code", "")
+        status = (lot.get("status") or bidding.get("status") or card.get("status") or {}).get("code", "")
         state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed"}.get(status, "unknown")
         start = lot.get("startPrice")
         try:
@@ -230,16 +262,38 @@ class FedresursBiddingsConnector(AuctionConnector):
             raise FedresursPublicError("Invalid Fedresurs lot price")
         period, bidding_period = card.get("applicationPeriod") or {}, card.get("biddingPeriod") or {}
         message = card.get("message") or {}
+        auction_type = (card.get("type") or {}).get("code") or {
+            "Открытый аукцион": "OpenAuction", "Закрытый аукцион": "CloseAuction",
+            "Открытый конкурс": "OpenConcours", "Закрытый конкурс": "CloseConcours",
+            "Публичное предложение": "PublicOffer", "Закрытое публичное предложение": "ClosePublicOffer",
+        }.get(str(bidding.get("type") or ""))
+        # The observed public-offer priceReduction is prose, not a verified
+        # machine-readable schedule. Never invent a current price from it.
+        current_price = price if state == "scheduled" else None
+        if auction_type in {"OpenAuction", "CloseAuction", "OpenConcours", "CloseConcours"} and state == "active" and status == "ApplicationSessionStarted":
+            current_price = price
+        raw["current_price_evidence"] = "initial_before_bidding" if current_price is not None else "unverified"
+        if lot.get("currentPrice") is not None:
+            try:
+                observed = float(lot["currentPrice"])
+                if math.isfinite(observed) and observed > 0:
+                    current_price = observed
+                    raw["current_price_evidence"] = "explicit_lot_field"
+            except (TypeError, ValueError):
+                pass
+        category = classify_category(title, description)
+        if category == "other" and category_titles:
+            category = classify_category(" ".join(category_titles), "")
         return NormalizedLot(
             external_id=f"{guid}:{number}", source="fedresurs", source_system="fedresurs.ru",
-            title=title, description=description[:5000], category=classify_category(title, description),
+            title=title, description=description[:5000], category=category,
             region_slug=None, region_name=None, address=extract_address(description),
             cadastral_number=cadastres[0] if cadastres else None, vin=None, area=extract_area(description),
-            start_price=price, current_price=price, auction_status=state,
+            start_price=price, current_price=current_price, auction_status=state,
             lot_url=f"https://fedresurs.ru/biddings/{guid}", source_url=f"https://fedresurs.ru/biddings/{guid}",
             detail_level="public_api_lot", raw_data=raw,
             published_at=_to_datetime(message.get("datePublish") or bidding.get("dateCreate")),
-            procedure_number=bidding.get("number"), efresb_message_number=message.get("number"),
+            procedure_number=bidding.get("number") or card.get("number"), efresb_message_number=message.get("number"),
             debtor_name=(card.get("debtor") or bidding.get("bankrupt") or {}).get("name"),
             platform_name=(card.get("tradePlace") or bidding.get("tradePlace") or {}).get("name"),
             organizer_name=(card.get("organizer") or {}).get("name"),
@@ -249,7 +303,7 @@ class FedresursBiddingsConnector(AuctionConnector):
             application_deadline=_to_datetime(period.get("endDate")),
             auction_at=_to_datetime(bidding_period.get("startDate")),
             deposit_percent=lot.get("advancePercent"), auction_step_percent=lot.get("stepPricePercent"),
-            auction_type=(card.get("type") or {}).get("code"),
+            auction_step_amount=lot.get("stepPrice"), auction_type=auction_type,
         )
 
     def fetch_lot_sync(self, external_id: str) -> NormalizedLot:
@@ -258,13 +312,12 @@ class FedresursBiddingsConnector(AuctionConnector):
         if not number.isdigit() or int(number) < 1:
             raise ValueError("Invalid Fedresurs lot identity")
         card = self._get(f"biddings/{guid}")
-        for offset in range(0, 10_000, 15):
-            rows, found = self._page(self._get(f"biddings/{guid}/lots", {"limit": 15, "offset": offset}))
-            for row in rows:
-                if str(row.get("number")) == number:
-                    return self._normalize(guid, {}, card, row)
-            if not rows or offset + len(rows) >= found:
-                break
+        main = self._get(f"biddings/{guid}/main")
+        from bankrotai.connectors.registry.fedresurs_nationwide import individual_rows
+
+        for row in individual_rows(self, guid):
+            if str(row.get("number")) == number:
+                return self._normalize(guid, main, card, row)
         raise FedresursPublicError("Fedresurs lot was not found in its bidding")
 
     async def fetch_lot(self, external_id: str) -> NormalizedLot:
@@ -272,7 +325,10 @@ class FedresursBiddingsConnector(AuctionConnector):
 
     async def healthcheck(self) -> ConnectorHealth:
         try:
-            await asyncio.to_thread(self._get, "biddings", {"limit": 1, "offset": 0})
+            payload = await asyncio.to_thread(self._get, "biddings", {"limit": 1, "offset": 0, "onlyAvailableToParticipate": "true"})
+            rows, found = self._page(payload)
+            if len(rows) != min(1, found):
+                raise FedresursPublicError("Incomplete Fedresurs health probe")
             return ConnectorHealth("healthy", "Public Fedresurs catalogue is available")
         except Exception as exc:
             return ConnectorHealth("unavailable", str(exc))

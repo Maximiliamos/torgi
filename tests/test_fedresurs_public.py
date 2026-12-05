@@ -52,14 +52,17 @@ class Session:
         self.lots = [deepcopy(LOT)] if lots is None else lots
         self.calls = []
 
-    def get(self, url, *, params=None, headers, timeout):
+    def get(self, url, *, params=None, headers, timeout, allow_redirects=False):
         self.calls.append((url, params, headers))
         assert "Authorization" not in headers
         if url.endswith("/reference-book/regions"):
             return Response([{"code": "94", "description": "Регион каталога"}])
         if url.endswith("/biddings"):
             offset = params["offset"]
-            return Response({"pageData": [{"guid": GUID if offset == 0 else OTHER_GUID, "number": "23849–ОАОФ"}] if offset < 2 else [], "found": 2})
+            rows = [{"guid": guid, "number": "23849–ОАОФ"} for guid in (GUID, OTHER_GUID)]
+            return Response({"pageData": rows[offset:offset + params["limit"]], "found": len(rows)})
+        if url.endswith("/main"):
+            return Response({"number": "23849–ОАОФ", "status": {"code": "BiddingDeclared"}})
         if url.endswith("/lots"):
             offset, limit = params["offset"], params["limit"]
             assert 1 <= limit <= 15  # Match the website's accepted page window.
@@ -121,6 +124,7 @@ def test_explicit_detail_lookup_preserves_authoritative_deadlines():
     assert lot.bankruptcy_case_number == "А00-123/2026"
     assert lot.auction_manager_name == "Тестовый управляющий"
     assert lot.raw_data["lot"]["number"] == 1
+    assert lot.procedure_number == "23849–ОАОФ"
 
 
 @pytest.mark.parametrize("cursor", ["../admin", "-1:0:-", "10000:0:-", "0:15:-", "0:0:not-a-guid"])
@@ -162,12 +166,186 @@ def test_repeated_lot_page_is_detected_before_it_can_loop_forever():
         asyncio.run(client.search(FedresursBiddingsFilters(page_size=2), first.next_cursor))
 
 
-def test_registry_uses_public_catalogue_and_discovery_cannot_archive_missing_lots():
+def test_registry_uses_public_catalogue_and_full_sync_cannot_archive_missing_lots():
     from bankrotai.connectors.registry import connector_registry
     from bankrotai.services.ingestion import default_source_specs, source_full_specs
 
     assert isinstance(connector_registry.create("fedresurs.ru"), FedresursBiddingsConnector)
-    assert "fedresurs.ru" not in {spec.source_id for spec in default_source_specs()}
+    assert "fedresurs.ru" in {spec.source_id for spec in default_source_specs()}
     spec, = source_full_specs("fedresurs.ru")
     assert spec.reconcile_missing is False
-    assert spec.max_batches == 10
+    assert spec.max_batches is None
+    assert spec.require_source_end is True
+    assert spec.resume_from_checkpoint is True
+    assert spec.filters.full_catalogue is True
+
+
+def test_full_catalogue_batches_all_biddings_and_all_lots():
+    session = Session(lots=[{**LOT, "number": n} for n in range(1, 18)])
+    client = connector(session)
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    metadata = asyncio.run(client.prepare_catalogue(filters))
+    assert metadata == {"pages": 1, "procedures": 2}
+    page = asyncio.run(client.search(filters))
+    assert len(page.items) == 34
+    assert len({lot.external_id for lot in page.items}) == 34
+    assert page.next_cursor is None
+    assert page.metadata["progress_current"] == 2
+    assert page.metadata["archival_enabled"] is False
+    catalogue_calls = [call for call in session.calls if call[0].endswith("/biddings")]
+    assert len(catalogue_calls) == 1
+    assert catalogue_calls[0][1]["limit"] == 15
+
+
+def test_capped_catalogue_uses_every_provider_region(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "CATALOGUE_CAP", 2)
+    session = Session()
+    original = session.get
+
+    def regional(url, **kwargs):
+        if url.endswith("/reference-book/regions"):
+            return Response([{"code": "1"}, {"code": "2"}])
+        if url.endswith("/biddings"):
+            params = kwargs["params"]
+            rows = [{"guid": GUID}, {"guid": OTHER_GUID}]
+            if params.get("regionCode"):
+                rows = [rows[int(params["regionCode"]) - 1]]
+            return Response({"pageData": rows, "found": len(rows)})
+        return original(url, **kwargs)
+
+    session.get = regional
+    client = connector(session)
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    assert asyncio.run(client.prepare_catalogue(filters))["regions"] == 2
+    first = asyncio.run(client.search(filters))
+    assert first.next_cursor == "r:1:0"
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(first.metadata["resume_checkpoint"]) == first.next_cursor
+    second = asyncio.run(resumed.search(filters, first.next_cursor))
+    assert [lot.external_id for lot in first.items + second.items] == [f"{GUID}:1", f"{OTHER_GUID}:1"]
+    assert second.next_cursor is None
+    assert second.metadata["complete_source_inventory"] is False
+    assert second.metadata["regions_completed"] == 2
+
+
+def test_active_public_offer_does_not_invent_current_price():
+    public_card = {**CARD, "type": {"code": "PublicOffer"}}
+    lot = {**LOT, "status": {"code": "ApplicationSessionStarted"}, "priceReduction": "Цена снижается по периодам"}
+    normalized = FedresursBiddingsConnector._normalize(GUID, {}, public_card, lot)
+    assert normalized.start_price == 858600
+    assert normalized.current_price is None
+    assert normalized.raw_data["current_price_evidence"] == "unverified"
+
+
+def test_full_catalogue_rejects_duplicate_procedure():
+    session = Session()
+    session.get = lambda *_args, **_kwargs: Response({"pageData": [{"guid": GUID}, {"guid": GUID}], "found": 2})
+    with pytest.raises(FedresursPublicError, match="Repeated"):
+        asyncio.run(connector(session).prepare_catalogue(FedresursBiddingsFilters(full_catalogue=True)))
+
+
+def test_healthcheck_rejects_invalid_json_contract():
+    session = Session()
+    session.get = lambda *_args, **_kwargs: Response({"message": "not a catalogue"})
+    assert asyncio.run(connector(session).healthcheck()).status == "unavailable"
+
+
+def test_resumed_changed_manifest_restarts_current_region(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "BATCH_PROCEDURES", 1)
+    session = Session()
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    first = connector(session)
+    asyncio.run(first.prepare_catalogue(filters))
+    page = asyncio.run(first.search(filters))
+    assert page.next_cursor == "r:0:1"
+    original = session.get
+
+    def changed(url, **kwargs):
+        if url.endswith("/biddings"):
+            return Response({"pageData": [{"guid": OTHER_GUID}, {"guid": GUID}], "found": 2})
+        return original(url, **kwargs)
+
+    session.get = changed
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(page.metadata["resume_checkpoint"]) == page.next_cursor
+    second = asyncio.run(resumed.search(filters, page.next_cursor))
+    assert second.items[0].external_id == f"{OTHER_GUID}:1"
+    assert second.next_cursor == "r:0:1"
+
+
+def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "BATCH_PROCEDURES", 1)
+    monkeypatch.setattr(full, "SLICE_SECONDS", 0)
+    client = connector()
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    asyncio.run(client.prepare_catalogue(filters))
+    page = asyncio.run(client.search(filters))
+    assert page.metadata["continuation_required"] is True
+    assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
+
+
+def test_resume_preserves_verified_procedures_across_overlapping_regions(monkeypatch):
+    from bankrotai.connectors.registry import fedresurs_nationwide as full
+
+    monkeypatch.setattr(full, "CATALOGUE_CAP", 2)
+    session = Session()
+    original = session.get
+
+    def regional(url, **kwargs):
+        if url.endswith("/reference-book/regions"):
+            return Response([{"code": "1"}, {"code": "2"}])
+        if url.endswith("/biddings"):
+            rows = [{"guid": GUID}] if kwargs["params"].get("regionCode") else [{"guid": GUID}, {"guid": GUID}]
+            return Response({"pageData": rows, "found": len(rows)})
+        return original(url, **kwargs)
+
+    session.get = regional
+    filters = FedresursBiddingsFilters(full_catalogue=True)
+    first = connector(session)
+    asyncio.run(first.prepare_catalogue(filters))
+    page = asyncio.run(first.search(filters))
+    before = len([call for call in session.calls if call[0].endswith("/lots")])
+    resumed = connector(session)
+    asyncio.run(resumed.prepare_catalogue(filters))
+    assert resumed.restore_resume_checkpoint(page.metadata["resume_checkpoint"]) == page.next_cursor
+    second = asyncio.run(resumed.search(filters, page.next_cursor))
+    assert second.items == []
+    assert second.metadata["overlapping_procedures_skipped"] == 1
+    assert len([call for call in session.calls if call[0].endswith("/lots")]) == before
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429])
+def test_access_refusal_and_redirect_stop_before_next_request(status):
+    session = Session()
+    calls = []
+
+    def refused(*args, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["allow_redirects"] is False
+        return Response({}, status)
+
+    session.get = refused
+    with pytest.raises(FedresursPublicError, match="access_limited|HTTP"):
+        asyncio.run(connector(session).search(FedresursBiddingsFilters()))
+    assert len(calls) == 1
+
+
+def test_unknown_auction_type_does_not_claim_current_price():
+    row = {**LOT, "status": {"code": "ApplicationSessionStarted"}}
+    assert FedresursBiddingsConnector._normalize(GUID, {}, {}, row).current_price is None
+
+
+def test_explicit_current_price_is_not_replaced_by_initial():
+    row = {**LOT, "currentPrice": 420000, "status": {"code": "ApplicationSessionStarted"}}
+    lot = FedresursBiddingsConnector._normalize(GUID, {}, {**CARD, "type": {"code": "PublicOffer"}}, row)
+    assert lot.start_price == 858600
+    assert lot.current_price == 420000
+    assert lot.raw_data["current_price_evidence"] == "explicit_lot_field"
