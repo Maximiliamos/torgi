@@ -1,0 +1,27 @@
+name: Fedresurs one-time Home evidence (read only)
+on:
+  push:
+    branches: [codex/fedresurs-readonly-evidence-20261205]
+permissions:
+  contents: read
+concurrency:
+  group: fedresurs-one-time-home-evidence
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'Maximiliamos/torgi' && github.actor == 'Maximiliamos'
+    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/fedresurs_readonly_probe.py
+          sparse-checkout-cone-mode: false
+      - name: Read-only public API evidence from existing Home runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Get-Content -Raw -LiteralPath scripts/fedresurs_readonly_probe.py
+          $script | & docker.exe exec -i bankrotai-home-ingestion-worker python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Read-only Fedresurs probe failed' }
