@@ -375,6 +375,12 @@ def record_source_outcome(
         return source_resilience_status(session, source_system, now=now)
 
     classification = classify_source_error(error)
+    # A blocked scheduled attempt is not a new upstream observation; preserve
+    # the existing cooldown/refusal instead of reopening the circuit by mistake.
+    if source_system == "fedresurs.ru" and classification.category == "access_limited" and "source circuit cooldown" in str(error):
+        until = _parse_timestamp(metadata.get("circuit_open_until"))
+        if metadata.get("circuit_state") == "open" and until is not None and until > now:
+            return source_resilience_status(session, source_system, now=now)
     if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
         metadata["fedresurs_access_refused_at"] = now.isoformat()
     consecutive = int(metadata.get("consecutive_operational_failures") or 0)
@@ -633,7 +639,8 @@ def record_source_probe(
             }
         )
         if classification.operational:
-            open_until = now + timedelta(seconds=SOURCE_CIRCUIT_COOLDOWN_SECONDS)
+            cooldown = max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, classification.retry_after_seconds or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS
+            open_until = now + timedelta(seconds=cooldown)
             metadata["circuit_state"] = "open"
             metadata["circuit_open_until"] = open_until.isoformat()
             metadata["next_retry_at"] = open_until.isoformat()

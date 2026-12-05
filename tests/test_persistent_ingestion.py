@@ -2021,3 +2021,21 @@ def test_fedresurs_provider_refusal_requires_renewed_approval(sessions, monkeypa
         assert "renewed operator approval" in automatic_access_error(session)
     with sessions() as session:
         assert "renewed operator approval" in automatic_access_error(session)
+
+
+def test_fedresurs_blocked_run_keeps_existing_rate_limit_cooldown(sessions, monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, automatic_access_error
+    from bankrotai.services.source_resilience import record_source_outcome, source_resilience_status
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    with sessions.begin() as session:
+        for _ in range(3):
+            record_source_outcome(session, "fedresurs.ru", success=False, error="Fedresurs HTTP 429; retry-after: 7200")
+        before = source_resilience_status(session, "fedresurs.ru")
+        assert before["circuit_state"] == "open"
+        blocked = automatic_access_error(session)
+        assert blocked and "cooldown" in blocked
+        record_source_outcome(session, "fedresurs.ru", success=False, error=blocked)
+        after = source_resilience_status(session, "fedresurs.ru")
+        assert after["circuit_state"] == "open"
+        assert after["circuit_open_until"] == before["circuit_open_until"]
