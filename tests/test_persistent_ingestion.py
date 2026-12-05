@@ -2010,14 +2010,15 @@ def test_fedresurs_approved_offline_ingestion_persists_property_and_rejects_vehi
         assert source.is_archived is False
 
 
-def test_fedresurs_provider_refusal_requires_renewed_approval(sessions, monkeypatch):
+@pytest.mark.parametrize("http_status", [403, 451])
+def test_fedresurs_provider_refusal_requires_renewed_approval(sessions, monkeypatch, http_status):
     from bankrotai.services.fedresurs_access import APPROVAL_ENV, automatic_access_error
     from bankrotai.services.source_resilience import record_source_outcome
 
     monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
     with sessions.begin() as session:
         assert automatic_access_error(session) is None
-        record_source_outcome(session, "fedresurs.ru", success=False, error="Fedresurs HTTP 403")
+        record_source_outcome(session, "fedresurs.ru", success=False, error=f"Fedresurs HTTP {http_status}")
         assert "renewed operator approval" in automatic_access_error(session)
     with sessions() as session:
         assert "renewed operator approval" in automatic_access_error(session)

@@ -322,7 +322,7 @@ def test_resume_preserves_verified_procedures_across_overlapping_regions(monkeyp
     assert len([call for call in session.calls if call[0].endswith("/lots")]) == before
 
 
-@pytest.mark.parametrize("status", [302, 401, 403, 429])
+@pytest.mark.parametrize("status", [302, 401, 403, 429, 451])
 def test_access_refusal_and_redirect_stop_before_next_request(status):
     session = Session()
     calls = []

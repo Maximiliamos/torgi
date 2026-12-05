@@ -166,3 +166,10 @@ class ScheduledRefreshAttempt:
             checkpoint["preflight_warning"] = bool(warning)
             run.checkpoint_json = checkpoint
             session.commit()
+
+    def attach_result_details(self, details: dict[str, Any]) -> None:
+        with self.session_factory() as session:
+            run = session.get(LotSyncRun, self.run_id)
+            if run is not None:
+                run.result_json = {**(run.result_json or {}), **details}
+                session.commit()

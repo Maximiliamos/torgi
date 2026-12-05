@@ -95,6 +95,8 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    if status == 451:
+        return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
 
     if any(
         marker in message
@@ -381,7 +383,7 @@ def record_source_outcome(
         until = _parse_timestamp(metadata.get("circuit_open_until"))
         if metadata.get("circuit_state") == "open" and until is not None and until > now:
             return source_resilience_status(session, source_system, now=now)
-    if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+    if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
         metadata["fedresurs_access_refused_at"] = now.isoformat()
     consecutive = int(metadata.get("consecutive_operational_failures") or 0)
     if classification.operational:
@@ -629,7 +631,7 @@ def record_source_probe(
         )
     else:
         classification = classify_source_error(error)
-        if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+        if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
             metadata["fedresurs_access_refused_at"] = now.isoformat()
         metadata.update(
             {
