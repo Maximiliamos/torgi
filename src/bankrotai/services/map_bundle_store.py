@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from bankrotai.core import AppSettings, get_settings
 from bankrotai.db import MapDataset, MapTile
+from bankrotai.regions import region_code_from_cadastral_prefix
 from bankrotai.services.map_object_store import (
     _put_object,
     _verify_public_manifest,
@@ -60,7 +61,7 @@ def normalize_map_region_code(
     region_code: str | int | None,
     cadastral_number: str | None = None,
 ) -> str | None:
-    """Return a stable cadastral-region code.
+    """Return the canonical subject code for an asset's cadastral district.
 
     A cadastral number is preferred when available because source-system region
     identifiers are not always cadastral/FIAS codes (for example historical
@@ -71,7 +72,7 @@ def normalize_map_region_code(
     if ":" in cadastral:
         prefix = cadastral.split(":", 1)[0].strip()
         if prefix.isdigit() and 1 <= len(prefix) <= 2:
-            return prefix.zfill(2)
+            return region_code_from_cadastral_prefix(prefix) or prefix.zfill(2)
 
     raw = str(region_code or "").strip()
     if raw.isdigit() and 1 <= len(raw) <= 2:

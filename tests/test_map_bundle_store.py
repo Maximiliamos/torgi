@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -143,6 +144,16 @@ def test_cadastral_prefix_is_preferred_over_source_region_alias():
     assert normalize_map_region_code("84", "76:15:010101:55") == "76"
     assert normalize_map_region_code(None, "4:01:0004041:1") == "04"
     assert normalize_map_region_code("76", None) == "76"
+
+
+@pytest.mark.parametrize(("prefix", "region"), [
+    ("81", "59"), ("84", "24"), ("85", "38"), ("88", "24"),
+    ("94", "84"), ("95", "81"), ("96", "85"),
+])
+def test_cadastral_districts_do_not_become_unrelated_modern_subjects(prefix, region):
+    assert normalize_map_region_code(prefix, f"{prefix}:03:130101:553") == region
+    # A subject code without a cadastre remains a subject code.
+    assert normalize_map_region_code(prefix, None) == prefix
 
 
 def test_cfo_priority_contains_all_18_subject_codes():
