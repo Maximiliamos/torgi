@@ -24,6 +24,8 @@ from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
 from bankrotai.logic import _to_datetime
 from bankrotai.services.asset_category import classify_category
+from bankrotai.services.fedresurs_location import asset_region_codes
+from bankrotai.regions import REGIONS_BY_CODE
 
 
 class FedresursPublicError(RuntimeError):
@@ -249,8 +251,6 @@ class FedresursBiddingsConnector(AuctionConnector):
         classifiers = lot.get("classifiers")
         category_titles = [value for value in classifiers if isinstance(value, str)] if isinstance(classifiers, list) else []
         raw: dict[str, Any] = {"bidding": public_bidding, "card": public_card, "lot": lot, "lot_number": number, "cadastral_numbers": cadastres, "category_titles": category_titles}
-        if cadastres:
-            raw["region_code"] = cadastres[0].split(":", 1)[0]
         status = (lot.get("status") or bidding.get("status") or card.get("status") or {}).get("code", "")
         state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed"}.get(status, "unknown")
         start = lot.get("startPrice")
@@ -284,7 +284,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         category = classify_category(title, description)
         if category == "other" and category_titles:
             category = classify_category(" ".join(category_titles), "")
-        return NormalizedLot(
+        normalized = NormalizedLot(
             external_id=f"{guid}:{number}", source="fedresurs", source_system="fedresurs.ru",
             title=title, description=description[:5000], category=category,
             region_slug=None, region_name=None, address=extract_address(description),
@@ -305,6 +305,12 @@ class FedresursBiddingsConnector(AuctionConnector):
             deposit_percent=lot.get("advancePercent"), auction_step_percent=lot.get("stepPricePercent"),
             auction_step_amount=lot.get("stepPrice"), auction_type=auction_type,
         )
+        codes = asset_region_codes(normalized)
+        if len(codes) == 1:
+            code = next(iter(codes))
+            raw["region_code"] = code
+            normalized.region_name = REGIONS_BY_CODE[code].name
+        return normalized
 
     def fetch_lot_sync(self, external_id: str) -> NormalizedLot:
         guid, number = external_id.rsplit(":", 1)

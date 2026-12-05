@@ -86,7 +86,7 @@ def test_link_filters_use_the_public_wire_contract_and_individual_lots():
     assert lot.external_id == f"{GUID}:1"
     assert lot.cadastral_number == "34:35:030120:21499"
     assert lot.raw_data["region_code"] == "34"  # Never copy catalogue region 94 to property.
-    assert lot.region_name is None
+    assert lot.region_name == "Волгоградская область"
     assert lot.area == 27.2
     assert lot.start_price == 858600
     assert lot.deposit_percent == 20
@@ -349,3 +349,18 @@ def test_explicit_current_price_is_not_replaced_by_initial():
     assert lot.start_price == 858600
     assert lot.current_price == 420000
     assert lot.raw_data["current_price_evidence"] == "explicit_lot_field"
+
+
+@pytest.mark.parametrize(("prefix", "code", "name"), [("81", "59", "Пермский край"), ("95", "81", "Луганская народная Республика")])
+def test_persisted_region_uses_cadastral_district_translation(prefix, code, name):
+    row = {**LOT, "tradeObject": f"Земельный участок {prefix}:01:0000001:10"}
+    lot = FedresursBiddingsConnector._normalize(GUID, {}, CARD, row)
+    assert lot.raw_data["region_code"] == code
+    assert lot.region_name == name
+
+
+def test_property_address_region_is_persisted_without_a_cadastral_number():
+    row = {**LOT, "tradeObject": "Квартира, Ярославская область, г. Ярославль, ул. Свободы, д. 1. Организатор торгов: Республика Ингушетия"}
+    lot = FedresursBiddingsConnector._normalize(GUID, {}, CARD, row)
+    assert lot.raw_data["region_code"] == "76"
+    assert lot.region_name == "Ярославская область"
