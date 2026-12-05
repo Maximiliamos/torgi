@@ -228,7 +228,7 @@ type ReliabilityModel = ReturnType<typeof useReliabilityModel>;
 export function ReliabilityView(props: { refreshToken: number; role: string }) {
   const model = useReliabilityModel(props);
   const { configured, copy, count, degraded, download, failed, failure, load, loading, notChecked, paused, refreshing, sourceDonut, sources, stable, stableRatio, staleBlocks, summary } = model;
-  return <section className="rel-dashboard" aria-label="Надёжность BankrotAI">
+  return <section className="rel-dashboard" aria-label="Надёжность BankrotAI" aria-busy={loading}>
     <header className="rel-header">
       <div className="rel-heading"><ShieldCheck size={36} /><div><h1>Надёжность</h1><p>Состояние сбора, обработки и актуальности данных по всем источникам</p></div></div>
       <div className="rel-headerControls">
@@ -239,7 +239,7 @@ export function ReliabilityView(props: { refreshToken: number; role: string }) {
       </div>
     </header>
     {failure && <div className="rel-warning" role="status"><AlertCircle size={16} />{failure}</div>}
-    {loading && !summary ? <div className="rel-loading" role="status"><span /><span /><span />Загружаем результаты проверки…</div> : <>
+    {loading && !summary && <div className="rel-loading" role="status"><span /><span /><span />Загружаем результаты проверки…</div>}
       <ReliabilityHero model={model} />
       <div className="rel-mainGrid">
         <section className="rel-card" id="rel-source-overview">
@@ -250,10 +250,10 @@ export function ReliabilityView(props: { refreshToken: number; role: string }) {
             </div>
             <div className="rel-legend">
               <div><Dot tone="ok" /><span>Работают стабильно</span><b>{n(stable)}</b></div>
-              <div><Dot tone="warn" /><span>С ограничениями</span><b>{n(degraded)}</b></div>
-              <div><Dot tone="bad" /><span>С ошибками</span><b>{n(failed)}</b></div>
-              <div><Dot tone="neutral" /><span>Пауза / нет проверки</span><b>{n(paused + notChecked)}</b></div>
-              <small>Настроено: {n(configured)} · всего в реестре: {n(sources.length)}. Исторические и пилотные источники не влияют на знаменатель.</small>
+              <div><Dot tone="warn" /><span>С ограничениями</span><b>{n(summary ? degraded : null)}</b></div>
+              <div><Dot tone="bad" /><span>С ошибками</span><b>{n(summary ? failed : null)}</b></div>
+              <div><Dot tone="neutral" /><span>Пауза / нет проверки</span><b>{n(summary ? paused + notChecked : null)}</b></div>
+              <small>Настроено: {n(configured)} · всего в реестре: {n(loading && !sources.length ? null : sources.length)}. Исторические и пилотные источники не влияют на знаменатель.</small>
             </div>
           </div>
         </section>
@@ -268,7 +268,6 @@ export function ReliabilityView(props: { refreshToken: number; role: string }) {
       <MapDeliveryPanel model={model} />
       <ReliabilityJournal model={model} />
       <footer className="rel-footer"><span>Версия: {summary?.system.deployment_sha?.slice(0, 8) || "Неизвестно"} · Время всех проверок — Москва</span><button className="rel-action" disabled={!summary} onClick={() => void copy()}><Copy size={15} />Копировать отчёт</button></footer>
-    </>}
   </section>;
 }
 
@@ -306,14 +305,14 @@ function AttentionList({ model }: { model: ReliabilityModel }) {
     } else moveTo(id === "backup" || id === "runner" ? "rel-infra" : id === "invariants" ? "rel-quality" : "rel-map");
   };
   return <section className="rel-card" id="rel-attention">
-          <div className="rel-cardTitle"><h2><AlertTriangle size={19} />Актуальные проблемы <em>({problems.length})</em></h2><button className="rel-link" onClick={() => setShowAllProblems(v => !v)}>{showAllProblems ? "Свернуть" : "Все проблемы"}</button></div>
+          <div className="rel-cardTitle"><h2><AlertTriangle size={19} />Актуальные проблемы <em>({n(model.loading && !problems.length ? null : problems.length)})</em></h2><button className="rel-link" onClick={() => setShowAllProblems(v => !v)}>{showAllProblems ? "Свернуть" : "Все проблемы"}</button></div>
           <div className="rel-issues">
             {(showAllProblems ? problems : problems.slice(0, 5)).map(p => <button type="button" className="rel-issue" key={p.id} onClick={() => openProblem(p.id)}>
               <span className="rel-issueName">{p.name}</span><span title={p.message} className="rel-issueMessage">{p.message}</span>
               <span className="rel-issueDate" title={moscow(p.at)}>{age(p.at)}</span>
               <span className={"rel-pill rel-pill--" + p.severity}>{p.severity === "bad" ? "Высокий" : "Средний"}</span>
             </button>)}
-            {!problems.length && <p className="rel-empty">Актуальных проблем по доступным проверкам не обнаружено.</p>}
+            {!problems.length && <p className="rel-empty">{model.loading ? "Проверка проблем ещё не завершена." : !model.summary && !sources.length ? "Результаты проверки пока не получены." : "Актуальных проблем по доступным проверкам не обнаружено."}</p>}
           </div>
         </section>;
 }
@@ -321,10 +320,10 @@ function AttentionList({ model }: { model: ReliabilityModel }) {
 function SourcesTable({ model }: { model: ReliabilityModel }) {
   const { action, backgroundJobs, expanded, filterTabs, filteredSources, host, probe, role, setExpanded, setSortBy, setSourceFilter, setSourceQuery, sortBy, sourceFilter, sourceQuery, sources } = model;
   return <section className="rel-card" id="rel-sources">
-        <div className="rel-cardTitle"><h2><Layers3 size={19} />Источники данных <span>({sources.length})</span></h2><small>Настроенные, подключённые и исторические · строка на один источник</small></div>
+        <div className="rel-cardTitle"><h2><Layers3 size={19} />Источники данных <span>({n(model.loading && !sources.length ? null : sources.length)})</span></h2><small>Настроенные, подключённые и исторические · строка на один источник</small></div>
         <div className="rel-toolbar">
           <div className="rel-tabs" role="group" aria-label="Фильтр источников">
-            {filterTabs.map(([key, title, value]) => <button key={key} type="button" aria-pressed={sourceFilter === key} className={"rel-tab rel-tab--" + key + (sourceFilter === key ? " is-active" : "")} onClick={() => setSourceFilter(key)}>{title} <b>{n(value)}</b></button>)}
+            {filterTabs.map(([key, title, value]) => <button key={key} type="button" aria-pressed={sourceFilter === key} className={"rel-tab rel-tab--" + key + (sourceFilter === key ? " is-active" : "")} onClick={() => setSourceFilter(key)}>{title} <b>{n(model.loading && !sources.length ? null : value)}</b></button>)}
           </div>
           <label className="rel-search"><Search size={17} /><input aria-label="Поиск по источнику" placeholder="Поиск по источнику…" value={sourceQuery} onChange={e => setSourceQuery(e.target.value)} /></label>
           <label className="rel-sort"><span className="srOnly">Сортировка источников</span><select value={sortBy} onChange={e => setSortBy(e.target.value)}><option value="severity">Сначала с проблемами</option><option value="latest">По последнему проходу</option><option value="name">По названию</option></select></label>
@@ -349,7 +348,7 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
               {open && <div className="rel-rowDetails"><div><b>Последний успех</b><span>{moscow(source.last_success_at)}</span></div><div><b>Полный снимок</b><span>{moscow(source.last_complete_success_at)}</span></div><div><b>Повтор</b><span>{source.retry_overdue ? "Просрочен: " : ""}{moscow(source.next_retry_at)}</span></div><div><b>Соединение</b><span>{statusLabel(source.circuit_state)}</span></div><div><b>Добавлено / обновлено / архивировано</b><span>{n(source.last_items_inserted)} / {n(source.last_items_updated)} / {n(source.last_items_archived)}</span></div><div><b>Исторические имена</b><span>{source.aliases.length ? source.aliases.join(", ") : "Нет"}</span></div>{source.current_error && <p>Техническая ошибка: {source.current_error}</p>}{source.last_historical_error && <p>Историческая ошибка: {source.last_historical_error.slice(0, 300)}</p>}{role === "admin" && backgroundJobs && !host?.read_only && source.registered && <button className="rel-action" disabled={Boolean(action)} onClick={() => void probe(source)}><RefreshCcw size={14} />Проверить источник</button>}</div>}
             </React.Fragment>;
           })}
-          {!filteredSources.length && <p className="rel-empty">Источники по заданным условиям не найдены.</p>}
+          {!filteredSources.length && <p className="rel-empty">{model.loading && !sources.length ? "Результаты проверки источников ещё загружаются." : "Источники по заданным условиям не найдены."}</p>}
         </div></div>
         <p className="rel-footnote">«За проход» — число просмотренных записей последней синхронизации, не объём базы. Текущая ошибка не включает сбои, закрытые более поздним успешным проходом.</p>
       </section>;
