@@ -239,3 +239,69 @@ def test_ik12_recovery_marks_map_dirty_only_when_it_recovers(monkeypatch) -> Non
     assert result["map_dataset_build"]["quiet_seconds"] == tasks._MAP_PUBLICATION_QUIET_SECONDS
     assert result["map_dataset_build"]["maximum_delay_seconds"] == tasks._MAP_PUBLICATION_MAX_DELAY_SECONDS
     assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
+
+
+
+def test_map_build_failure_retains_retry_generation_until_success(monkeypatch):
+    import pytest
+    import redis
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def scalar(self, *_args): return None
+
+    class Lock:
+        def acquire(self, **_kwargs): return True
+        def release(self): pass
+
+    class Redis(FakeRedis):
+        def lock(self, *_args, **_kwargs): return Lock()
+
+    FakeRedis.values = {}
+    monkeypatch.setattr(redis, "Redis", Redis)
+    monkeypatch.setattr(tasks, "SessionLocal", Session)
+    monkeypatch.setattr(tasks.time, "time", lambda: 10_000)
+    monkeypatch.setattr(map_builder, "map_source_fingerprint", lambda _session: "fresh-fingerprint")
+    monkeypatch.setattr(map_builder, "map_publication_blockers", lambda _session: [])
+    builds = []
+    def build(_factory):
+        builds.append(1)
+        if len(builds) == 1:
+            raise RuntimeError("Map source changed during tile build")
+        return {"promotion_status": "published", "version": "fresh-version"}
+    monkeypatch.setattr(map_builder, "build_map_dataset", build)
+    monkeypatch.setattr(tasks.cleanup_old_map_datasets_task, "delay", lambda: None)
+    with pytest.raises(RuntimeError, match="source changed"):
+        tasks.build_map_dataset_task.run()
+    assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
+    monkeypatch.setattr(tasks.time, "time", lambda: 10_200)
+    monkeypatch.setattr(tasks, "_schedule_map_dataset_build", lambda: {"status": "queued"})
+    assert tasks.publish_dirty_map_dataset_task.run()["status"] == "queued"
+    assert tasks._MAP_DIRTY_KEY not in FakeRedis.values
+    assert tasks.build_map_dataset_task.run()["promotion_status"] == "published"
+    assert len(builds) == 2
+    assert FakeRedis.values[tasks._MAP_SOURCE_FINGERPRINT_KEY] == "fresh-fingerprint"
+
+
+def test_map_build_defers_before_heavy_work_while_ingestion_is_running(monkeypatch):
+    import redis
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+    class Lock:
+        def acquire(self, **_kwargs): return True
+        def release(self): pass
+    class Redis(FakeRedis):
+        def lock(self, *_args, **_kwargs): return Lock()
+
+    FakeRedis.values = {}
+    monkeypatch.setattr(redis, "Redis", Redis)
+    monkeypatch.setattr(tasks, "SessionLocal", Session)
+    monkeypatch.setattr(map_builder, "map_publication_blockers", lambda _session: ["ingestion_in_progress"])
+    monkeypatch.setattr(map_builder, "build_map_dataset", lambda _: (_ for _ in ()).throw(AssertionError("must not build")))
+    result = tasks.build_map_dataset_task.run()
+    assert result["status"] == "deferred"
+    assert result["blockers"] == ["ingestion_in_progress"]
+    assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"

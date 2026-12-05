@@ -576,66 +576,12 @@ def daily_operational_quality_report_task() -> dict[str, Any]:
 
 @celery_app.task(name="bankrotai.tasks.build_map_dataset_task")
 def build_map_dataset_task() -> dict:
-    """Publish a new immutable map version after source or geo changes."""
-    from redis import Redis
+    from bankrotai.services.map_publication_job import publish_current_map_dataset
 
-    from sqlalchemy import select
-
-    from bankrotai.db import MapDataset
-    from bankrotai.services.map_builder import build_map_dataset, map_source_fingerprint
-    from bankrotai.services.map_dataset_version import dataset_matches_current_pipeline
-
-    client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
-    lock = client.lock("bankrotai:map-dataset-build", timeout=1800, blocking_timeout=0)
-    if not lock.acquire(blocking=False):
-        client.close()
-        return {"status": "skipped", "reason": "build-already-running"}
-    try:
-        with SessionLocal() as session:
-            source_fingerprint = map_source_fingerprint(session)
-            current_version = session.scalar(
-                select(MapDataset.version)
-                .where(MapDataset.is_current.is_(True), MapDataset.status == "ready")
-            )
-        previous_fingerprint = client.get(_MAP_SOURCE_FINGERPRINT_KEY)
-        if previous_fingerprint is not None:
-            previous_fingerprint = (
-                previous_fingerprint.decode("utf-8")
-                if isinstance(previous_fingerprint, bytes)
-                else str(previous_fingerprint)
-            )
-        current_pipeline_matches = bool(
-            current_version
-            and dataset_matches_current_pipeline(
-                current_version,
-                object_store_enabled=settings.map_object_store_enabled,
-                object_store_layout=settings.map_object_store_layout,
-            )
-        )
-        if previous_fingerprint == source_fingerprint and current_pipeline_matches:
-            return {
-                "status": "skipped",
-                "reason": "map-source-unchanged",
-                "source_fingerprint": source_fingerprint,
-                "current_version": current_version,
-            }
-
-        result = build_map_dataset(SessionLocal)
-        if result.get("promotion_status") == "published":
-            client.set(_MAP_SOURCE_FINGERPRINT_KEY, source_fingerprint)
-            try:
-                cleanup_old_map_datasets_task.delay()
-                result["retention"] = {"status": "queued"}
-            except Exception as exc:
-                logger.exception("Could not queue map retention after publication")
-                result["retention"] = {"status": "schedule_failed", "error": str(exc)[:500]}
-        return {"status": str(result.get("status") or "published"), **result}
-    finally:
-        try:
-            lock.release()
-        except Exception:
-            logger.warning("Map dataset lock expired before release")
-        client.close()
+    return publish_current_map_dataset(
+        SessionLocal, settings=settings, mark_dirty=_mark_map_dirty,
+        cleanup=cleanup_old_map_datasets_task.delay, fingerprint_key=_MAP_SOURCE_FINGERPRINT_KEY,
+    )
 
 
 def _schedule_map_dataset_build() -> dict[str, str]:

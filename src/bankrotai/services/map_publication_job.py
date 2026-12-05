@@ -1,0 +1,89 @@
+"""Retryable publication of immutable map datasets behind existing quality gates."""
+from __future__ import annotations
+
+import logging
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
+
+def publish_current_map_dataset(
+    session_factory: Callable[[], Session], *, settings: Any,
+    mark_dirty: Callable[[Any], None], cleanup: Callable[[], Any], fingerprint_key: str,
+) -> dict:
+    """Publish a new immutable map version after source or geo changes."""
+    from redis import Redis
+
+    from sqlalchemy import select
+
+    from bankrotai.db import MapDataset
+    from bankrotai.services.map_builder import build_map_dataset, map_source_fingerprint, map_publication_blockers
+    from bankrotai.services.map_dataset_version import dataset_matches_current_pipeline
+
+    client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
+    lock = client.lock("bankrotai:map-dataset-build", timeout=1800, blocking_timeout=0)
+    if not lock.acquire(blocking=False):
+        client.close()
+        return {"status": "skipped", "reason": "build-already-running"}
+    try:
+        with session_factory() as session:
+            blockers = map_publication_blockers(session)
+            if blockers:
+                mark_dirty(client)
+                return {"status": "deferred", "reason": "upstream_work_in_progress", "blockers": blockers}
+            source_fingerprint = map_source_fingerprint(session)
+            current_version = session.scalar(
+                select(MapDataset.version)
+                .where(MapDataset.is_current.is_(True), MapDataset.status == "ready")
+            )
+        previous_fingerprint = client.get(fingerprint_key)
+        if previous_fingerprint is not None:
+            previous_fingerprint = (
+                previous_fingerprint.decode("utf-8")
+                if isinstance(previous_fingerprint, bytes)
+                else str(previous_fingerprint)
+            )
+        current_pipeline_matches = bool(
+            current_version
+            and dataset_matches_current_pipeline(
+                current_version,
+                object_store_enabled=settings.map_object_store_enabled,
+                object_store_layout=settings.map_object_store_layout,
+            )
+        )
+        if previous_fingerprint == source_fingerprint and current_pipeline_matches:
+            return {
+                "status": "skipped",
+                "reason": "map-source-unchanged",
+                "source_fingerprint": source_fingerprint,
+                "current_version": current_version,
+            }
+
+        result = build_map_dataset(session_factory)
+        if result.get("promotion_status") == "published":
+            client.set(fingerprint_key, source_fingerprint)
+            try:
+                cleanup()
+                result["retention"] = {"status": "queued"}
+            except Exception as exc:
+                logger.exception("Could not queue map retention after publication")
+                result["retention"] = {"status": "schedule_failed", "error": str(exc)[:500]}
+        return {"status": str(result.get("status") or "published"), **result}
+    except Exception:
+        # The minute watchdog consumed its generation before queueing this task.
+        # Preserve a retry when a gate, transient error or racing source change
+        # prevents publication. Never alter the current dataset on this path.
+        try:
+            mark_dirty(client)
+        except Exception:
+            logger.exception("Could not retain pending map publication after failure")
+        raise
+    finally:
+        try:
+            lock.release()
+        except Exception:
+            logger.warning("Map dataset lock expired before release")
+        client.close()
+
