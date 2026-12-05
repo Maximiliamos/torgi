@@ -1,10 +1,12 @@
-"""Bounded first-party Fedresurs probe: public GET only; no DB, no secrets."""
+"""Read-only partition counts and public offer format evidence. No DB/PII."""
 import json
+import re
 import time
 from collections import Counter
 from uuid import UUID
 
 import requests
+from bs4 import BeautifulSoup
 
 BASE = "https://fedresurs.ru/backend"
 s = requests.Session()
@@ -15,7 +17,7 @@ started = time.monotonic()
 
 def get(path, params=None):
     global calls
-    if calls >= 32 or time.monotonic() - started > 240:
+    if calls >= 135 or time.monotonic() - started > 390:
         raise RuntimeError("probe request or time budget exhausted")
     time.sleep(1)
     calls += 1
@@ -34,45 +36,38 @@ def page(path, params):
 
 def main():
     active = {"onlyAvailableToParticipate": "true"}
-    rows, total = page("biddings", {**active, "limit": 15, "offset": 0})
-    rows2, total2 = page("biddings", {**active, "limit": 15, "offset": 15})
-    ids1 = {str(UUID(row["guid"])) for row in rows}
-    ids2 = {str(UUID(row["guid"])) for row in rows2}
-    print(json.dumps({"stage":"catalogue", "found":total, "found_second":total2,
-                      "page1":len(rows), "page2":len(rows2), "overlap":len(ids1 & ids2),
-                      "within_page_duplicates":len(rows)+len(rows2)-len(ids1)-len(ids2)}), flush=True)
+    first, total = page("biddings", {**active,"limit":15,"offset":0})
     regions = get("reference-book/regions")
-    print(json.dumps({"stage":"regions","count":len(regions),"unique_codes":len({str(row["code"]) for row in regions})}), flush=True)
-    pledged, pledged_count = page("pledged-subjects", {**active, "limit":15,"offset":0})
-    print(json.dumps({"stage":"pledged","found":pledged_count,"rows":len(pledged),
-                      "fields":sorted({key for row in pledged for key in row}),
-                      "pledge_fields":sorted({key for row in pledged for key in (row.get("pledge") or {})})}), flush=True)
-    types = Counter()
-    statuses = Counter()
-    categories = Counter()
-    prices = Counter()
-    fields = Counter()
-    examples = []
-    for row in (rows+rows2)[:8]:
+    types = get("reference-book/bidding-types")
+    results = []
+    for entry in types:
+        code = str(entry["code"])
+        rows, found = page("biddings", {**active,"limit":15,"offset":0,"tradeType":code})
+        results.append({"code":code,"name":entry.get("name"),"found":found,"types":dict(Counter(str(x.get("type")) for x in rows)),
+                        "first_page":len(rows),"distinct_first":len({x["guid"] for x in rows})})
+    print(json.dumps({"stage":"trade_type_partition","total":total,"types":results},ensure_ascii=True),flush=True)
+    region_counts = []
+    for entry in regions:
+        code = str(entry["code"])
+        rows, found = page("biddings", {**active,"limit":1,"offset":0,"regionCode":code})
+        region_counts.append({"code":code,"found":found,"returned":len(rows)})
+    print(json.dumps({"stage":"regions","count":len(region_counts),"sum":sum(x["found"] for x in region_counts),
+                      "max":max(x["found"] for x in region_counts),"capped":[x["code"] for x in region_counts if x["found"]>=10000],
+                      "counts":region_counts},ensure_ascii=True),flush=True)
+    # Only output numeric tokens attached to time/price units and a structural
+    # vocabulary, not arbitrary publication text or private identifiers.
+    pattern = re.compile(r"\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2}:\d{2}|\d+(?:[.,]\d+)?\s*(?:%|руб\.?|дн(?:ей|я)?|день|дня|час(?:ов|а)?|мин(?:ут)?)|(?:цен\w*|период\w*|сниж\w*|начальн\w*|минимальн\w*|отсеч\w*|кажд\w*|календар\w*|рабоч\w*|процент\w*|составля\w*|продолж\w*|начал\w*|оконча\w*|последующ\w*|предыдущ\w*)", re.I)
+    for row in first[:4]:
         guid = str(UUID(row["guid"]))
-        card = get("biddings/"+guid)
-        lots, count = page("biddings/"+guid+"/lots", {"limit":15,"offset":0})
-        code = (card.get("type") or {}).get("code","unknown")
-        types[code] += 1
+        lots, _ = page("biddings/"+guid+"/lots", {"limit":15,"offset":0})
         for lot in lots:
-            statuses[(lot.get("status") or {}).get("code","unknown")] += 1
-            fields.update(lot.keys())
-            categories.update(str(x) for x in lot.get("classifiers",[]) if isinstance(x,str))
-            if code == "PublicOffer":
-                reduction = lot.get("priceReduction")
-                prices[type(reduction).__name__] += 1
-                prices["nonempty_reduction"] += bool(reduction)
-                prices["currentPrice_present"] += lot.get("currentPrice") is not None
-        examples.append({"procedure_guid":guid,"type":code,"found_lots":count,"first_page_lots":len(lots),
-                         "card_fields":sorted(card.keys())})
-    print(json.dumps({"stage":"details","types":types,"statuses":statuses,"lot_fields":fields,
-                      "classifiers":categories,"public_offer_price_evidence":prices,
-                      "samples":examples},ensure_ascii=True),flush=True)
+            value = lot.get("priceReduction")
+            if not isinstance(value,str): continue
+            soup=BeautifulSoup(value,"html.parser")
+            text=soup.get_text(" ",strip=True)
+            print(json.dumps({"stage":"reduction_shape","procedure_guid":guid,"lot":lot["number"],
+                              "status":(lot.get("status") or {}).get("code"),"length":len(text),
+                              "tables":len(soup.find_all("table")),"tokens":pattern.findall(text)[:120]},ensure_ascii=True),flush=True)
     print(json.dumps({"stage":"summary","requests":calls,"elapsed_seconds":round(time.monotonic()-started,2),
                       "db_writes":0,"map_writes":0,"full_coverage":False}),flush=True)
 
