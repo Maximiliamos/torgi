@@ -1,8 +1,38 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchLots, fetchMapLotsSWR, fetchMapTile, fetchYandexMapTile, fetchPublicYandexMapTile, fetchPublicYandexMapBundleTile, fetchMapReviewStatuses, makeUrl, requestJson, type LotQuery } from "./api";
+import { ApiError, fetchCurrentUser, fetchLots, fetchMapLotsSWR, fetchMapTile, fetchYandexMapTile, fetchPublicYandexMapTile, fetchPublicYandexMapBundleTile, fetchMapReviewStatuses, makeUrl, requestJson, type LotQuery } from "./api";
 
 describe("API client", () => {
   beforeEach(() => vi.restoreAllMocks());
+
+  it("bounds a hanging session check and allows a fresh retry without treating it as logout", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce((_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        })
+      );
+      const check = fetchCurrentUser();
+      const failure = expect(check).rejects.toMatchObject({
+        name: "ApiError", message: "Проверка входа заняла слишком много времени. Повторите попытку.", status: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failure;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ username: "reader", role: "reader" })));
+      await expect(fetchCurrentUser()).resolves.toEqual({ username: "reader", role: "reader" });
+      expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a genuine unauthorized session distinct from a network deadline", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"detail":"Authentication required"}', { status: 401 }));
+    await expect(fetchCurrentUser()).rejects.toMatchObject({ status: 401, message: "Authentication required" });
+  });
 
   it("encodes search and omits absent risk filters", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(

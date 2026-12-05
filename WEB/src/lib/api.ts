@@ -339,7 +339,20 @@ export async function login(username: string, password: string) {
     body: JSON.stringify({ username, password })
   });
 }
-export const fetchCurrentUser = () => requestJson<AuthUser>("/api/auth/me");
+export async function fetchCurrentUser() {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10_000);
+  try {
+    return await requestJson<AuthUser>("/api/auth/me", undefined, { signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new ApiError("Проверка входа заняла слишком много времени. Повторите попытку.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 export async function fetchServerTime(): Promise<ServerTime> {
   const response = await fetchWithReadRetry(makeUrl("/api/auth/me"), {
     headers: { Accept: "application/json" },
