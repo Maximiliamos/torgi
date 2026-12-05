@@ -22,6 +22,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $script = Get-Content -Raw -LiteralPath scripts/fedresurs_readonly_probe.py
+          $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $script = Get-Content -Raw -Encoding UTF8 -LiteralPath scripts/fedresurs_readonly_probe.py
           $script | & docker.exe exec -i bankrotai-home-ingestion-worker python -B -
           if ($LASTEXITCODE -ne 0) { throw 'Read-only Fedresurs probe failed' }
