@@ -16,7 +16,7 @@ SOURCE_LABELS = {
     "tbankrot.ru": "Т-Банкрот",
     "bidexpert.ru": "BidExpert",
     "torgi-russia.ru": "Торги России",
-    "fedresurs.ru": "ЕФРСБ",
+    "fedresurs.ru": "Федресурс / ЕФРСБ",
     "rts-tender.ru": "РТС-тендер",
     "m-ets.ru": "МЭТС",
     "cdtrf.ru": "ЦДТ",

@@ -198,6 +198,37 @@ test("real production auth, registry, sources, GEO, images and source links", as
     expect(new URL(await link.getAttribute("href") || "").protocol).toMatch(/^https?:$/);
   }
 
+  await searchView.getByRole("button", { name: "Федресурс", exact: true }).click();
+  await searchView.getByLabel("Регион онлайн-поиска").fill("94");
+  const fedresursResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/search/fedresurs",
+  );
+  await searchView.getByRole("button", { name: "Найти онлайн" }).click();
+  const fedresurs = await fedresursResponse;
+  expect(fedresurs.status()).toBe(200);
+  const fedresursPayload = await fedresurs.json() as {
+    items: Array<{ external_id: string; source_system: string; source_url: string }>;
+    meta: { has_more: boolean; next_cursor?: string };
+  };
+  expect(Array.isArray(fedresursPayload.items)).toBe(true);
+  for (const lot of fedresursPayload.items) {
+    expect(lot.external_id).toMatch(/^[a-f0-9-]{36}:\d+$/);
+    expect(lot.source_system).toBe("fedresurs.ru");
+    expect(new URL(lot.source_url).hostname).toBe("fedresurs.ru");
+  }
+  if (fedresursPayload.items.length) {
+    await expect(searchView.locator(".onlineCard").first()).toBeVisible();
+  }
+  if (fedresursPayload.meta.has_more) {
+    const nextFedresurs = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/search/fedresurs" &&
+        url.searchParams.get("cursor") === fedresursPayload.meta.next_cursor;
+    });
+    await searchView.getByRole("button", { name: "Вперёд", exact: true }).click();
+    expect((await nextFedresurs).status()).toBe(200);
+  }
+
   const mapResponse = await browserJson<{
     items: Array<{ id: number; lat: number; lon: number }>;
     truncated: boolean;

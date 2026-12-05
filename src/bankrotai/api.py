@@ -715,6 +715,7 @@ async def search_auction_source(
     page: int = Query(1, ge=1, le=100),
     page_size: int = Query(20, ge=1, le=100),
     include_closed: bool = False,
+    cursor: str | None = Query(None, max_length=100),
 ):
     """Search a public auction catalogue without mutating the local read model."""
 
@@ -765,6 +766,21 @@ async def search_auction_source(
                 TorgiGovClient(timeout=torgi_request_timeout, base_url=settings.torgi_gov_base_url).search_lots,
                 filters,
             )
+        elif source == "fedresurs":
+            from bankrotai.connectors.registry.fedresurs_public import (
+                FedresursBiddingsConnector, FedresursBiddingsFilters,
+            )
+            connector = FedresursBiddingsConnector(timeout=(1.5, 2.0), request_budget_seconds=6)
+            try:
+                fed_region = await asyncio.to_thread(connector.resolve_region, region)
+                filters_fed = FedresursBiddingsFilters(
+                    region_code=fed_region, search_text=search, page_size=min(page_size, 100),
+                    price_min=price_min, price_max=price_max, include_closed=include_closed,
+                )
+                fed_page = await connector.search(filters_fed, cursor)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            lots, metadata = fed_page.items, fed_page.metadata
         elif source == "tbankrot":
             filters = TBankrotSearchFilters(
                 search_text=search,
@@ -843,13 +859,22 @@ def import_online_lot(
             except Exception as exc:
                 logger.warning("TBankrot detail enrichment failed for explicit import %s: %s", request.external_id, exc)
                 raw_data["detail_enrichment_status"] = "failed"
-    normalized = NormalizedLot(
-        **value,
-        vin=None,
-        area=None,
-        detail_level="search",
-        raw_data=raw_data,
-    )
+    if request.source_system == "fedresurs.ru":
+        from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector, FedresursPublicError
+        try:
+            normalized = FedresursBiddingsConnector(timeout=(2, 5), request_budget_seconds=7).fetch_lot_sync(request.external_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid Fedresurs lot identity") from exc
+        except FedresursPublicError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    else:
+        normalized = NormalizedLot(
+            **value,
+            vin=None,
+            area=None,
+            detail_level="search",
+            raw_data=raw_data,
+        )
     with session_scope() as session:
         lot = persist_lot(session, normalized)
         log_action(

@@ -266,6 +266,58 @@ def test_gis_outage_returns_an_explicit_controlled_empty_state(monkeypatch) -> N
     assert response.json()["meta"]["warnings"]
 
 
+def test_fedresurs_public_search_passes_region_and_nested_cursor(monkeypatch) -> None:
+    from bankrotai.connectors.base import ConnectorPage
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+
+    client, _ = _authenticated_client(monkeypatch)
+    captured = {}
+
+    async def search(_self, filters, cursor):
+        captured.update(region=filters.region_code, cursor=cursor, closed=filters.include_closed)
+        return ConnectorPage([], "2:0:-", {"next_cursor": "2:0:-", "has_more": True, "total_biddings": 8})
+
+    monkeypatch.setattr(FedresursBiddingsConnector, "resolve_region", lambda _self, value: value)
+    monkeypatch.setattr(FedresursBiddingsConnector, "search", search)
+    response = client.get("/api/search/fedresurs", params={"region": "94", "cursor": "1:0:-"})
+    assert response.status_code == 200
+    assert captured == {"region": "94", "cursor": "1:0:-", "closed": False}
+    assert response.json()["meta"]["next_cursor"] == "2:0:-"
+
+
+def test_fedresurs_import_refreshes_source_data_instead_of_trusting_browser_fields(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+    from bankrotai.domain import NormalizedLot
+
+    client, _ = _authenticated_client(monkeypatch)
+    captured = {}
+    guid = "0bfb1414-f35a-4333-90b1-4cc43f356eee"
+    authoritative = NormalizedLot(
+        external_id=f"{guid}:1", source="fedresurs", source_system="fedresurs.ru",
+        title="Объект из Федресурса", description="Проверено у источника", category="land",
+        region_slug=None, region_name=None, address=None, cadastral_number="34:35:030120:21499",
+        vin=None, area=27.2, start_price=858600, current_price=858600, auction_status="scheduled",
+        lot_url=f"https://fedresurs.ru/biddings/{guid}", source_url=None,
+        detail_level="public_api_lot", raw_data={"lot_number": 1}, efresb_message_number="25715622",
+    )
+    monkeypatch.setattr(FedresursBiddingsConnector, "fetch_lot_sync", lambda _self, external_id: authoritative)
+
+    def persist(_session, normalized):
+        captured["normalized"] = normalized
+        return SimpleNamespace(id=123, external_id=normalized.external_id, source_system=normalized.source_system)
+
+    monkeypatch.setattr(api, "persist_lot", persist)
+    response = client.post("/api/search/import", json={
+        "external_id": f"{guid}:1", "source": "fedresurs", "source_system": "fedresurs.ru",
+        "title": "Устаревшее название", "current_price": 1,
+        "lot_url": "https://untrusted.example/not-used",
+    })
+    assert response.status_code == 201
+    assert captured["normalized"] is authoritative
+    assert captured["normalized"].efresb_message_number == "25715622"
+
+
 def test_explicit_tbankrot_import_enriches_current_price_and_status(monkeypatch) -> None:
     client, _ = _authenticated_client(monkeypatch)
     monkeypatch.setattr(

@@ -8,6 +8,17 @@ def operator_source_full_specs(
     source_id: str,
     default_specs: tuple[Any, ...],
 ) -> tuple[Any, ...]:
+    if source_id == "fedresurs.ru":
+        from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsFilters
+        from bankrotai.services.ingestion_models import SourceSyncSpec
+
+        # Explicit bounded discovery; do not add a public search window to the
+        # accepted nationwide schedule or reconcile missing provider records.
+        return (SourceSyncSpec(
+            source_id, FedresursBiddingsFilters(page_size=25),
+            reconcile_missing=False, max_batches=10,
+        ),)
+
     if source_id == "cdtrf.ru":
         from bankrotai.connectors.registry.cdtrf_sync import operator_sync_spec
 
