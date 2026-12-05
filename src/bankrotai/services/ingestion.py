@@ -40,6 +40,7 @@ from bankrotai.services.source_eligibility_evidence import persist_exclusions, c
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
 from bankrotai.services.mets_identity_aliases import resolve_mets_alias_lots, source_presence_identities
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
+from bankrotai.services.fedresurs_access import prior_checkpoint, ensure_automatic_access
 from bankrotai.services.ingestion_concurrency import run_bounded_sources, run_serialized_reconciliation
 from bankrotai.services.ingestion_quarantine import enforce_source_quarantine_limit, merge_page_quarantine, partition_normalized_lots
 from bankrotai.services.ingestion_incremental import (
@@ -49,7 +50,6 @@ from bankrotai.services.ingestion_incremental import (
 from bankrotai.services.etp_nistp_schedule_guard import (
     catalogue_row_eligible_for_detail, independent_detail_proven,
 )
-
 
 logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = {"active", "published", "open", "scheduled", "applications_submission"}
@@ -392,25 +392,12 @@ class NationwideIngestionService:
         started = utc_now()
         wall_started = time.perf_counter()
         active_baseline = self._active_source_count(spec.source_id, region_code=spec.archive_region_code)
-        committed_cursor: str | None = None
-        committed_checkpoint: dict[str, Any] | None = None
+        committed: tuple[str | None, dict[str, Any] | None] = (None, None)
         connector = self.connector_factory(spec.source_id)
         self._upsert_source_run(run_id, result, started_at=started)
         try:
-            if spec.source_id == "fedresurs.ru":
-                from bankrotai.services.fedresurs_access import automatic_access_error
-                from bankrotai.services.ingestion_incremental import filter_signature, resume_checkpoint_for_source
-
-                result.filter_signature = filter_signature(spec)
-                if spec.resume_from_checkpoint:
-                    prior = resume_checkpoint_for_source(self.session_factory, run_id, spec.source_id, result.filter_signature)
-                    if prior:
-                        committed_cursor = prior["resume_cursor"]
-                        committed_checkpoint = prior["connector_checkpoint"]
-                with self.session_factory() as session:
-                    access_error = automatic_access_error(session, run_id)
-                if access_error:
-                    raise RuntimeError(access_error)
+            committed = prior_checkpoint(self.session_factory, run_id, spec, result)
+            ensure_automatic_access(self.session_factory, run_id, spec.source_id)
             discovery_started = time.perf_counter()
             prepared = await self._await_with_lease_heartbeat(
                 run_id, connector.prepare_catalogue(spec.filters),
@@ -424,7 +411,7 @@ class NationwideIngestionService:
                 ) * 1000
                 self._upsert_source_run(run_id, result, started_at=started)
             cursor = prepare_source(self.session_factory, connector, spec, run_id, result)
-            committed_cursor, committed_checkpoint = result.resume_cursor, result.connector_checkpoint
+            committed = (result.resume_cursor, result.connector_checkpoint)
             if spec.reconcile_missing and not connector.safe_for_reconciliation:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
@@ -472,7 +459,7 @@ class NationwideIngestionService:
                 if result.items_failed:
                     raise RuntimeError("source detail enrichment failed: " + (result.error or "unverified records"))
                 enforce_source_quarantine_limit(result)
-                committed_cursor, committed_checkpoint = result.resume_cursor, result.connector_checkpoint
+                committed = (result.resume_cursor, result.connector_checkpoint)
                 result.elapsed_seconds = time.perf_counter() - wall_started
                 update_eta(result)
                 self._heartbeat(run_id)
@@ -571,7 +558,7 @@ class NationwideIngestionService:
             result.progress_current = result.progress_total
         except Exception as exc:
             if spec.source_id == "fedresurs.ru":
-                result.resume_cursor, result.connector_checkpoint = committed_cursor, committed_checkpoint
+                result.resume_cursor, result.connector_checkpoint = committed
             # Never present failed reconciliation as complete coverage.
             result.complete_source_run = False
             result.status = "failed"

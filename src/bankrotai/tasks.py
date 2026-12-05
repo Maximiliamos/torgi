@@ -741,7 +741,7 @@ def _unpaused_source_specs(specs: tuple[Any, ...]) -> tuple[Any, ...]:
         spec
         for spec in specs
         if not _source_is_paused(str(spec.source_id))
-        and not _source_is_circuit_blocked(str(spec.source_id))
+        and (str(spec.source_id) == "fedresurs.ru" or not _source_is_circuit_blocked(str(spec.source_id)))
     )
 
 

@@ -393,7 +393,7 @@ def record_source_outcome(
         and consecutive >= SOURCE_CIRCUIT_FAILURE_THRESHOLD
     )
     open_until = (
-        now + timedelta(seconds=SOURCE_CIRCUIT_COOLDOWN_SECONDS)
+        now + timedelta(seconds=max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, delay or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS)
         if circuit_open
         else None
     )
@@ -623,6 +623,8 @@ def record_source_probe(
         )
     else:
         classification = classify_source_error(error)
+        if source_system == "fedresurs.ru" and classification.http_status in {401, 403}:
+            metadata["fedresurs_access_refused_at"] = now.isoformat()
         metadata.update(
             {
                 "last_error_category": classification.category,

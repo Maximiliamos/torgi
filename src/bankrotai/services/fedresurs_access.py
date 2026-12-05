@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,6 +29,9 @@ def automatic_access_error(session: Session, run_id: str | None = None) -> str |
     refused = parse_timestamp(metadata.get("fedresurs_access_refused_at"))
     if refused is not None and approved <= refused:
         return "Fedresurs access_limited: provider refused access; renewed operator approval required"
+    circuit_until = parse_timestamp(metadata.get("circuit_open_until"))
+    if metadata.get("circuit_state") == "open" and circuit_until and circuit_until > now:
+        return "Fedresurs access_limited: source circuit cooldown"
     retry_at = parse_timestamp(metadata.get("next_retry_at"))
     if metadata.get("last_error_category") == "http_429" and retry_at and retry_at > now:
         return f"Fedresurs HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
@@ -39,3 +42,25 @@ def automatic_access_error(session: Session, run_id: str | None = None) -> str |
         if isinstance(evidence, dict) and not evidence.get("success"):
             return str(evidence.get("error") or evidence.get("message") or "Fedresurs preflight failed")[:500]
     return None
+
+
+def prior_checkpoint(session_factory: Callable[[], Session], run_id: str, spec: Any, result: Any) -> tuple[str | None, dict[str, Any] | None]:
+    if spec.source_id != SOURCE:
+        return None, None
+    from bankrotai.services.ingestion_incremental import filter_signature, resume_checkpoint_for_source
+
+    result.filter_signature = filter_signature(spec)
+    if spec.resume_from_checkpoint:
+        prior = resume_checkpoint_for_source(session_factory, run_id, SOURCE, result.filter_signature)
+        if prior:
+            return prior["resume_cursor"], prior["connector_checkpoint"]
+    return None, None
+
+
+def ensure_automatic_access(session_factory: Callable[[], Session], run_id: str, source_id: str) -> None:
+    if source_id != SOURCE:
+        return
+    with session_factory() as session:
+        error = automatic_access_error(session, run_id)
+    if error:
+        raise RuntimeError(error)
