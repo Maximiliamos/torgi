@@ -285,6 +285,26 @@ def test_fedresurs_public_search_passes_region_and_nested_cursor(monkeypatch) ->
     assert client.get("/api/search/fedresurs", params={"price_min": "inf"}).status_code == 422
 
 
+def test_fedresurs_web_search_respects_persisted_provider_refusal(monkeypatch) -> None:
+    from bankrotai.db import SourceHealthState
+    from bankrotai.services import fedresurs_property_search as search_service
+    client, _ = _authenticated_client(monkeypatch)
+    with api.session_scope() as session:
+        session.add(SourceHealthState(source_system="fedresurs.ru",
+            metadata_json={"fedresurs_access_refused_at":"2026-12-05T06:04:43+00:00"}))
+    monkeypatch.delenv("FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT",raising=False)
+    def forbidden(**kwargs):
+        raise AssertionError("Provider must not be contacted while access is held")
+    monkeypatch.setattr(search_service,"property_search_snapshot",forbidden)
+    response=client.get("/api/search/fedresurs",params={"region":"Республика Ингушетия"})
+    assert response.status_code==200
+    assert response.json()["meta"]["search_state"]=="failed"
+    assert response.json()["meta"]["total"] is None
+    assert "provider refused" in response.json()["meta"]["warnings"][0]
+    # The local catalogue remains usable; a held external source is not an app outage.
+    assert client.get("/api/lots").status_code==200
+
+
 
 
 def test_fedresurs_import_refreshes_source_data_instead_of_trusting_browser_fields(monkeypatch) -> None:

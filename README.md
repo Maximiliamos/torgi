@@ -44,6 +44,8 @@ Production WEB доступен по адресу [https://sterdez.online](https
 Кодовая готовность не подтверждает production-приёмку: полный проход,
 время, покрытие, цены, GEO и карта требуют отдельной живой проверки.
 Старый платный клиент сохранён в `connectors/registry/fedresurs.py` для явного подключения.
+Исправления нормализации, общий бюджет запросов, восстановление сохранённых данных
+и актуальные ограничения доступа описаны в [аудите ЕФРСБ от 06.12.2026](docs/FEDRESURS_RELIABILITY_2026-12-06.md).
 
 ## ЭТП: текущий инженерный handoff (06.11.2026)
 
@@ -156,7 +158,7 @@ Celery import, архивирование отсутствующих лотов 
 - `src/bankrotai/tasks.py` — Celery workers/beat: retries, GEO, публикация карты и фоновые операции.
 - `src/bankrotai/db.py`, `alembic/` — SQLAlchemy и единая цепочка миграций SQLite/PostgreSQL.
 - `src/bankrotai/ai.py`, `src/bankrotai/geo.py` — строгая проверка AI-ответов и геокодирование.
-- `src/bankrotai/connectors/` — SDK и реестр источников; клиенты ГИС «Торги», TBankrot и РАД / ЛОТ-ОНЛАЙН подключены адаптерами, ЕФРСБ использует официальный Publications API.
+- `src/bankrotai/connectors/` — SDK и реестр источников; клиенты ГИС «Торги», TBankrot и РАД / ЛОТ-ОНЛАЙН подключены адаптерами, ЕФРСБ использует публичный каталог индивидуальных лотов; отдельный Publications API требует подключения оператора.
 - `src/bankrotai/services/map_builder.py` — построение immutable map dataset.
 - `src/bankrotai/services/map_bundle_store.py` — REG.RU S3 regional bundles/index shards.
 - `src/bankrotai/services/map_dataset_version.py` — revision-контракт map pipeline.

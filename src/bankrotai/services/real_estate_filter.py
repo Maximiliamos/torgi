@@ -22,6 +22,9 @@ REAL_ESTATE_TERMS = tuple(term.lower() for term in (
     "\u0433\u0430\u0440\u0430\u0436", "\u043c\u0430\u0448\u0438\u043d\u043e-\u043c\u0435\u0441\u0442", "\u043c\u0430\u0448\u0438\u043d\u043e\u043c\u0435\u0441\u0442", "\u0441\u043e\u043e\u0440\u0443\u0436\u0435\u043d",
     "\u0438\u043c\u0443\u0449\u0435\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u043a\u043e\u043c\u043f\u043b\u0435\u043a\u0441", "\u043a\u0430\u0434\u0430\u0441\u0442\u0440\u043e\u0432",
 ))
+# Match stems at word boundaries: «издания» is not «здания».
+_REAL_ESTATE_RE = re.compile(r"\b(?:" + "|".join(re.escape(term) for term in REAL_ESTATE_TERMS) + r")", re.IGNORECASE)
+
 MOVABLE_TERMS = tuple(term.lower() for term in (
     "\u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b", "\u0442\u0440\u0430\u043d\u0441\u043f\u043e\u0440\u0442\u043d\u043e\u0435 \u0441\u0440\u0435\u0434\u0441\u0442\u0432\u043e", "\u0434\u0432\u0438\u0436\u0438\u043c\u043e\u0435 \u0438\u043c\u0443\u0449\u0435\u0441\u0442\u0432\u043e",
 ))
@@ -70,9 +73,9 @@ def is_real_estate_lot(lot: NormalizedLot) -> bool:
     text = " ".join((lot.title or "", lot.description or "", lot.address or "", category_text)).lower()
     if re.match(r"\s*(?:лот\s*№?\s*\d+\s*[:.-]?\s*)?участ(?:ок|ки|ка)\b", lot.title or "", re.I):
         return True
-    if any(term in text for term in MOVABLE_TERMS) and not any(term in text for term in REAL_ESTATE_TERMS):
+    if any(term in text for term in MOVABLE_TERMS) and not _REAL_ESTATE_RE.search(text):
         return False
-    return any(term in text for term in REAL_ESTATE_TERMS)
+    return bool(_REAL_ESTATE_RE.search(text))
 
 
 def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:

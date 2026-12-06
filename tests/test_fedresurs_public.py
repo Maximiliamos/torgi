@@ -292,7 +292,8 @@ def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
     assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
 
 
-def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch):
+@pytest.mark.parametrize("previous_version", [2, 3])
+def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch, previous_version):
     from bankrotai.connectors.registry import fedresurs_nationwide as full
     from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
@@ -302,7 +303,7 @@ def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch
     first = connector(session)
     asyncio.run(first.prepare_catalogue(filters))
     page = asyncio.run(first.search(filters))
-    checkpoint = {**page.metadata["resume_checkpoint"], "version": 2}
+    checkpoint = {**page.metadata["resume_checkpoint"], "version": previous_version}
     assert page.next_cursor == "r:0:1"
     resumed = connector(session)
     asyncio.run(resumed.prepare_catalogue(filters))
@@ -354,9 +355,48 @@ def test_access_refusal_and_redirect_stop_before_next_request(status):
         return Response({}, status)
 
     session.get = refused
+    client = connector(session)
     with pytest.raises(FedresursPublicError, match="access_limited|HTTP"):
-        asyncio.run(connector(session).search(FedresursBiddingsFilters()))
+        asyncio.run(client.search(FedresursBiddingsFilters()))
+    with pytest.raises(FedresursPublicError, match="access_limited|HTTP"):
+        asyncio.run(client.search(FedresursBiddingsFilters()))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("code,expected", [("Finished", "closed"), ("BiddingFail", "failed"), ("BiddingCanceled", "cancelled")])
+def test_observed_terminal_lot_statuses_are_not_unknown(code, expected):
+    normalized = connector()._normalize(GUID, {"status": {"code": "ApplicationSessionStarted"}}, CARD,
+        {**LOT, "status": {"code": code}})
+    assert normalized.auction_status == expected
+    assert normalized.current_price is None
+
+
+def test_book_classifier_does_not_make_movable_property_a_building():
+    from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+
+    for description in ("Шкаф управления CUB-1", "Орг.техн. (монитор 2 шт.)", "Состав лота определен в Приложении 1 к Положению"):
+        normalized = connector()._normalize(GUID, {}, CARD, {**LOT, "tradeObject": description,
+            "classifiers": ["Книги, предметы искусства, издания"]})
+        assert not is_sale_real_estate_lot(normalized)
+
+
+def test_plural_building_classifier_is_normalized_as_property():
+    normalized = connector()._normalize(GUID, {}, CARD, {**LOT, "tradeObject": "Состав имущества в приложении",
+        "classifiers": ["Здания и сооружения предприятий"]})
+    assert normalized.category == "commercial_building"
+
+
+@pytest.mark.parametrize("description,expected", [
+    ("Земельный участок. Адрес г. Ухта, ул. Моторная, д. 8. Справки по телефону 123", "г. Ухта, ул. Моторная, д. 8"),
+    ("Квартира, Россия, Республика Адыгея, аул Кошехабль, ул. Кабардинская 9, кв. 9, площадь 52,8. По предварительной записи у организатора торгов.", "Россия, Республика Адыгея, аул Кошехабль, ул. Кабардинская 9, кв. 9"),
+    ("Квартира. Республика Карелия, г. Петрозаводск, ул. Ленина, д. 1. Ознакомление по адресу: Москва, ул. Садовая, д. 20", "Республика Карелия, г. Петрозаводск, ул. Ленина, д. 1"),
+    ("Земельный участок 06:04:0200003:12. Ознакомление с документами по адресу: Москва, ул. Садовая, д. 20", None),
+    ("Земельный участок. По предварительной записи у организатора по адресу: Москва, ул. Садовая, д. 20", None),
+    ("Состав имущества в приложении. Республика Марий Эл", None),
+])
+def test_property_address_excludes_viewing_office(description, expected):
+    normalized = connector()._normalize(GUID, {}, CARD, {**LOT, "tradeObject": description})
+    assert normalized.address == expected
 
 
 def test_unknown_auction_type_does_not_claim_current_price():

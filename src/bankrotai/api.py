@@ -749,6 +749,13 @@ async def search_auction_source(
                 filters,
             )
         elif source == "fedresurs":
+            from bankrotai.services.fedresurs_access import public_access_error
+            with session_scope() as session:
+                access_error = public_access_error(session)
+            if access_error:
+                return {"source": source, "items": [], "meta": {"search_state": "failed", "total": None,
+                    "has_more": False, "source_available": False, "warnings": [access_error],
+                    "complete_source_inventory": False, "archival_enabled": False}}
             lots, metadata = await search_fedresurs_public(search=search, region=region, price_min=price_min, price_max=price_max, page_size=page_size, include_closed=include_closed, cursor=cursor, page=page, refresh=refresh)
         elif source == "tbankrot":
             filters = TBankrotSearchFilters(
@@ -828,6 +835,12 @@ def import_online_lot(
             except Exception as exc:
                 logger.warning("TBankrot detail enrichment failed for explicit import %s: %s", request.external_id, exc)
                 raw_data["detail_enrichment_status"] = "failed"
+    if request.source_system == "fedresurs.ru":
+        from bankrotai.services.fedresurs_access import public_access_error
+        with session_scope() as session:
+            access_error = public_access_error(session)
+        if access_error:
+            raise HTTPException(status_code=503, detail=access_error)
     normalized = refresh_fedresurs_lot(request.external_id) if request.source_system == "fedresurs.ru" else NormalizedLot(
         **value,
         vin=None,

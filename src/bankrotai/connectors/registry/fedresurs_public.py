@@ -21,10 +21,10 @@ from bs4 import BeautifulSoup
 
 from bankrotai.connectors.base import AuctionConnector, ConnectorHealth, ConnectorPage
 from bankrotai.domain import NormalizedLot
-from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
+from bankrotai.extractors import extract_area, extract_cadastral_numbers
 from bankrotai.logic import _to_datetime
 from bankrotai.services.asset_category import classify_category
-from bankrotai.services.fedresurs_location import asset_region_codes
+from bankrotai.services.fedresurs_location import asset_region_codes, extract_property_address
 from bankrotai.regions import REGIONS_BY_CODE
 
 
@@ -79,20 +79,24 @@ class FedresursBiddingsConnector(AuctionConnector):
     BASE_URL = "https://fedresurs.ru/backend"
     SITE_URL = "https://fedresurs.ru/biddings"
 
-    def __init__(self, *, session: requests.Session | None = None, timeout: tuple[float, float] = (3, 10), request_interval: float = .25, request_budget_seconds: float | None = None) -> None:
+    def __init__(self, *, session: requests.Session | None = None, timeout: tuple[float, float] = (3, 10), request_interval: float = 1, request_budget_seconds: float | None = None) -> None:
         self.session = session or requests.Session()
         self.timeout = timeout
         self.request_interval = request_interval
-        self._last_request = 0.0
         self._deadline = time.monotonic() + request_budget_seconds if request_budget_seconds is not None else None
         self._previous_pages: dict[tuple[str, int], tuple[str, ...]] = {}
         self._nationwide_state: Any = None
+        self._refusal: str | None = None
 
     def _request(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        delay = self.request_interval - (time.monotonic() - self._last_request)
-        if delay > 0:
-            time.sleep(delay)
-        self._last_request = time.monotonic()
+        if self._refusal:
+            raise FedresursPublicError(self._refusal)
+        from bankrotai.services.fedresurs_request_budget import wait_for_request
+
+        try:
+            wait_for_request(self.request_interval, deadline=self._deadline)
+        except RuntimeError as exc:
+            raise FedresursPublicError(str(exc)) from exc
         timeout = self.timeout
         if self._deadline is not None:
             remaining = self._deadline - time.monotonic()
@@ -106,12 +110,14 @@ class FedresursBiddingsConnector(AuctionConnector):
                 timeout=timeout, allow_redirects=False,
             )
             if 300 <= response.status_code < 400:
-                raise FedresursPublicError("Fedresurs access_limited: unexpected redirect")
+                self._refusal = "Fedresurs access_limited: unexpected redirect"
+                raise FedresursPublicError(self._refusal)
             if response.status_code in {401, 403, 429, 451}:
                 retry = getattr(response, "headers", {}).get("Retry-After", "")
                 suffix = f"; retry-after: {retry}" if str(retry).isdigit() else ""
                 location = ", ".join(f"{key}={params[key]}" for key in ("limit", "offset", "regionCode", "tradeType") if params and key in params)
-                raise FedresursPublicError(f"Fedresurs HTTP {response.status_code}; request stopped{suffix}; endpoint={path}; {location}")
+                self._refusal = f"Fedresurs HTTP {response.status_code}; request stopped{suffix}; endpoint={path}; {location}"
+                raise FedresursPublicError(self._refusal)
             response.raise_for_status()
             payload = response.json()
         except requests.HTTPError as exc:
@@ -253,7 +259,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         category_titles = [value for value in classifiers if isinstance(value, str)] if isinstance(classifiers, list) else []
         raw: dict[str, Any] = {"bidding": public_bidding, "card": public_card, "lot": lot, "lot_number": number, "cadastral_numbers": cadastres, "category_titles": category_titles}
         status = (lot.get("status") or bidding.get("status") or card.get("status") or {}).get("code", "")
-        state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed"}.get(status, "unknown")
+        state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed", "Finished": "closed", "BiddingFail": "failed", "BiddingCanceled": "cancelled"}.get(status, "unknown")
         start = lot.get("startPrice")
         try:
             price = float(start) if start is not None else None
@@ -288,7 +294,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         normalized = NormalizedLot(
             external_id=f"{guid}:{number}", source="fedresurs", source_system="fedresurs.ru",
             title=title, description=description[:5000], category=category,
-            region_slug=None, region_name=None, address=extract_address(description),
+            region_slug=None, region_name=None, address=extract_property_address(description),
             cadastral_number=cadastres[0] if cadastres else None, vin=None, area=extract_area(description),
             start_price=price, current_price=current_price, auction_status=state,
             lot_url=f"https://fedresurs.ru/biddings/{guid}", source_url=f"https://fedresurs.ru/biddings/{guid}",

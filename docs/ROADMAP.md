@@ -1111,3 +1111,10 @@ Release gate update:
 - Home exact-SHA deployment and read-only source checks passed for M-ETS and Torgi Russia.
 - Operator requested a fresh seven-source control sweep before resuming broader reconciliation work.
 - Trigger marker: `[run-seven-source-now]`.
+
+
+## ЕФРСБ — исправление качества 06.12.2026
+
+Проверены сохранённые 1101 объектов, 475 координат и присутствие всех 475 объектов в опубликованной карте. Исправляются ложные признаки недвижимости в слове «издания», статусы Finished/BiddingFail/BiddingCanceled, адреса без явной метки, контроль неполных/изменяющихся страниц и общий бюджет запросов. Старые контрольные точки переигрываются идемпотентно; отсутствующие записи не архивируются. Полная production-приёмка заблокирована отказом доступа 451/403.
+
+См. [проверки, ограничения и безопасное исправление сохранённых данных](FEDRESURS_RELIABILITY_2026-12-06.md).
