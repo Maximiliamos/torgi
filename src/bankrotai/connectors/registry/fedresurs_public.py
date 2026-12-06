@@ -113,8 +113,11 @@ class FedresursBiddingsConnector(AuctionConnector):
                 self._refusal = "Fedresurs access_limited: unexpected redirect"
                 raise FedresursPublicError(self._refusal)
             if response.status_code in {401, 403, 429, 451}:
-                retry = getattr(response, "headers", {}).get("Retry-After", "")
-                suffix = f"; retry-after: {retry}" if str(retry).isdigit() else ""
+                from bankrotai.services.fedresurs_request_budget import retry_after_seconds
+
+                headers = getattr(response, "headers", {})
+                retry = retry_after_seconds(headers.get("Retry-After"), reference_date=headers.get("Date"))
+                suffix = f"; retry-after: {retry}" if retry is not None else ""
                 location = ", ".join(f"{key}={params[key]}" for key in ("limit", "offset", "regionCode", "tradeType") if params and key in params)
                 self._refusal = f"Fedresurs HTTP {response.status_code}; request stopped{suffix}; endpoint={path}; {location}"
                 raise FedresursPublicError(self._refusal)
