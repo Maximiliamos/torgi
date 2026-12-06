@@ -61,6 +61,16 @@ def _date(value):
     return datetime.strptime(match.group(), "%d.%m.%Y %H:%M") if match else None
 
 
+def _labelled_date(value: object) -> datetime | None:
+    """Only a full timestamp in the platform's Moscow-time convention."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})(?:\s*\(?МСК\)?)?\s*", value, re.IGNORECASE)
+    if not match:
+        return None
+    return datetime.strptime(match.group(1), "%d.%m.%Y %H:%M")
+
+
 def normalize_detail(row, content, *, checked_at):
     entity = lot_entity_from_url(row["lotLink"])
     if entity is None:
@@ -102,8 +112,10 @@ def normalize_detail(row, content, *, checked_at):
         vin=None, area=extract_area(title) if len(cadastres) <= 1 else None, start_price=initial/100 if initial is not None else None,
         current_price=current/100 if current is not None else None, auction_status=status,
         lot_url=url, source_url=url, detail_level="detail", procedure_number=row["identifier"],
-        application_start_at=_date(row.get("gdStartDate")),
-        application_deadline=_date(row.get("gdEndDate")), auction_timezone="Europe/Moscow",
+        application_start_at=_labelled_date(fields["application_start"]) or _date(row.get("gdStartDate")),
+        application_deadline=_labelled_date(fields["application_end"]) or _date(row.get("gdEndDate")),
+        auction_at=_labelled_date(fields["auction_start"]), auction_timezone="Europe/Moscow",
+        auction_type=fields["procedure_type"] if isinstance(fields["procedure_type"], str) else None,
         raw_data={"cadastral_numbers": cadastres, "native_lot_entity": entity,
             "lot_number": row["lotNumber"], "source_status_text": fields["status"],
             "catalogue_scope": "public_GD_SALE_DEBTOR_SALE", "complete_source_inventory": False,
@@ -166,6 +178,30 @@ class AlfalotConnector(HtmlEtpConnector):
         response = await asyncio.to_thread(self._read_request, "get", canonical_lot_url(entity),
                                            timeout=self.timeout, allow_redirects=False)
         return normalize_detail(row, response.content, checked_at=datetime.now(timezone.utc))
+
+    async def fetch_saved_publication(self, *, external_id, lot_url, procedure_number, raw_data):
+        """Read only the exact saved publication, without a new catalogue walk.
+
+        Stored identity is evidence for selecting the card, not evidence of
+        its current dates. Require the current heading/labelled lot number
+        to independently agree with the stored catalogue binding.
+        """
+        entity = lot_entity_from_url(lot_url or "")
+        number = raw_data.get("lot_number")
+        if (entity is None or external_id != "alfalot.ru:" + entity
+                or raw_data.get("native_lot_entity") != entity
+                or raw_data.get("detail_identity_verified") is not True
+                or not isinstance(number, int) or isinstance(number, bool) or number < 1
+                or not isinstance(procedure_number, str)
+                or not re.fullmatch(r"\d{8,12}[A-Z]{2}", procedure_number)):
+            raise SourceSchemaError("alfalot.ru: saved individual catalogue binding required")
+        url = canonical_lot_url(entity)
+        response = await asyncio.to_thread(self._read_request, "get", url,
+                                           timeout=self.timeout, allow_redirects=False)
+        return normalize_detail(
+            {"lotLink": url, "identifier": procedure_number, "lotNumber": number},
+            response.content, checked_at=datetime.now(timezone.utc),
+        )
 
     async def enrich_lot(self, lot):
         if (lot.raw_data or {}).get("detail_identity_verified") and lot.detail_level == "detail":
