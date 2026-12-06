@@ -79,6 +79,7 @@ def snapshot_from_source_row(row: Any) -> dict[str, Any]:
         "detail_verified_at": verified.isoformat() if verified else None,
         "bootstrap_verified_at": bootstrap.isoformat() if bootstrap else None,
         "catalogue_fingerprint": raw.get("catalogue_fingerprint"),
+        "auction_dates_contract_version": raw.get("auction_dates_contract_version"),
     }
 
 

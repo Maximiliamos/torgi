@@ -42,6 +42,7 @@ def _snapshot(*, title: str = "Объект", status: str = "active", price: str
         "detail_verified_at": now,
         "bootstrap_verified_at": now,
         "catalogue_fingerprint": None,
+        "auction_dates_contract_version": 1,
     }
 
 
@@ -82,6 +83,8 @@ def test_mets_changed_detail_only_and_checkpoint_round_trip() -> None:
     snap["external_id"] = "242937-2"
     crawler.set_detail_cache({"242937-2": snap})
     assert crawler._can_reuse_detail(item) is True
+    crawler._detail_cache["242937-2"].pop("auction_dates_contract_version")
+    assert crawler._can_reuse_detail(item) is False
 
     crawler._seen = {"242937-2", "242938-1"}
     crawler._total = 40
@@ -225,6 +228,7 @@ def test_mets_catalogue_first_reuses_unchanged_without_detail(monkeypatch) -> No
             "detail_verified_at": now,
             "bootstrap_verified_at": now,
             "catalogue_fingerprint": None,
+            "auction_dates_contract_version": 1,
         }
     crawler.set_detail_cache(snapshots)
 
@@ -286,6 +290,7 @@ def test_cdtrf_catalogue_first_reuses_unchanged_without_detail(monkeypatch) -> N
             "detail_verified_at": now,
             "bootstrap_verified_at": now,
             "catalogue_fingerprint": None,
+            "auction_dates_contract_version": 1,
         }
         for row in rows
     })

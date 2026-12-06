@@ -170,7 +170,7 @@ def _ssr_lot(soup: BeautifulSoup) -> tuple[dict, dict]:
                     for key in (
                         "tradeId", "tradeStatus", "tradeStatusDescription",
                         "tradeType", "tradeTypeDescription", "requestTimeBegin",
-                        "requestTimeEnd", "winnerTime", "idEFRSB",
+                        "requestTimeEnd", "auctionTimeBegin", "auctionTimeEnd", "winnerTime", "idEFRSB",
                     ) if key in obj
                 }
                 if isinstance(lot, dict):
@@ -290,6 +290,7 @@ def parse_detail(html: str, url: str) -> dict:
         "trade_type": trade.get("tradeTypeDescription"),
         "application_start": trade.get("requestTimeBegin"),
         "application_end": trade.get("requestTimeEnd"),
+        "auction_start": trade.get("auctionTimeBegin"),
         "result_time": trade.get("winnerTime"),
         "efrsb_message_id": trade.get("idEFRSB"),
         "price_periods": periods, "coordinates": coords,

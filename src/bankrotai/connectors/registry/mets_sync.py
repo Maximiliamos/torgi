@@ -124,6 +124,8 @@ class MetsSourceCrawler:
 
     def _can_reuse_detail(self, item) -> bool:
         external_id, catalogue_price, catalogue_status, title = item
+        if (self._detail_cache.get(external_id) or {}).get("auction_dates_contract_version") != 1:
+            return False
         return snapshot_reusable(
             self._detail_cache.get(external_id),
             expected_price=catalogue_price,

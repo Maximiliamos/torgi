@@ -86,3 +86,28 @@ def test_detail_normalizes_application_time_and_schedule(monkeypatch):
     assert lot.efresb_message_number == "22222"
     assert lot.auction_type == "Публичное предложение"
     assert lot.current_price is None  # do not manufacture current price
+
+
+def test_verified_detail_preserves_own_auction_start_not_result_time(monkeypatch):
+    import bankrotai.services.etp_cdtrf_canary as module
+    from bankrotai.connectors.registry.cdtrf_public import parse_detail
+    from test_cdtrf_direct_html import build_detail
+
+    page = build_detail()  # The separate result date remains present.
+    import json
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(page, "html.parser")
+    script = soup.select_one("script#__NUXT_DATA__")
+    nodes = json.loads(script.string)
+    trade = next(node for node in nodes if isinstance(node, dict) and "tradeStatus" in node)
+    trade["auctionTimeBegin"] = len(nodes)
+    nodes.append("21.12.2026 10:00")
+    script.string = json.dumps(nodes)
+    page = str(soup)
+    detail = parse_detail(page, "https://torgi.cdtrf.ru/trades/390364")
+    assert detail["auction_start"] == "21.12.2026 10:00"
+    assert detail["result_time"] == "03.12.2026 12:00"
+    monkeypatch.setattr(module, "_http_get", lambda *a, **k: SimpleNamespace(
+        headers={"Content-Type": "text/html"}, text=page))
+    lot = fetch_verified_cdtrf_lot("390364", "390899", session=object())
+    assert lot.auction_at.isoformat() == "2026-12-21T10:00:00+03:00"

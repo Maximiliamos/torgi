@@ -39,9 +39,31 @@ def test_reads_exact_goods_bid_instead_of_shell_recommendations_or_advertisement
     assert lot.auction_status=='scheduled'
     assert lot.address=='Ленинградская область, д. Скотное'
     assert lot.procedure_number=='SBR013-2611180007-0'
-    assert lot.auction_at is None and lot.auction_timezone is None
+    assert lot.auction_at.isoformat()=='2026-12-29T12:00:00+03:00'
+    assert lot.auction_timezone=='Europe/Moscow'
     assert lot.raw_data['source_schedule']['AuctionStart']=='2026-12-29T12:00:00'
     assert 'Recommendations' not in lot.raw_data and 'Latitude' not in lot.raw_data
+
+
+def test_only_exact_bid_schedule_supplies_auction_dates():
+    payload=card()
+    payload['GoodsCard']['Bid']['Schedule']={
+        'RequestStart':'2026-12-01T09:00:00Z',
+        'RequestStop':'2026-12-28T18:00:00',
+        'Result':'2026-12-30T12:00:00',
+    }
+    payload['GoodsCard']['Recommendations'][0]['Bid']['Schedule']={'AuctionStart':'2027-01-01T12:00:00'}
+    lot=parse_goods_card(payload,external_id=ID)
+    assert lot.application_start_at.isoformat()=='2026-12-01T12:00:00+03:00'
+    assert lot.application_deadline.isoformat()=='2026-12-28T18:00:00+03:00'
+    assert lot.auction_at is None
+
+
+@pytest.mark.parametrize('bad',['2026-12-29','2026-02-31T12:00:00',123])
+def test_invalid_or_date_only_schedule_cannot_invent_an_auction_time(bad):
+    payload=card();payload['GoodsCard']['Bid']['Schedule']['AuctionStart']=bad
+    with pytest.raises(SberbankAstContractError,match='business datetime'):
+        parse_goods_card(payload,external_id=ID)
 
 
 @pytest.mark.parametrize('alter', ['id','type','scope','purchase','contract','root'])

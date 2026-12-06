@@ -118,6 +118,76 @@ def test_legacy_writer_preserves_verification_on_changed_source_fields():
         assert float(source.start_price) == 700000
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_sparse_refresh_keeps_dates_and_real_date_changes_still_replace_them(batch):
+    factory = sessions()
+    with factory() as session:
+        def write(lot, run):
+            if batch:
+                add_run(session, run)
+                persist_changed_lots_batch(session, [lot], run)
+            else:
+                persist_lot(session, lot)
+            session.commit()
+            session.expire_all()
+
+        lot = make_lot("date-refresh")
+        lot.application_start_at = datetime(2026, 12, 1, 10)
+        lot.application_deadline = datetime(2026, 12, 15, 15)
+        lot.auction_at = datetime(2026, 12, 24, 10)
+        write(lot, "dates-1")
+        source = session.scalar(select(SourceLot))
+        receipt = {"version": 1, "checked_at_utc": "2026-12-01T10:00:00+00:00"}
+        source.raw_data = {**source.raw_data, "map_auction_dates_refresh": receipt}
+        session.commit()
+        sparse = make_lot("date-refresh")
+        sparse.start_price = 600000  # Ensure an actual update, not a no-op.
+        write(sparse, "dates-2")
+        source = session.scalar(select(SourceLot))
+        assert source.application_start_at == lot.application_start_at
+        assert source.application_deadline == lot.application_deadline
+        assert source.auction_at == lot.auction_at
+        assert source.raw_data["map_auction_dates_refresh"] == receipt
+        changed = make_lot("date-refresh")
+        changed.application_deadline = datetime(2026, 12, 16, 15)
+        changed.auction_at = datetime(2026, 12, 25, 10)
+        write(changed, "dates-3")
+        source = session.scalar(select(SourceLot))
+        assert source.application_start_at == lot.application_start_at
+        assert source.application_deadline == changed.application_deadline
+        assert source.auction_at == changed.auction_at
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_dates_are_never_inherited_by_another_publication_of_same_property(batch):
+    factory = sessions()
+    with factory() as session:
+        original = make_lot("dated-publication")
+        original.application_deadline = datetime(2026, 12, 15, 15)
+        original.auction_at = datetime(2026, 12, 24, 10)
+        persist_lot(session, original)
+        other = make_lot("another-publication")
+        if batch:
+            add_run(session, "separate-dates")
+            persist_changed_lots_batch(session, [other], "separate-dates")
+        else:
+            persist_lot(session, other)
+        session.commit()
+        source = session.scalar(select(SourceLot).where(SourceLot.external_id == other.external_id))
+        assert source.application_deadline is None and source.auction_at is None
+
+
+def test_cached_detail_does_not_override_a_new_catalogue_deadline():
+    from bankrotai.services.detail_freshness import reuse_detail_evidence
+    lot = make_lot("cached-dates")
+    lot.application_deadline = datetime(2026, 12, 16, 15)
+    old = SourceLot(application_deadline=datetime(2026, 12, 15, 15),
+                    auction_at=datetime(2026, 12, 24, 10))
+    reuse_detail_evidence(lot, old, {}, {})
+    assert lot.application_deadline == datetime(2026, 12, 16, 15)
+    assert lot.auction_at == datetime(2026, 12, 24, 10)
+
+
 def test_batch_shared_cadastre_without_same_publication_keeps_sales_separate() -> None:
     factory = sessions()
     with factory() as session:

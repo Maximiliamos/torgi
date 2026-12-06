@@ -278,6 +278,17 @@ export const formatMoscowDate = (value: string) => {
   }).format(new Date(explicitMoscow));
 };
 
+export const auctionTimingText = (lot: Pick<MapLot, "auction_at" | "application_start_at" |
+  "application_deadline" | "auction_timing_kind" | "unverified_auction_fields">) => {
+  if (lot.auction_at) return `${formatMoscowDate(lot.auction_at)} МСК`;
+  if (lot.unverified_auction_fields?.includes("auction_at")) return "Требует проверки на площадке";
+  if (lot.auction_timing_kind === "public_offer" && lot.application_deadline) {
+    const start = lot.application_start_at ? `с ${formatMoscowDate(lot.application_start_at)} ` : "";
+    return `Публичное предложение: заявки ${start}до ${formatMoscowDate(lot.application_deadline)} МСК`;
+  }
+  return "";
+};
+
 const money = (value?: number | null) =>
   value == null
     ? "—"
@@ -1129,8 +1140,7 @@ function LotPreview({
                 ? "Требует проверки на площадке" : ""}
           </dd>
           <dt>Торги:</dt>
-          <dd>{lot.auction_at ? `${formatMoscowDate(lot.auction_at)} МСК`
-            : lot.unverified_auction_fields?.includes("auction_at") ? "Требует проверки на площадке" : ""}</dd>
+          <dd>{auctionTimingText(lot)}</dd>
           {lot.procedure_number && (
             <>
               <dt>Процедура:</dt>

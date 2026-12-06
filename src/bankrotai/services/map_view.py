@@ -11,7 +11,7 @@ from bankrotai.services.map_source_filters import source_match_condition
 from bankrotai.services.map_payload import ENDED_STATUSES
 from bankrotai.core import get_region_query_values
 from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
-from bankrotai.services.source_auction_facts import business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
+from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
 
 
@@ -167,8 +167,10 @@ def _map_lot_payload(
         "image_url": images[0] if images else None,
         "image_urls": images,
         "procedure_number": primary.procedure_number if primary else None,
+        "application_start_at": business_datetime_iso(source_auction_date(primary, "application_start_at")),
         "application_deadline": business_datetime_iso(source_auction_date(primary, "application_deadline")),
         "auction_at": business_datetime_iso(auction_at),
+        "auction_timing_kind": auction_timing_kind(primary),
         "unverified_auction_fields": unverified_auction_fields(primary),
         "sources": publications,
     }

@@ -391,13 +391,13 @@ def _sync_source_lot(
     source_lot.deposit_deadline = to_moscow_datetime(normalized.deposit_deadline) or to_moscow_datetime(_raw_value(raw, "deposit_deadline"))
     source_lot.application_start_at = to_moscow_datetime(normalized.application_start_at) or to_moscow_datetime(
         _raw_value(raw, "bidd_start_time", "application_start_at", "application_start")
-    )
+    ) or source_lot.application_start_at
     source_lot.application_deadline = to_moscow_datetime(normalized.application_deadline) or to_moscow_datetime(
         _raw_value(raw, "bidd_end_time", "application_deadline")
-    )
+    ) or source_lot.application_deadline
     source_lot.auction_at = to_moscow_datetime(normalized.auction_at) or to_moscow_datetime(
         _raw_value(raw, "auction_start_date", "auction_at")
-    )
+    ) or source_lot.auction_at
     source_lot.auction_timezone = "Europe/Moscow"
     source_lot.published_at = to_moscow_datetime(normalized.published_at)
     source_lot.source_updated_at = _to_datetime(_raw_value(raw, "updated_at", "source_updated_at", "last_update"))

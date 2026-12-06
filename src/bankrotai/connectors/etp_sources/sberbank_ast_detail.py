@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +30,24 @@ def build_goods_card_request(external_id: str) -> tuple[str, dict[str, str]]:
 
 def _record(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _schedule_time(value: Any) -> datetime | None:
+    """GoodsCard business times shown literally by the platform's MSK UI.
+
+    The first-party Contract.js maps Bid.Schedule to the displayed timeline;
+    Purchase, Result and recommendation schedules are separate events.
+    """
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", value):
+        raise SberbankAstContractError("Invalid GoodsCard business datetime")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise SberbankAstContractError("Invalid GoodsCard business datetime") from exc
+    moscow = ZoneInfo("Europe/Moscow")
+    return parsed.replace(tzinfo=moscow) if parsed.tzinfo is None else parsed.astimezone(moscow)
 
 
 def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
@@ -70,6 +90,8 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
     region = _record(goods.get('Region'))
     address = normalize_text(location.get('Address') or region.get('Address')) or None
     cadastres = list(dict.fromkeys(_CAD.findall(title+' '+description)))
+    schedule = _record(bid.get('Schedule'))
+    process_kind = _record(bid.get('Process')).get('Kind')
     url = detail_url_from_external_id(external_id)
     return NormalizedLot(
         external_id=external_id, source=SOURCE, source_system=SOURCE_ID,
@@ -84,6 +106,11 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
         platform_name=PLATFORM_NAME, platform_code=PLATFORM_CODE,
         procedure_number=normalize_text(purchase.get('Code')) or None,
         deposit_amount=parse_decimal(bid.get('Deposit')),
+        application_start_at=_schedule_time(schedule.get('RequestStart')),
+        application_deadline=_schedule_time(schedule.get('RequestStop')),
+        auction_at=_schedule_time(schedule.get('AuctionStart')),
+        auction_timezone='Europe/Moscow',
+        auction_type=process_kind if isinstance(process_kind, str) else None,
         raw_data={'detail_contract':'GoodsCard-v2','detail_enrichment_version':2,
             'individual_lot_identity_verified':True,'bankruptcy_filter_verified':True,
             'source_goods_id':str(goods['Id']),'source_goods_type_id':str(parts[0]),
@@ -91,8 +118,9 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
             'source_lot_number':normalize_text(bid.get('Number')) or None,
             'source_status_label':status_label,'cadastral_numbers':cadastres,
             # No recommendation, seller/contact address, or location centroid is used.
-            # Unzoned ISO business dates remain raw until their timezone is proven.
             'source_schedule':bid.get('Schedule'),
+            'auction_dates_contract_version':1,
+            'source_auction_process':process_kind,
             'source_operation_type':goods.get('OperationType'),
             'typeTransaction':goods.get('OperationType'),
             'complete_source_inventory':False,'safe_for_archival':False,'reconcile_missing':False},

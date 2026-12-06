@@ -1,0 +1,130 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot
+from bankrotai.logic import persist_lot
+from bankrotai.services.map_auction_dates import (
+    MapAuctionDateRefresh, RECEIPT, apply_dates, candidates, date_refresh_specs, published_map_lot_ids,
+)
+from bankrotai.services.source_auction_facts import source_auction_date
+from test_gis_batch_persistence import make_lot, sessions
+
+
+def mapped(factory, count=3, source="bidexpert.ru"):
+    with factory() as s:
+        for n in range(count):
+            lot=make_lot(f"{source}:{n}",source)
+            persist_lot(s,lot)
+        s.flush()
+        ids=list(s.scalars(select(ProcessedLot.id)))
+        dataset=MapDataset(version="dates-audit",is_current=True,status="ready",point_count=len(ids))
+        s.add(dataset);s.flush()
+        s.add(MapTile(dataset_id=dataset.id,z=12,x=0,y=0,feature_count=len(ids),etag="test",
+            payload_json={"features":[{"kind":"lot","id":id} for id in ids]}))
+        s.commit()
+    return ids
+
+
+class FreshDetails:
+    capabilities=frozenset({"fetch_lot"})
+    def __init__(self, source="bidexpert.ru", refuse=False):
+        self.source=source;self.calls=[];self.refuse=refuse
+    async def fetch_lot(self, external):
+        self.calls.append(external)
+        if self.refuse:raise RuntimeError("HTTP 403 provider refused access")
+        lot=make_lot(external,self.source)
+        lot.application_start_at=datetime(2026,12,1,10)
+        lot.application_deadline=datetime(2026,12,15,18)
+        lot.auction_at=datetime(2026,12,16,12)
+        lot.start_price=99999999  # Date-only refresh must not copy this.
+        lot.auction_status="closed"
+        return lot
+
+
+def test_bulk_waves_resume_without_repeating_processed_publications():
+    factory=sessions();ids=mapped(factory)
+    connector=FreshDetails()
+    with factory() as s:
+        assert published_map_lot_ids(s)==ids
+    for remaining in [True,True,False]:
+        service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,limit_per_source=1,interval=0)
+        specs=date_refresh_specs(factory)
+        run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=len(specs))
+        result=asyncio.run(service.run(run,specs))
+        assert bool(result["more_sources"]) is remaining
+        assert result["sources"][0]["complete_source_run"] is False
+        assert result["scope"]=="published_map_auction_dates"
+    assert len(connector.calls)==len(set(connector.calls))==3
+    with factory() as s:
+        for row in s.scalars(select(SourceLot)):
+            assert row.application_deadline==datetime(2026,12,15,18)
+            assert source_auction_date(row,"auction_at")==datetime(2026,12,16,12)
+            assert float(row.start_price)==500000 and row.source_status=="active"
+        assert not list(s.scalars(select(SourceHealthState)))  # Never certify catalogue health.
+
+
+def test_provider_denial_stops_source_after_one_request_and_survives_next_wave():
+    factory=sessions();mapped(factory)
+    connector=FreshDetails(refuse=True)
+    service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,interval=0)
+    specs=date_refresh_specs(factory)
+    run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
+    result=asyncio.run(service.run(run,specs))
+    assert len(connector.calls)==1
+    assert result["failed_sources"]==["bidexpert.ru"] and not result["more_sources"]
+    service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,interval=0)
+    run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
+    asyncio.run(service.run(run,specs))
+    assert len(connector.calls)==1
+
+
+def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
+    factory=sessions();mapped(factory,1)
+    now=datetime.now(timezone.utc)
+    with factory() as s:
+        row=s.scalar(select(SourceLot));p=s.get(ProcessedLot,row.processed_lot_id)
+        p.current_geo_lat,p.current_geo_lon=55.5,37.5
+        row.auction_at=datetime(2026,12,16,12)
+        row.raw_data={**row.raw_data,"ingestion_observed_at":"2026-12-01T00:00:00+00:00"}
+        before=row.last_seen_at;s.commit()
+        detail=make_lot(row.external_id,row.source_system)
+        detail.application_deadline=datetime(2026,12,15,15)
+        detail.start_price=1;detail.address="Different address"
+        changes=apply_dates(s,source_id=row.id,detail=detail,fetched_at=now)
+        s.commit();s.expire_all();row=s.get(SourceLot,row.id);p=s.get(ProcessedLot,p.id)
+        assert set(changes)=={"application_deadline"}
+        assert row.auction_at==datetime(2026,12,16,12)
+        assert row.last_seen_at==before
+        assert row.raw_data["ingestion_observed_at"]=="2026-12-01T00:00:00+00:00"
+        assert float(row.start_price)==500000
+        assert (p.current_geo_lat,p.current_geo_lon)==(55.5,37.5)
+
+
+def test_history_is_not_a_source_for_missing_current_dates_and_empty_observation_is_cached():
+    factory=sessions();ids=mapped(factory,1)
+    now=datetime.now(timezone.utc)
+    with factory() as s:
+        row=s.scalar(select(SourceLot));row.raw_data={"verified_source_fields":{
+            "auction_at":{"value":"2026-12-16T12:00:00","sha256":"a"*64}}}
+        detail=make_lot(row.external_id,row.source_system)
+        assert apply_dates(s,source_id=row.id,detail=detail,fetched_at=now)=={}
+        s.commit();assert row.auction_at is None
+        assert candidates(s,ids,row.source_system,now=now)==[]
+        assert candidates(s,ids,row.source_system,now=now+timedelta(hours=13))==[row.id]
+        assert row.raw_data[RECEIPT]["observed_fields"]==[]
+
+
+def test_exact_date_observation_unhides_lotonline_without_disabling_identity_guards():
+    factory=sessions();mapped(factory,1,source="lot-online.ru")
+    with factory() as s:
+        row=s.scalar(select(SourceLot));row.auction_at=datetime(2026,12,16,12)
+        assert source_auction_date(row,"auction_at") is None
+        detail=make_lot(row.external_id,row.source_system);detail.auction_at=row.auction_at
+        apply_dates(s,source_id=row.id,detail=detail,fetched_at=datetime.now(timezone.utc))
+        assert source_auction_date(row,"auction_at")==row.auction_at
+        other=make_lot("different",row.source_system)
+        with pytest.raises(ValueError,match="identity"):
+            apply_dates(s,source_id=row.id,detail=other,fetched_at=datetime.now(timezone.utc))

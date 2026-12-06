@@ -977,8 +977,6 @@ class TorgiRussiaClient:
             auction_at=(
                 parse_detail_datetime(flight_detail.get("auction_at"))
                 or parse_detail_datetime(labelled(
-                    "конец приема ценовых предложений",
-                    "конец приёма ценовых предложений",
                     "дата торгов",
                     "дата аукцион",
                     "дата проведения",
