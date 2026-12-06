@@ -38,8 +38,8 @@
 В доверенном ingestion-worker доступны команды:
 
 ```bash
-python scripts/repair_saved_fedresurs.py --output /tmp/fedresurs-plan.json
-python scripts/repair_saved_fedresurs.py --apply --expected-plan-sha256 <hash> --output /tmp/fedresurs-applied.json
+python -m bankrotai.services.fedresurs_saved_repair --output /tmp/fedresurs-plan.json
+python -m bankrotai.services.fedresurs_saved_repair --apply --expected-plan-sha256 <hash> --output /tmp/fedresurs-applied.json
 ```
 
 Сначала проверяется план. Применение повторно проверяет хеш под блокировкой строк и отказывается от устаревшего плана. Изменения журналируются в `fedresurs_saved_normalization_repair`. Исправляются только точные связанные записи ЕФРСБ: пропущенный адрес, категория и подтверждённый конечный статус. Уже заполненный адрес, ручная проверка, цены, существующие координаты, время наблюдения источника и история отказа сохраняются. Недостающие GEO с новым адресом возвращаются в очередь. Функция не создаёт новые лоты и не оформляет успешный обход. По умолчанию выполняется только предварительный расчёт.

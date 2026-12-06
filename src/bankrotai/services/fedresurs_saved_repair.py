@@ -1,16 +1,18 @@
 """Repair exact saved EFRSB facts without making provider requests."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
-from bankrotai.db import CanonicalLot, GeoFailure, ProcessedLot, SourceLot, utc_now
+from bankrotai.db import CanonicalLot, GeoFailure, ProcessedLot, SessionLocal, SourceLot, utc_now
 from bankrotai.logic import log_action, normalize_status
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
@@ -118,3 +120,27 @@ def repair_saved_fedresurs(
         session.flush()
     return {"selected": len(rows), "planned": len(report), "applied": len(report) if apply else 0,
             "counts": dict(counts), "plan_sha256": digest, "items": report}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--expected-plan-sha256")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    if args.apply and not args.expected_plan_sha256:
+        parser.error("--apply requires the reviewed --expected-plan-sha256")
+    if args.output.exists():
+        parser.error("output file already exists; preserve the previous report")
+    with SessionLocal() as session:
+        report = repair_saved_fedresurs(session, apply=args.apply,
+            expected_plan_sha256=args.expected_plan_sha256)
+        # Preserve evidence before committing. A failed write rolls back edits.
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(report, output, ensure_ascii=False, indent=2)
+        session.commit()
+    print(json.dumps({key:value for key,value in report.items() if key != "items"},ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
