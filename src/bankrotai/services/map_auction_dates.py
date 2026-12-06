@@ -18,10 +18,11 @@ from types import SimpleNamespace
 from sqlalchemy import select, text
 
 from bankrotai.business_time import to_moscow_datetime
-from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceLot, utc_now
+from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import log_action
 from bankrotai.services.fedresurs_access import public_access_error
+from bankrotai.services.fedresurs_request_budget import retry_after_seconds
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
@@ -146,6 +147,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
                 "observed": {k: v.isoformat() for k, v in observed.items()}}
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
     proofs = dict(raw.get("verified_source_fields") or {})
+    previous_proofs = {field: proofs.get(field) for field in observed}
+    previous_type = row.auction_type
     changes = {}
     for field, value in observed.items():
         proof_time = parse_timestamp((proofs.get(field) or {}).get("checked_at_utc"))
@@ -166,7 +169,9 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         row.auction_type = detail.auction_type
     log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
                {"source_lot_id": row.id, "changes": changes, "observed_fields": sorted(observed),
-                "evidence_sha256": digest, "checked_at_utc": fetched_at.isoformat()})
+                "evidence_sha256": digest, "checked_at_utc": fetched_at.isoformat(),
+                "previous_verification": previous_proofs, "previous_date_receipt": previous_receipt,
+                "previous_auction_type": previous_type})
     session.flush()
     return changes
 
@@ -174,16 +179,19 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
 class MapAuctionDateRefresh(NationwideIngestionService):
     """Bounded resumable waves using the existing durable ingestion lease."""
 
-    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, **kwargs):
+    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200, **kwargs):
         super().__init__(session_factory, **kwargs)
-        if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10:
+        if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
         self.limit_per_source, self.interval = limit_per_source, interval
+        self.max_seconds = max_seconds
+        self.deadline = float("inf")
         self.published_ids: list[int] = []
         self.more_sources: set[str] = set()
         self.field_counts: Counter = Counter()
 
     async def _run_active(self, run_id, specs):
+        self.deadline = time.monotonic() + self.max_seconds
         with self.session_factory() as session:
             self.published_ids = published_map_lot_ids(session)
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
@@ -209,7 +217,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         connector = self.connector_factory(spec.source_id) if ids else None
         last_request = 0.0
         failures = 0
+        stopped = False
         for source_id in ids[:self.limit_per_source]:
+            if time.monotonic() >= self.deadline:
+                break
             self._raise_if_stalled(run_id)
             with self.session_factory() as session:
                 row = session.get(SourceLot, source_id)
@@ -246,11 +257,21 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
                 if refused or failure.operational:
+                    response = getattr(exc, "response", None)
+                    headers = getattr(response, "headers", {})
+                    delay = retry_after_seconds(headers.get("Retry-After"), reference_date=headers.get("Date"))
+                    recorded_error = (f"{exc}; retry-after: {delay}" if delay is not None else exc)
                     with self.session_factory() as session:
-                        record_source_outcome(session, spec.source_id, success=False, error=exc)
+                        record_source_outcome(session, spec.source_id, success=False, error=recorded_error)
+                        if delay is not None:
+                            state = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == spec.source_id))
+                            assert state is not None
+                            until = datetime.now(timezone.utc) + timedelta(seconds=delay)
+                            state.metadata_json = {**(state.metadata_json or {}), "next_retry_at": until.isoformat()}
                         session.commit()
                 if refused or failures >= 3:
                     result.phase = "source_stopped"
+                    stopped = True
                     break
             finally:
                 result.items_seen += 1
@@ -259,7 +280,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 result.resume_cursor = str(source_id)
                 self._upsert_source_run(run_id, result)
         result.status = "partial" if result.items_failed else "success"
-        if not result.items_failed and len(ids) > self.limit_per_source:
+        if not stopped and len(ids) > result.items_seen:
             self.more_sources.add(spec.source_id)
             result.phase = "wave_complete"
         self._upsert_source_run(run_id, result, finished_at=utc_now())

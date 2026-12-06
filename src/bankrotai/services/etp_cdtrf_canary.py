@@ -43,7 +43,7 @@ ID = re.compile(r"^[1-9]\d{2,11}$")
 
 
 class CdtrfCanaryError(ValueError):
-    pass
+    response: requests.Response | None = None
 
 
 def _http_get(session: requests.Session, url: str, *, accepts: str) -> requests.Response:
@@ -54,7 +54,9 @@ def _http_get(session: requests.Session, url: str, *, accepts: str) -> requests.
         headers={"Accept": accepts, "User-Agent": "TORGI-CDTRF-canary/1"},
     )
     if response.status_code != 200:
-        raise CdtrfCanaryError(f"CDTRF HTTP {response.status_code}")
+        error = CdtrfCanaryError(f"CDTRF HTTP {response.status_code}")
+        error.response = response
+        raise error
     if len(response.content) > MAX_RESPONSE:
         raise CdtrfCanaryError("CDTRF response exceeds size cap")
     return response

@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 from sqlalchemy import select
 
 from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot
@@ -79,6 +80,46 @@ def test_provider_denial_stops_source_after_one_request_and_survives_next_wave()
     run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
     asyncio.run(service.run(run,specs))
     assert len(connector.calls)==1
+
+
+def test_rate_limit_http_date_survives_into_persisted_hold():
+    from email.utils import format_datetime
+    factory=sessions();mapped(factory)
+    before=datetime.now(timezone.utc)
+    class Limited(FreshDetails):
+        async def fetch_lot(self, external):
+            self.calls.append(external)
+            response=requests.Response();response.status_code=429
+            response.headers['Date']=format_datetime(before,usegmt=True)
+            response.headers['Retry-After']=format_datetime(before+timedelta(days=14),usegmt=True)
+            raise requests.HTTPError('HTTP 429',response=response)
+    connector=Limited()
+    service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,interval=0)
+    specs=date_refresh_specs(factory)
+    run=service.create_run(triggered_by='test',trigger_type='auction_dates',total_sources=1)
+    asyncio.run(service.run(run,specs))
+    assert len(connector.calls)==1
+    with factory() as s:
+        state=s.scalar(select(SourceHealthState))
+        until=datetime.fromisoformat(state.metadata_json['next_retry_at'])
+        assert until>=before+timedelta(days=14)-timedelta(seconds=1)
+
+
+def test_cdtrf_dates_require_both_exact_ids_and_use_normal_parser(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.services import etp_cdtrf_canary
+    from bankrotai.services.map_auction_dates import fetch_dates
+    row=SourceLot(source_system='cdtrf.ru',external_id='cdtrf:123',raw_data={'trade_id':'456','trade_lot_id':'123'})
+    calls=[]
+    def fetched(trade,lot,*,session):
+        calls.append((trade,lot))
+        return make_lot('cdtrf:'+lot,'cdtrf.ru')
+    monkeypatch.setattr(etp_cdtrf_canary,'fetch_verified_cdtrf_lot',fetched)
+    connector=SimpleNamespace(session=object())
+    assert asyncio.run(fetch_dates(connector,row)).external_id==row.external_id
+    assert calls==[('456','123')]
+    row.raw_data={'trade_id':'456','trade_lot_id':'999'}
+    with pytest.raises(ValueError,match='binding'):asyncio.run(fetch_dates(connector,row))
 
 
 def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
