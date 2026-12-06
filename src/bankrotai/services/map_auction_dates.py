@@ -1,0 +1,298 @@
+"""Bulk date refresh of exact publications already present in the map.
+
+Uses the ordinary ingestion lease/progress journal, but writes dates only. A
+failed catalogue cannot prevent checking existing exact public detail pages.
+No inventory reconciliation, GEO edits, price edits or old-proof restoration.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from collections import Counter
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from sqlalchemy import select, text
+
+from bankrotai.business_time import to_moscow_datetime
+from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
+from bankrotai.domain import NormalizedLot
+from bankrotai.logic import log_action
+from bankrotai.services.fedresurs_access import public_access_error
+from bankrotai.services.fedresurs_request_budget import retry_after_seconds
+from bankrotai.services.incremental_detail_cache import parse_timestamp
+from bankrotai.services.ingestion import NationwideIngestionService
+from bankrotai.services.ingestion_concurrency import run_bounded_sources
+from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
+from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, source_auction_date
+from bankrotai.services.source_resilience import classify_source_error, record_source_outcome, source_resilience_status
+
+VERSION = 1
+RECEIPT = "map_auction_dates_refresh"
+MAX_AGE = timedelta(hours=12)
+
+
+def published_map_lot_ids(session) -> list[int]:
+    dataset = session.scalar(select(MapDataset.id).where(MapDataset.is_current.is_(True)))
+    if dataset is None:
+        return []
+    if session.get_bind().dialect.name == "postgresql":
+        return list(session.scalars(text("""
+            SELECT DISTINCT (f->>'id')::bigint
+            FROM map_tiles t CROSS JOIN LATERAL json_array_elements(t.payload_json->'features') f
+            WHERE t.dataset_id=:dataset AND t.z=12 AND f->>'kind'='lot'
+        """), {"dataset": dataset}))
+    return sorted({f["id"] for payload in session.scalars(select(MapTile.payload_json).where(
+        MapTile.dataset_id == dataset, MapTile.z == 12))
+        for f in payload.get("features", []) if f.get("kind") == "lot"})
+
+
+def candidates(session, published_ids: list[int], source: str, *, now=None) -> list[int]:
+    if not published_ids:
+        return []
+    current = now or datetime.now(timezone.utc)
+    rows = session.execute(select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
+        SourceLot.application_deadline, SourceLot.auction_at, SourceLot.raw_data)
+        .join(ProcessedLot, (ProcessedLot.id == SourceLot.processed_lot_id)
+              & (ProcessedLot.source_system == SourceLot.source_system)
+              & (ProcessedLot.external_id == SourceLot.external_id))
+        .where(ProcessedLot.id.in_(published_ids), SourceLot.source_system == source,
+               ProcessedLot.is_archived.is_(False))
+        .order_by(SourceLot.id).execution_options(yield_per=100))
+    result = []
+    for row in rows:
+        raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+        receipt = raw.get(RECEIPT) or {}
+        checked = parse_timestamp(receipt.get("checked_at_utc"))
+        if (receipt.get("version") == VERSION and checked is not None
+                and timedelta(0) <= current - checked < MAX_AGE):
+            continue
+        item = SimpleNamespace(**row._mapping)
+        item.raw_data = raw
+        if any(source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")):
+            result.append(row.id)
+    return result
+
+
+def source_access_error(session, source: str) -> str | None:
+    if source == "fedresurs.ru":
+        return public_access_error(session)
+    status = source_resilience_status(session, source)
+    if status["last_error_category"] in {"authentication", "access_limited"}:
+        return "Provider access was refused; automatic date refresh stopped"
+    now = utc_now().replace(tzinfo=None)
+    if status["circuit_state"] in {"open", "half_open"}:
+        return "Provider circuit cooldown; date refresh deferred"
+    if status["next_retry_at"] and status["next_retry_at"] > now:
+        return "Provider retry delay; date refresh deferred"
+    return None
+
+
+def _template(row: SourceLot) -> NormalizedLot:
+    return NormalizedLot(external_id=row.external_id, source=row.source_system, source_system=row.source_system,
+        title=row.title or "", description=row.description or "", category=row.category or "other",
+        region_slug=row.region_code, region_name=row.region_name, address=row.address,
+        cadastral_number=row.cadastral_number, vin=None, area=None, start_price=None, current_price=None,
+        auction_status=row.source_status or "unknown", lot_url=row.lot_url, source_url=row.source_url,
+        detail_level="search", raw_data={})
+
+
+async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
+    if row.source_system == "cdtrf.ru":
+        from bankrotai.services.etp_cdtrf_canary import fetch_verified_cdtrf_lot
+        raw = row.raw_data or {}
+        trade, number = str(raw.get("trade_id") or ""), str(raw.get("trade_lot_id") or "")
+        if row.external_id != "cdtrf:" + number:
+            raise ValueError("CDTRF publication has no exact trade/lot binding")
+        lot = await asyncio.to_thread(fetch_verified_cdtrf_lot, trade, number, session=connector.session)
+    elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):
+        lot = _template(row)
+        await connector.enrich_lot(lot)
+    else:
+        lot = await connector.fetch_lot(row.external_id)
+    if (row.source_system == "m-ets.ru" and lot.source_system == row.source_system
+            and lot.external_id != row.external_id
+            and (row.raw_data or {}).get("primary_provider_external_id") == lot.external_id):
+        # Existing zero-padded spellings have an explicit, independently
+        # verified provider identity; do not infer aliases from a shared asset.
+        lot = replace(lot, external_id=row.external_id)
+    if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
+        raise ValueError("Auction date response identity differs from exact publication")
+    return lot
+
+
+def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: datetime, run_id: str | None = None) -> dict:
+    row = session.scalar(select(SourceLot).where(SourceLot.id == source_id).with_for_update())
+    if row is None or (row.source_system, row.external_id) != (detail.source_system, detail.external_id):
+        raise ValueError("Auction date target identity changed")
+    raw = dict(row.raw_data or {})
+    previous_receipt = raw.get(RECEIPT) or {}
+    checked = parse_timestamp(previous_receipt.get("checked_at_utc"))
+    if checked is not None and checked > fetched_at:
+        raise ValueError("A newer auction date observation already exists")
+    observed: dict[str, datetime] = {}
+    for field in AUCTION_DATE_FIELDS:
+        value = to_moscow_datetime(getattr(detail, field))
+        if value is not None:
+            observed[field] = value
+    start, deadline = observed.get("application_start_at"), observed.get("application_deadline")
+    if start is not None and deadline is not None and start > deadline:
+        raise ValueError("Source application interval is inverted")
+    # This digest binds the parsed, exact-source date observation, not an
+    # unrelated whole-page response or another publication of the same asset.
+    evidence = {"source_system": row.source_system, "external_id": row.external_id,
+                "observed": {k: v.isoformat() for k, v in observed.items()}}
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    proofs = dict(raw.get("verified_source_fields") or {})
+    previous_proofs = {field: proofs.get(field) for field in observed}
+    previous_type = row.auction_type
+    changes = {}
+    for field, value in observed.items():
+        proof_time = parse_timestamp((proofs.get(field) or {}).get("checked_at_utc"))
+        if proof_time and proof_time > fetched_at:
+            continue
+        before = getattr(row, field)
+        if before != value:
+            changes[field] = {"before": str(before) if before else None, "after": value.isoformat()}
+            setattr(row, field, value)
+        proofs[field] = {"sha256": digest, "checked_at_utc": fetched_at.isoformat(),
+                         "value": value.isoformat(), "evidence_kind": "parsed_exact_source_dates"}
+    raw["verified_source_fields"] = proofs
+    raw[RECEIPT] = {"version": VERSION, "checked_at_utc": fetched_at.isoformat(),
+                    "observed_fields": sorted(observed), "sha256": digest,
+                    "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
+    row.raw_data = raw
+    if detail.auction_type and len(detail.auction_type) <= 100:
+        row.auction_type = detail.auction_type
+    log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
+               {"source_lot_id": row.id, "run_id": run_id, "changes": changes, "observed_fields": sorted(observed),
+                "evidence_sha256": digest, "checked_at_utc": fetched_at.isoformat(),
+                "previous_verification": previous_proofs, "previous_date_receipt": previous_receipt,
+                "previous_auction_type": previous_type})
+    session.flush()
+    return changes
+
+
+class MapAuctionDateRefresh(NationwideIngestionService):
+    """Bounded resumable waves using the existing durable ingestion lease."""
+
+    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200, **kwargs):
+        super().__init__(session_factory, **kwargs)
+        if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
+            raise ValueError("Invalid auction date refresh budget")
+        self.limit_per_source, self.interval = limit_per_source, interval
+        self.max_seconds = max_seconds
+        self.deadline = float("inf")
+        self.published_ids: list[int] = []
+        self.more_sources: set[str] = set()
+        self.field_counts: Counter = Counter()
+
+    async def _run_active(self, run_id, specs):
+        self.deadline = time.monotonic() + self.max_seconds
+        with self.session_factory() as session:
+            self.published_ids = published_map_lot_ids(session)
+        results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
+            sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
+        failed = [r.source_system for r in results if r.status != "success"]
+        return {"status": "partial" if failed else "success", "scope": "published_map_auction_dates",
+            "sources": [self._result_payload(r) for r in results], "expired_after_auction": 0,
+            "profile": {}, "more_sources": sorted(self.more_sources), "failed_sources": failed,
+            "date_fields_updated": dict(self.field_counts)}
+
+    async def _refresh_source(self, run_id, spec):
+        result = SourceSyncResult(source_system=spec.source_id, source_scope="published_map_auction_dates")
+        started = utc_now()
+        self._upsert_source_run(run_id, result, started_at=started)
+        with self.session_factory() as session:
+            ids = candidates(session, self.published_ids, spec.source_id)
+            error = source_access_error(session, spec.source_id) if ids else None
+        result.progress_total = len(ids)
+        if error:
+            result.status, result.error, result.phase = "failed", error, "access_deferred"
+            self._upsert_source_run(run_id, result, finished_at=utc_now())
+            return result
+        connector = self.connector_factory(spec.source_id) if ids else None
+        last_request = 0.0
+        failures = 0
+        stopped = False
+        for source_id in ids[:self.limit_per_source]:
+            if time.monotonic() >= self.deadline:
+                break
+            self._raise_if_stalled(run_id)
+            with self.session_factory() as session:
+                row = session.get(SourceLot, source_id)
+            if row is None:
+                continue
+            try:
+                wait = self.interval - (time.monotonic() - last_request)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                fetched_at = datetime.now(timezone.utc)
+                last_request = time.monotonic()
+                detail = await self._await_with_lease_heartbeat(run_id, fetch_dates(connector, row))
+                with self.session_factory() as session:
+                    changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    session.commit()
+                result.items_updated += bool(changes)
+                result.items_unchanged += not changes
+                self.field_counts.update(changes.keys())
+                failures = 0
+            except Exception as exc:
+                result.items_failed += 1
+                result.error = str(exc)[:500]
+                failures += 1
+                failure = classify_source_error(exc)
+                # Persist the attempted scope even on failure. A repeated
+                # background wave must not hammer the same broken publication.
+                with self.session_factory() as session:
+                    failed_row = session.get(SourceLot, source_id)
+                    if failed_row is not None:
+                        failed_row.raw_data = {**(failed_row.raw_data or {}), RECEIPT: {
+                            "version": VERSION, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+                            "status": "error", "category": failure.category,
+                            "source_system": failed_row.source_system, "external_id": failed_row.external_id, "run_id": run_id}}
+                        session.commit()
+                refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
+                if refused or failure.operational:
+                    response = getattr(exc, "response", None)
+                    headers = getattr(response, "headers", {})
+                    delay = retry_after_seconds(headers.get("Retry-After"), reference_date=headers.get("Date"))
+                    recorded_error = (f"{exc}; retry-after: {delay}" if delay is not None else exc)
+                    with self.session_factory() as session:
+                        record_source_outcome(session, spec.source_id, success=False, error=recorded_error)
+                        if delay is not None:
+                            state = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == spec.source_id))
+                            assert state is not None
+                            until = datetime.now(timezone.utc) + timedelta(seconds=delay)
+                            state.metadata_json = {**(state.metadata_json or {}), "next_retry_at": until.isoformat()}
+                        session.commit()
+                if refused or failures >= 3:
+                    result.phase = "source_stopped"
+                    stopped = True
+                    break
+            finally:
+                result.items_seen += 1
+                result.pages_scanned += 1
+                result.progress_current = result.items_seen
+                result.resume_cursor = str(source_id)
+                self._upsert_source_run(run_id, result)
+        result.status = "partial" if result.items_failed else "success"
+        if not stopped and len(ids) > result.items_seen:
+            self.more_sources.add(spec.source_id)
+            result.phase = "wave_complete"
+        self._upsert_source_run(run_id, result, finished_at=utc_now())
+        return result
+
+
+def date_refresh_specs(session_factory, *, sources=None) -> tuple[SourceSyncSpec, ...]:
+    with session_factory() as session:
+        ids = published_map_lot_ids(session)
+        if not ids:
+            return ()
+        found = session.scalars(select(SourceLot.source_system).where(
+            SourceLot.processed_lot_id.in_(ids)).distinct()).all()
+    allowed = set(sources) if sources is not None else set(found)
+    return tuple(SourceSyncSpec(source, {}, reconcile_missing=False) for source in sorted(set(found) & allowed))

@@ -125,6 +125,8 @@ class CdtrfSourceCrawler:
         })
 
     def _can_reuse_detail(self, hit: dict) -> bool:
+        if (self._detail_cache.get(str(hit["external_id"])) or {}).get("auction_dates_contract_version") != 1:
+            return False
         status = self._catalogue_status_hint(hit.get("source_status_text"))
         if status is None:
             return False

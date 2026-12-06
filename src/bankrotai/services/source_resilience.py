@@ -87,7 +87,7 @@ def _http_status(message: str) -> int | None:
 
 
 def _retry_after_seconds(message: str) -> int | None:
-    match = re.search(r"retry[- ]after\s*[:=]?\s*(\d{1,6})", message, flags=re.IGNORECASE)
+    match = re.search(r"retry[- ]after\s*[:=]?\s*(\d{1,10})(?![\d.])", message, flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
 
 

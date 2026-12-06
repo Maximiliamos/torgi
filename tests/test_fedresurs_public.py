@@ -433,3 +433,27 @@ def test_property_address_region_is_persisted_without_a_cadastral_number():
     lot = FedresursBiddingsConnector._normalize(GUID, {}, CARD, row)
     assert lot.raw_data["region_code"] == "76"
     assert lot.region_name == "Ярославская область"
+
+
+def test_http_date_retry_after_reaches_source_backoff_without_truncation():
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from bankrotai.services.source_resilience import classify_source_error
+
+    response = Response({}, 429)
+    response.headers = {"Retry-After": format_datetime(datetime.now(timezone.utc) + timedelta(days=14), usegmt=True)}
+    session = Session()
+    calls = []
+    def refused(*args, **kwargs):
+        calls.append(1)
+        return response
+    session.get = refused
+    client = connector(session)
+    with pytest.raises(FedresursPublicError) as caught:
+        client._get("biddings")
+    classified = classify_source_error(caught.value)
+    assert classified.http_status == 429
+    assert 1209595 <= classified.retry_after_seconds <= 1209600
+    with pytest.raises(FedresursPublicError):
+        client._get("biddings")
+    assert len(calls) == 1

@@ -6,6 +6,7 @@ import pytest
 from bankrotai.db import SourceLot
 from bankrotai.services.source_auction_facts import business_datetime_iso, source_auction_date, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.source_auction_facts import source_price_checked_at
+from bankrotai.services.source_auction_facts import auction_timing_kind
 
 
 @pytest.mark.parametrize("proof_kind", ["legacy", "scoped", "receipt", "wrong_identity"])
@@ -36,6 +37,33 @@ def test_other_source_business_dates_do_not_need_lotonline_scope_metadata():
     source = SourceLot(source_system="torgi.gov.ru", application_deadline=datetime(2026, 8, 23, 19, 30))
     assert source_auction_date(source, "application_deadline") == source.application_deadline
     assert unverified_auction_fields(source) == []
+
+
+def test_a_receipt_for_another_date_cannot_certify_the_current_stored_value():
+    source = SourceLot(source_system="lot-online.ru", external_id="lot-online:111",
+        application_deadline=datetime(2026, 12, 2, 18), raw_data={"verified_source_fields": {
+            "application_deadline": {"sha256": "a" * 64, "checked_at_utc": "2026-11-18T00:00:00+00:00",
+                                     "value": "2026-12-01T18:00:00"}}})
+    assert source_auction_date(source, "application_deadline") is None
+
+
+@pytest.mark.parametrize("form,kind", [
+    ("Открытые торги посредством публичного предложения", "public_offer"),
+    ("PublicOffer", "public_offer"),
+    ("Открытый аукцион с открытой формой представления предложений о цене", "auction"),
+    ("Банкротство", "unknown"),
+])
+def test_public_offer_is_explicit_and_never_guessed_from_price_offer_word(form, kind):
+    source = SourceLot(source_system="torgi-russia.ru", auction_type="Банкротство", raw_data={"trade_form": form})
+    assert auction_timing_kind(source) == kind
+
+
+def test_russia_iso_datetime_preserves_business_time_and_converts_explicit_offsets():
+    from bankrotai.torgi_russia_detail_fields import parse_detail_datetime
+    expected = datetime(2026, 12, 16, 10)
+    assert parse_detail_datetime("2026-12-16T10:00:00") == expected
+    assert parse_detail_datetime("2026-12-16T07:00:00Z") == expected
+    assert parse_detail_datetime("2026-02-31T10:00:00") is None
 
 
 @pytest.mark.parametrize("version", [5, 7])

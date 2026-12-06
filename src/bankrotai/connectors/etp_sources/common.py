@@ -25,6 +25,7 @@ from bankrotai.connectors.etp_sources import utpl_operational
 
 class SourceAccessError(RuntimeError):
     """The provider explicitly refused public read-only access."""
+    response: requests.Response | None = None
 
 
 class SourceSchemaError(RuntimeError):
@@ -706,7 +707,9 @@ class HtmlEtpConnector(AuctionConnector):
         if 300 <= response.status_code < 400:
             raise SourceAccessError(f"{self.source_id}: provider redirect was refused")
         if response.status_code in {401, 403, 429}:
-            raise SourceAccessError(f"{self.source_id}: provider returned HTTP {response.status_code}")
+            error = SourceAccessError(f"{self.source_id}: provider returned HTTP {response.status_code}")
+            error.response = response
+            raise error
         response.raise_for_status()
         return response
 

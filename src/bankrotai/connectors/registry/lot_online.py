@@ -10,7 +10,7 @@ from bankrotai.scraper_contracts import LotOnlineSearchFilters
 
 class LotOnlineConnector(AuctionConnector):
     source_id = "lot-online.ru"
-    detail_enrichment_version = 4
+    detail_enrichment_version = 5
     capabilities = frozenset({"search", "detail_enrichment"})
 
     def __init__(self) -> None:
@@ -44,6 +44,7 @@ class LotOnlineConnector(AuctionConnector):
         lot.application_start_at = detail.get("application_start_at") or lot.application_start_at
         lot.application_deadline = detail.get("application_deadline") or lot.application_deadline
         lot.auction_at = detail.get("auction_at") or lot.auction_at
+        lot.auction_type = detail.get("auction_type") or lot.auction_type
         lot.auction_timezone = lot.auction_timezone or "Europe/Moscow"
         lot.detail_level = "detail"
         return lot

@@ -43,7 +43,7 @@ ID = re.compile(r"^[1-9]\d{2,11}$")
 
 
 class CdtrfCanaryError(ValueError):
-    pass
+    response: requests.Response | None = None
 
 
 def _http_get(session: requests.Session, url: str, *, accepts: str) -> requests.Response:
@@ -54,7 +54,9 @@ def _http_get(session: requests.Session, url: str, *, accepts: str) -> requests.
         headers={"Accept": accepts, "User-Agent": "TORGI-CDTRF-canary/1"},
     )
     if response.status_code != 200:
-        raise CdtrfCanaryError(f"CDTRF HTTP {response.status_code}")
+        error = CdtrfCanaryError(f"CDTRF HTTP {response.status_code}")
+        error.response = response
+        raise error
     if len(response.content) > MAX_RESPONSE:
         raise CdtrfCanaryError("CDTRF response exceeds size cap")
     return response
@@ -178,10 +180,12 @@ def fetch_verified_cdtrf_lot(trade_id: str, lot_id: str,
             ),
             "title_evidence": detail.get("title_evidence", "legacy_html_nuxt_match"),
             "complete_source_inventory": False,
+            "auction_dates_contract_version": 1,
         },
         procedure_number=trade_id, platform_name="ЦДТ",
         application_start_at=_official_moscow_time(detail.get("application_start")),
         application_deadline=_official_moscow_time(detail.get("application_end")),
+        auction_at=_official_moscow_time(detail.get("auction_start")),
         auction_timezone="Europe/Moscow",
         auction_type=detail.get("trade_type") or None,
         efresb_message_number=str(detail["efrsb_message_id"]) if detail.get("efrsb_message_id") else None,

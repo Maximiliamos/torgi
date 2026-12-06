@@ -225,6 +225,12 @@ def _source_values(
         for name in SOURCE_FACT_FIELDS:
             if name in values and values[name] in (None, "", []):
                 values[name] = getattr(existing, name, values[name])
+        # A catalogue projection often omits the procedure timeline. Absence
+        # is not evidence that an exact publication's observed date vanished.
+        # A new nonempty date still replaces the previous observation.
+        for name in ("application_start_at", "application_deadline", "auction_at"):
+            if values[name] is None:
+                values[name] = getattr(existing, name)
     return values
 
 

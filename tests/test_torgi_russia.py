@@ -135,7 +135,7 @@ def test_torgi_russia_lot_page_parses_current_lot_data_rows() -> None:
 
     assert result.application_start_at.isoformat() == "2026-08-24T10:00:00"
     assert result.application_deadline.isoformat() == "2026-09-28T10:00:00"
-    assert result.auction_at.isoformat() == "2026-09-30T15:00:00"
+    assert result.auction_at.isoformat() == "2026-09-30T10:00:00"
 
 
 def test_torgi_russia_enrichment_keeps_raw_dates_json_serializable() -> None:

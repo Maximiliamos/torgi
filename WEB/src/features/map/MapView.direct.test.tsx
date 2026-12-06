@@ -85,6 +85,15 @@ const dataset: MapDataset = {
 };
 
 describe("direct Yandex tile transport", () => {
+  it("shows a verified public-offer period without inventing an auction date", async () => {
+    const { auctionTimingText } = await import("./MapView");
+    const lot = { auction_at: null, application_start_at: "2026-12-01T10:00:00+03:00",
+      application_deadline: "2026-12-15T18:00:00+03:00", auction_timing_kind: "public_offer" as const };
+    expect(auctionTimingText(lot)).toContain("Публичное предложение: заявки с");
+    expect(auctionTimingText(lot)).toContain("15.12.2026");
+    expect(auctionTimingText({ ...lot, auction_timing_kind: "auction" })).toBe("");
+    expect(auctionTimingText({ ...lot, unverified_auction_fields: ["auction_at"] })).toBe("Требует проверки на площадке");
+  });
   beforeEach(async () => {
     vi.stubEnv("VITE_DIRECT_MAP_TILES", "true");
     vi.clearAllMocks();

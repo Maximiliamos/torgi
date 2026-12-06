@@ -5,6 +5,8 @@ import math
 import os
 import threading
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
 
 from redis import Redis
@@ -13,6 +15,36 @@ from redis.exceptions import RedisError
 _LOCK = threading.Lock()
 _NEXT_AT = 0.0
 KEY = "bankrotai:fedresurs:public-request-slot:v1"
+
+
+def retry_after_seconds(value: str | None, *, now: datetime | None = None, reference_date: str | None = None) -> int | None:
+    """Normalize RFC Retry-After delta-seconds or HTTP-date without retrying."""
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 128:
+        return None
+    if raw.isascii() and raw.isdecimal():
+        seconds = int(raw)
+    else:
+        try:
+            target = parsedate_to_datetime(raw)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=timezone.utc)
+            current = now or datetime.now(timezone.utc)
+            if current.tzinfo is None:
+                current = current.replace(tzinfo=timezone.utc)
+            if reference_date and len(reference_date) <= 128:
+                try:
+                    server = parsedate_to_datetime(reference_date)
+                    if server.tzinfo is None:
+                        server = server.replace(tzinfo=timezone.utc)
+                    # A fast local clock must not shorten the provider's hold.
+                    current = min(current, server)
+                except (ValueError, TypeError, OverflowError):
+                    pass
+            seconds = max(0, math.ceil((target - current).total_seconds()))
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if seconds <= 2**31 - 1 else None
 
 
 @lru_cache(maxsize=2)

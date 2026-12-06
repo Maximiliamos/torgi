@@ -26,9 +26,12 @@ def cached_detail_expired(raw: Mapping[str, Any], max_age_hours: int) -> bool:
 
 def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_raw: dict) -> None:
     """Merge a shallow refresh without erasing independently observed detail facts."""
-    for field in ("address", "cadastral_number", "description", "application_deadline",
-                  "auction_at", "procedure_number"):
+    for field in ("address", "cadastral_number", "description", "procedure_number"):
         setattr(lot, field, getattr(existing, field) or getattr(lot, field))
+    # Current catalogue dates can be more recent than a cached detail page.
+    # Keep a nonempty incoming date; use history only for an omitted field.
+    for field in ("application_start_at", "application_deadline", "auction_at"):
+        setattr(lot, field, getattr(lot, field, None) or getattr(existing, field, None))
     for field in ("start_price", "current_price"):
         if getattr(lot, field) is None:
             setattr(lot, field, getattr(existing, field))

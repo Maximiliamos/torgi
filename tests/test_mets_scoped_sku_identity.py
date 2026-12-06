@@ -76,6 +76,28 @@ def test_other_sku_is_never_accepted_even_with_visible_matching_id() -> None:
         parse_mets_lot(html, URL)
 
 
+def test_current_procedure_timeline_outside_primary_lot_supplies_dates():
+    primary = BeautifulSoup(_page(), "html.parser").select_one(".lot-container")
+    timeline = '''<noindex><div class="lot-info-block info-type_3">
+      <div class="lot-info-item"><div class="title">Форма проведения торгов и подачи предложений</div><div class="value">Открытый аукцион</div></div>
+      <div class="lot-info-item"><div class="title">Начало предоставления заявок на участие</div><div class="value">01.11.2026 10:00</div></div>
+      <div class="lot-info-item"><div class="title">Окончание предоставления заявок на участие</div><div class="value">20.11.2026 11:00</div></div>
+      <div class="lot-info-item"><div class="title">Дата и время проведения торгов</div><div class="value">21.11.2026 12:00</div></div>
+      <div class="lot-info-item"><div class="title">Дата и время подведения результатов торгов</div><div class="value">25.11.2026 18:00</div></div>
+    </div></noindex>'''
+    page = '<div class="competitions-block">' + str(primary) + timeline + '</div>'
+    lot = parse_mets_lot(page, URL)
+    assert lot.application_start_at.isoformat() == "2026-11-01T10:00:00"
+    assert lot.application_deadline.isoformat() == "2026-11-20T11:00:00"
+    assert lot.auction_at.isoformat() == "2026-11-21T12:00:00"
+    assert lot.auction_type == "Открытый аукцион"
+    public = page.replace('Дата и время проведения торгов', 'Посторонняя дата')
+    assert parse_mets_lot(public, URL).auction_at is None
+    # A separate procedure's timeline is not associated with our SKU.
+    unrelated = str(primary) + '<div class="competitions-block">' + timeline + '</div>'
+    assert parse_mets_lot(unrelated, URL).auction_at is None
+
+
 def test_multiple_identical_skus_are_ambiguous_and_fail_closed() -> None:
     html = _page().replace(META, META + META)
     with pytest.raises(MetsEvidenceError, match="SKU"):

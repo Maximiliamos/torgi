@@ -388,8 +388,33 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     auction_at = (
         _date_after_label(date_source, "Дата торгов")
         or _date_after_label(date_source, "Дата проведения торгов")
-        or _date_after_label(date_source, "Подведение итогов")
     )
+    application_start = _date_after_label(date_source, "Начало приема заявок")
+    auction_type = None
+    # Current HTML places the procedure timeline beside the primary lot,
+    # outside .lot-container and inside a noindex disclosure block. Bind that
+    # block to the exact SKU; recommendations and another procedure must never
+    # supply a date. A bounded/truncated view cannot establish this relationship.
+    if matching_skus and not truncated_detail:
+        procedure = matching_skus[0].find_parent(class_="competitions-block")
+        if procedure is not None and procedure.select('[itemprop="sku"][content]') == matching_skus:
+            fields = {}
+            for item in procedure.select(".lot-info-block.info-type_3 .lot-info-item"):
+                if (item.find_parent(class_="competitions-block") is not procedure
+                        or item.find_parent(class_="card-item") is not None):
+                    continue
+                label, value = item.select_one(".title"), item.select_one(".value")
+                if label is not None and value is not None:
+                    key = " ".join(label.get_text(" ", strip=True).casefold().replace("ё", "е").split()).rstrip(":")
+                    fields[key] = value.get_text(" ", strip=True)
+            def clock(label):
+                value = fields.get(label)
+                return _date_after_label(label + " " + value, label) if value else None
+            application_start = clock("начало предоставления заявок на участие") or application_start
+            deadline = clock("окончание предоставления заявок на участие") or deadline
+            auction_at = (clock("дата проведения торгов") or clock("дата и время проведения торгов")
+                          or clock("дата и время начала торгов") or auction_at)
+            auction_type = fields.get("форма проведения торгов и подачи предложений")
     category = classify_category(title, (title + " " + description)[:3000] or text[:3000])
     # Retain the source-local safeguard for transport disclosure text. Property
     # inventory acceptance still requires independently scoped cadastral evidence;
@@ -510,9 +535,12 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             "mentions_pledge": ("залоге" in description.lower() or "залог" in description.lower()),
             "complete_search_pagination": False,
             "detail_html_truncated": truncated_detail,
+            "auction_dates_contract_version": 1,
         },
+        application_start_at=application_start,
         application_deadline=deadline,
         auction_at=auction_at,
+        auction_type=auction_type,
         auction_timezone="Europe/Moscow",
         next_price_reduction_at=period_deadline,
         procedure_number=f"{trade}-МЭТС",

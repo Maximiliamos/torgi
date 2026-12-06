@@ -6,18 +6,25 @@ issuing CAs published by Russian government infrastructure:
 
 - instructions: https://www.gosuslugi.ru/crt
 - root: https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt
-- issuing CA: https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt
 - current RSA 2024 issuing CA from the certificate's AIA:
   http://nuc-cdp.digital.gov.ru/cdp/subca_ssl_rsa2024.crt
 
 Expected SHA-256 fingerprints:
 
 - root: `d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31`
-- issuing CA: `bbbde2103e790b999ec62bd03cf625a5a2e7c316e10afe6a490eedead8b3fd9b`
 - current RSA 2024 issuing CA: `2155785036c900dbb5f1bb2a1569c80c55595bd6bf94867a29bbddbc7d88a3f2`
 
 The container adds these files to Debian's combined CA bundle. TLS verification
 remains enabled; do not replace this with `verify=false` or an insecure download.
+
+On 2026-12-06 the obsolete 2022 issuing CA was retired from the container
+bundle: it expires on 2027-03-06 and no longer meets the 90-day certificate
+maintenance threshold. The Russian root and current RSA 2024 issuer remain
+installed. Before retirement, production TLS handshakes with hostname and
+certificate verification succeeded for `torgi.gov.ru`, `nspd.gov.ru`,
+`utp.sberbank-ast.ru`, and `www.sberbank-ast.ru` using a bundle with the old
+issuer removed. Servers serving the old intermediate can still chain to the
+unchanged root while their certificates remain valid.
 
 ## Missing GlobalSign intermediate on etp-profit.ru
 

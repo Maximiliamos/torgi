@@ -230,6 +230,23 @@ def test_rate_limit_honors_retry_after_hint():
     assert classified.retry_after_seconds == 420
 
 
+@pytest.mark.parametrize("recorder", [record_source_outcome, record_source_probe])
+def test_fedresurs_long_retry_after_survives_persistence_and_blocks_web_search(recorder):
+    from bankrotai.services.fedresurs_access import public_access_error
+
+    factory = _sessions()
+    before = utc_now().replace(tzinfo=None)
+    with factory() as session:
+        recorder(session, "fedresurs.ru", success=False,
+                 error="Fedresurs HTTP 429; Retry-After: 1209600")
+        session.commit()
+    with factory() as session:
+        state = source_resilience_status(session, "fedresurs.ru")
+        assert state["next_retry_at"] >= before + timedelta(days=14)
+        assert public_access_error(session) is not None
+        assert "fedresurs.ru" not in sources_due_for_probe(session)
+
+
 def test_retry_decision_separates_network_and_operator_action_errors():
     factory = _sessions()
     with factory() as session:

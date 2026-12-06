@@ -8,6 +8,27 @@ from bankrotai.services.source_verification_metadata import verification_value
 AUCTION_DATE_FIELDS = ("application_start_at", "application_deadline", "auction_at")
 
 
+def auction_timing_kind(source) -> str:
+    if source is None:
+        return "unknown"
+    raw = source.raw_data if isinstance(source.raw_data, dict) else {}
+    original_value = raw.get("raw")
+    original = original_value if isinstance(original_value, dict) else {}
+    values = (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm"))
+    names: list[str] = []
+    for value in values:
+        if isinstance(value, dict):
+            names.extend(str(value.get(key) or "") for key in ("code", "name", "title"))
+        elif value:
+            names.append(str(value))
+    text = " ".join(names).casefold()
+    compact = re.sub(r"[\s_-]", "", text)
+    if (re.search(r"публичн\w*\s+предлож", text)
+            or any(term in compact for term in ("publicoffer", "publicproposal", "pubproposal"))):
+        return "public_offer"
+    return "auction" if "аукцион" in text or "auction" in compact or "конкурс" in text else "unknown"
+
+
 def source_price_checked_at(source, field, displayed_value):
     """A date/status refresh is not a new independent price observation."""
     if source is None or field not in {"start_price", "current_price"} or displayed_value is None:
@@ -50,7 +71,8 @@ def source_auction_date(source, field: str) -> datetime | None:
         proofs = raw.get("verified_source_fields")
         proof = proofs.get(field) if isinstance(proofs, dict) else {}
         proven = bool(isinstance(proof, dict) and re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256", "")))
-                      and proof.get("checked_at_utc"))
+                      and proof.get("checked_at_utc")
+                      and ("value" not in proof or proof["value"] == verification_value(value)))
         if source.source_system == "lot-online.ru":
             scoped = _scoped_identity(source, raw, 4) and field in (raw.get("detail_observed_fields") or [])
         else:

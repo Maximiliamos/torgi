@@ -7,7 +7,7 @@ from typing import Any
 import requests
 
 
-DEFAULT_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+DEFAULT_RETRY_STATUSES = frozenset({500, 502, 503, 504})
 
 
 def request_with_retries(

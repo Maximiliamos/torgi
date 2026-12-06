@@ -51,6 +51,9 @@ def parse_detail_datetime(value: str | None) -> datetime | None:
         return None
 
     raw = str(value).strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}T", raw):
+        from bankrotai.business_time import to_moscow_datetime
+        return to_moscow_datetime(raw)
 
     # Next.js payload timestamps are already expressed in source-local
     # Moscow civil time and contain no UTC offset.
