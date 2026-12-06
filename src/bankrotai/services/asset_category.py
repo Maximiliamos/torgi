@@ -43,7 +43,7 @@ def _property(text: str) -> str | None:
         return "living"
     if "помещени" in text:
         return "commercial_room"
-    if any(word in text for word in ("здание", "склад", "цех")):
+    if re.search(r"\b(?:здани\w*|склад\w*|цех\w*)", text):
         return "commercial_building_with_land" if land else "commercial_building"
     if any(word in text for word in ("жилой дом", "дом жилой", "коттедж")):
         return "house"

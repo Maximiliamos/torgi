@@ -15,6 +15,24 @@ SOURCE = "fedresurs.ru"
 APPROVAL_ENV = "FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT"
 
 
+def public_access_error(session: Session) -> str | None:
+    """An explicit persisted provider refusal also stops interactive automation."""
+    now = datetime.now(timezone.utc)
+    approved = parse_timestamp(os.environ.get(APPROVAL_ENV))
+    state = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == SOURCE))
+    metadata: dict[str, Any] = dict(state.metadata_json or {}) if state is not None else {}
+    refused = parse_timestamp(metadata.get("fedresurs_access_refused_at"))
+    if refused is not None and (approved is None or approved > now or approved <= refused):
+        return "Fedresurs access_limited: provider refused access; renewed operator approval required"
+    circuit_until = parse_timestamp(metadata.get("circuit_open_until"))
+    if metadata.get("circuit_state") == "open" and circuit_until and circuit_until > now:
+        return "Fedresurs access_limited: source circuit cooldown"
+    retry_at = parse_timestamp(metadata.get("next_retry_at"))
+    if metadata.get("last_error_category") == "http_429" and retry_at and retry_at > now:
+        return f"Fedresurs HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
+    return None
+
+
 def automatic_access_error(session: Session, run_id: str | None = None) -> str | None:
     # A public website responding once is not permission for a nationwide
     # automated sweep. Set this timestamp only after confirming permission and
@@ -24,17 +42,9 @@ def automatic_access_error(session: Session, run_id: str | None = None) -> str |
     now = datetime.now(timezone.utc)
     if approved is None or approved > now:
         return "Fedresurs access_limited: automatic bulk access not approved"
-    state = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == SOURCE))
-    metadata: dict[str, Any] = dict(state.metadata_json or {}) if state is not None else {}
-    refused = parse_timestamp(metadata.get("fedresurs_access_refused_at"))
-    if refused is not None and approved <= refused:
-        return "Fedresurs access_limited: provider refused access; renewed operator approval required"
-    circuit_until = parse_timestamp(metadata.get("circuit_open_until"))
-    if metadata.get("circuit_state") == "open" and circuit_until and circuit_until > now:
-        return "Fedresurs access_limited: source circuit cooldown"
-    retry_at = parse_timestamp(metadata.get("next_retry_at"))
-    if metadata.get("last_error_category") == "http_429" and retry_at and retry_at > now:
-        return f"Fedresurs HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
+    error = public_access_error(session)
+    if error:
+        return error
     if run_id:
         run = session.get(LotSyncRun, run_id)
         checkpoint = dict(run.checkpoint_json or {}) if run is not None else {}

@@ -120,3 +120,26 @@ def test_candidate_pages_filter_asset_location_and_exhaust_nested_lots():
     assert len(accepted) == 17
     assert len({x.external_id for x in accepted}) == 17
     assert all(search.asset_region_codes(x) == {"06"} for x in accepted)
+
+
+@pytest.mark.parametrize("failure", ["short_catalogue", "drifting_catalogue", "short_lots", "drifting_lots", "empty_lots"])
+def test_incomplete_or_drifting_pages_do_not_certify_search_complete(failure):
+    from uuid import UUID
+    from bankrotai.connectors.registry.fedresurs_public import FedresursPublicError
+
+    class Client(FedresursBiddingsConnector):
+        def _get(self, path, params=None):
+            offset = (params or {}).get("offset", 0)
+            if path == "biddings":
+                total = 16 if failure in {"short_catalogue", "drifting_catalogue"} else 1
+                count = 14 if failure == "short_catalogue" else min(15, total-offset)
+                return {"pageData": [{"guid": str(UUID(int=n+1))} for n in range(offset, offset+count)],
+                        "found": total + int(offset > 0 and failure == "drifting_catalogue")}
+            if path.endswith("/lots"):
+                total = 16 if failure in {"short_lots", "drifting_lots"} else 0 if failure == "empty_lots" else 1
+                count = 14 if failure == "short_lots" else min(15, total-offset)
+                return {"pageData": [{"number": n+1, "tradeObject": "Земельный участок 06:04:0200003:12"} for n in range(offset, offset+count)],
+                        "found": total + int(offset > 0 and failure == "drifting_lots")}
+            return {}
+    with pytest.raises(FedresursPublicError, match="непол|изменил"):
+        list(search.candidate_batches(Client(), None, "", False, None, None))

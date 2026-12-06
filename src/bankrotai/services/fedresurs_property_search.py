@@ -79,6 +79,7 @@ def candidate_batches(client: FedresursBiddingsConnector, region: PropertyRegion
     cards: dict[str, dict] = {}
     signatures: dict[tuple[int, int], tuple[str, ...]] = {}
     lot_numbers: dict[str, set[int]] = {}
+    lot_totals: dict[str, int] = {}
     ticks = 0
     capped = False
     while pending or any(not stream["done"] for stream in streams):
@@ -89,7 +90,16 @@ def candidate_batches(client: FedresursBiddingsConnector, region: PropertyRegion
                 params = {**stream["params"], "limit": 15, "offset": stream["offset"]}
                 rows, found = client._page(client._get("biddings", params))
                 capped = capped or found >= 10_000
+                if len(rows) != min(15, max(0, min(found, 10_000) - stream["offset"])):
+                    raise FedresursPublicError("Федресурс вернул неполную страницу каталога")
+                if "found" in stream and stream["found"] != found:
+                    raise FedresursPublicError("Каталог Федресурса изменился во время поиска. Запустите поиск заново.")
+                stream["found"] = found
                 signature = tuple(str(row.get("guid")) for row in rows)
+                known = stream.setdefault("seen", set())
+                if len(set(signature)) != len(signature) or known.intersection(signature):
+                    raise FedresursPublicError("Федресурс повторил торги при пагинации каталога")
+                known.update(signature)
                 if rows and signature == signatures.get((index, stream["offset"] - 15)):
                     raise FedresursPublicError("Пагинация каталога Федресурса не продвигается")
                 signatures[index, stream["offset"]] = signature
@@ -106,7 +116,8 @@ def candidate_batches(client: FedresursBiddingsConnector, region: PropertyRegion
             continue
         guid, bidding, offset = pending.popleft()
         rows, found = client._page(client._get(f"biddings/{guid}/lots", {"limit": 15, "offset": offset}))
-        if not rows and offset < found:
+        expected = lot_totals.setdefault(guid, found)
+        if found != expected or len(rows) != min(15, max(0, found - offset)) or found == 0:
             raise FedresursPublicError("Федресурс вернул неполный состав торгов")
         accepted = []
         unknown = 0
