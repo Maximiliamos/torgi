@@ -28,7 +28,7 @@ ACTIVE = {"onlyAvailableToParticipate": "true"}
 # Old slices were collected while shares/heritage could be excluded. Replay
 # them under the current property policy instead of certifying partial coverage.
 # Eligibility/normalization changes must advance this semantic checkpoint version.
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
 
 
 def _guid(row: dict[str, Any]) -> str:
