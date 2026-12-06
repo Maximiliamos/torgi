@@ -292,7 +292,7 @@ def test_full_catalogue_yields_with_checkpoint_at_time_budget(monkeypatch):
     assert page.metadata["resume_checkpoint"]["next_cursor"] == page.next_cursor
 
 
-@pytest.mark.parametrize("previous_version", [2, 3])
+@pytest.mark.parametrize("previous_version", [2, 3, 4])
 def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch, previous_version):
     from bankrotai.connectors.registry import fedresurs_nationwide as full
     from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
@@ -393,6 +393,14 @@ def test_plural_building_classifier_is_normalized_as_property():
     ("Земельный участок 06:04:0200003:12. Ознакомление с документами по адресу: Москва, ул. Садовая, д. 20", None),
     ("Земельный участок. По предварительной записи у организатора по адресу: Москва, ул. Садовая, д. 20", None),
     ("Состав имущества в приложении. Республика Марий Эл", None),
+    ("Для получения всей информации необходимо направить запрос на адрес эл. почты: test@example.invalid. На земельном участке есть жилой дом.", None),
+    ("Дополнительная информация предоставляется в адрес организатора торгов, г. Москва, ул. Садовая, д. 20", None),
+    ("Местонахождение документов: г. Вологда, ул. Козленская, д.61, оф. 2. Информация об участии в торгах", None),
+    ("Земельный участок 12:15:6801004:4065, адрес, Республика Марий Эл, р-н Волжский, пгт Приволжский, сады Новатор, участок № 64, виды разрешенного использования: садоводство. Осмотр предмета торгов по адресу организатора торгов", "Республика Марий Эл, р-н Волжский, пгт Приволжский, сады Новатор, участок № 64"),
+    ("Квартира 10:01:0010101:1, расположенная по адресу: г. Петрозаводск, ул. Розовая, д.27. Обременены залогом (ипотекой) в пользу банка", "г. Петрозаводск, ул. Розовая, д.27"),
+    ("Здание 01:02:010101:1 и участок 01:02:010101:2, адрес: Республика Адыгея, г. Майкоп, ул. Ленина, д. 1", None),
+    ("Земельный участок, адрес: Российская Федерация, Республика Карелия", None),
+    ("Здание магазина, адрес: с. Ельники, ул. Ленина, д. 10; Здание магазина; РМ, с. Чурино; холодильник", None),
 ])
 def test_property_address_excludes_viewing_office(description, expected):
     normalized = connector()._normalize(GUID, {}, CARD, {**LOT, "tradeObject": description})
