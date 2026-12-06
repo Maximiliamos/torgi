@@ -16,10 +16,6 @@ EXPECTED_CERTIFICATES = {
         "Russian Trusted Root CA",
         "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31",
     ),
-    "russian_trusted_sub_ca.crt": (
-        "Russian Trusted Sub CA",
-        "bbbde2103e790b999ec62bd03cf625a5a2e7c316e10afe6a490eedead8b3fd9b",
-    ),
     "russian_trusted_sub_ca_2024.crt": (
         "Russian Trusted Sub CA",
         "2155785036c900dbb5f1bb2a1569c80c55595bd6bf94867a29bbddbc7d88a3f2",
@@ -54,4 +50,6 @@ def test_api_container_uses_the_combined_verified_ca_bundle() -> None:
     assert "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt" in dockerfile
     assert "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" in dockerfile
     assert "COPY certs/globalsign_gcc_r6_alphassl_ca_2025.crt" in dockerfile
+    assert "certs/russian_trusted_sub_ca_2024.crt" in dockerfile
+    assert "certs/russian_trusted_sub_ca.crt" not in dockerfile
     assert "verify=false" not in dockerfile.lower()
