@@ -124,7 +124,7 @@ async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
     return lot
 
 
-def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: datetime) -> dict:
+def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: datetime, run_id: str | None = None) -> dict:
     row = session.scalar(select(SourceLot).where(SourceLot.id == source_id).with_for_update())
     if row is None or (row.source_system, row.external_id) != (detail.source_system, detail.external_id):
         raise ValueError("Auction date target identity changed")
@@ -163,12 +163,12 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     raw["verified_source_fields"] = proofs
     raw[RECEIPT] = {"version": VERSION, "checked_at_utc": fetched_at.isoformat(),
                     "observed_fields": sorted(observed), "sha256": digest,
-                    "source_system": row.source_system, "external_id": row.external_id}
+                    "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
     row.raw_data = raw
     if detail.auction_type and len(detail.auction_type) <= 100:
         row.auction_type = detail.auction_type
     log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
-               {"source_lot_id": row.id, "changes": changes, "observed_fields": sorted(observed),
+               {"source_lot_id": row.id, "run_id": run_id, "changes": changes, "observed_fields": sorted(observed),
                 "evidence_sha256": digest, "checked_at_utc": fetched_at.isoformat(),
                 "previous_verification": previous_proofs, "previous_date_receipt": previous_receipt,
                 "previous_auction_type": previous_type})
@@ -234,7 +234,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 last_request = time.monotonic()
                 detail = await self._await_with_lease_heartbeat(run_id, fetch_dates(connector, row))
                 with self.session_factory() as session:
-                    changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at)
+                    changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     session.commit()
                 result.items_updated += bool(changes)
                 result.items_unchanged += not changes
@@ -253,7 +253,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         failed_row.raw_data = {**(failed_row.raw_data or {}), RECEIPT: {
                             "version": VERSION, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
                             "status": "error", "category": failure.category,
-                            "source_system": failed_row.source_system, "external_id": failed_row.external_id}}
+                            "source_system": failed_row.source_system, "external_id": failed_row.external_id, "run_id": run_id}}
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
                 if refused or failure.operational:
