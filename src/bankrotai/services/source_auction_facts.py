@@ -12,9 +12,10 @@ def auction_timing_kind(source) -> str:
     if source is None:
         return "unknown"
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
-    original = raw.get("raw") if isinstance(raw.get("raw"), dict) else {}
+    original_value = raw.get("raw")
+    original = original_value if isinstance(original_value, dict) else {}
     values = (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm"))
-    names = []
+    names: list[str] = []
     for value in values:
         if isinstance(value, dict):
             names.extend(str(value.get(key) or "") for key in ("code", "name", "title"))

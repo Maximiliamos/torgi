@@ -17,7 +17,7 @@ def test_public_filter_contract_is_unchanged() -> None:
     original = scrapers.LotOnlineClient()._build_query_params(LotOnlineSearchFilters())
     extracted = LotOnlineClient()._build_query_params(LotOnlineSearchFilters())
     assert extracted == original
-    assert LotOnlineClient.RETRY_STATUS_CODES == frozenset({429, 502, 503, 504})
+    assert LotOnlineClient.RETRY_STATUS_CODES == frozenset({502, 503, 504})
     assert LotOnlineClient.RETRY_DELAYS_SECONDS == (1, 2, 4, 8)
 
 

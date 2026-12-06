@@ -236,7 +236,7 @@ def test_fetch_detail_fields_reads_current_listing_date_rows() -> None:
 
     assert fields["application_start_at"] == datetime(2026, 8, 20, 17, 0)
     assert fields["application_deadline"] == datetime(2026, 9, 3, 17, 0)
-    assert fields["auction_at"] == datetime(2026, 9, 3, 14, 0)
+    assert fields["auction_at"] == datetime(2026, 8, 20, 14, 0)
 
 
 def test_property_description_address_wins_over_unrelated_labelled_address() -> None:

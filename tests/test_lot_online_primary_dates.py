@@ -1,0 +1,65 @@
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from bs4 import BeautifulSoup
+
+from bankrotai.connectors.lot_online import LotOnlineClient
+from bankrotai.connectors.lot_online_dates import checked_primary_url, parse_primary_dates, primary_lot_url
+
+URL='https://privatization.lot-online.ru/lot/details.html?lotId=200716003'
+
+
+def page(id='200716003'):
+    return f'''<input id="l_id" value="{id}"><table>
+      <tr><th>Прием заявок идет</th><td><strong id="app_receipt_elapsed"></strong></td><td>31/07/2026 17:00 (MCK)</td></tr>
+      <tr><th>До окончания приема заявок</th><td><strong id="till_end_app_receipt"></strong></td><td>25/01/2027 17:00 (MCK)</td></tr>
+      <tr><th>До начала подачи предложений</th><td><strong id="till_tender_start"></strong></td><td>28/01/2027 10:00 (MCK)</td></tr>
+      <tr><th>До окончания процедуры</th><td><strong id="till_tender_end"></strong></td><td>28/01/2027 11:50 (MCK)</td></tr>
+      </table>'''.encode()
+
+
+def test_primary_timeline_binds_to_exact_id_and_never_uses_auction_end():
+    dates=parse_primary_dates(page(),URL)
+    assert dates['application_start_at']==datetime(2026,7,31,17)
+    assert dates['application_deadline']==datetime(2027,1,25,17)
+    assert dates['auction_at']==datetime(2027,1,28,10)
+    with pytest.raises(ValueError,match='identity'):parse_primary_dates(page('999'),URL)
+    shifted=parse_primary_dates(page().replace(b'(MCK)',b'(MCK+2)'),URL)
+    assert shifted['auction_at']==datetime(2027,1,28,8)
+    assert parse_primary_dates(page().replace(b'(MCK)',b'(unknown)'),URL)['auction_at'] is None
+
+
+@pytest.mark.parametrize('bad',[
+    'https://evil.example/lot/details.html?lotId=123',
+    'https://user@privatization.lot-online.ru/lot/details.html?lotId=123',
+    'https://privatization.lot-online.ru:bad/lot/details.html?lotId=123',
+    'https://privatization.lot-online.ru/lot/details.html?lotId=123&lotId=456',
+    'http://privatization.lot-online.ru/lot/details.html?lotId=123',
+])
+def test_untrusted_primary_link_cannot_be_requested(bad):
+    assert checked_primary_url(bad) is None
+
+
+def test_catalogue_recommendation_link_is_not_the_owned_product_primary_source():
+    soup=BeautifulSoup(f'<form id="own"></form><form id="similar"><a href="{URL}">other</a></form>','lxml')
+    assert primary_lot_url(soup.select_one('#own')) is None
+    assert primary_lot_url(soup.select_one('#similar'))==URL
+
+
+def test_live_shape_followup_is_automatic_and_date_labels_do_not_match_initial_price():
+    catalogue=f'''<form name="product_form_111"><input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Квартира</h1>
+      <div class="ty-control-group"><label class="ty-control-group__label">Начальная цена</label><span class="ty-control-group__item">1000000</span></div>
+      <a href="{URL}">Код лота</a></form>'''.encode()
+    calls=[]
+    class Session:
+        headers={}
+        def get(self,url,**kwargs):
+            calls.append((url,kwargs))
+            return SimpleNamespace(status_code=200,url=url,content=catalogue if len(calls)==1 else page(),raise_for_status=lambda:None)
+    client=LotOnlineClient(session=Session())
+    fields=client.fetch_detail_fields('https://catalog.lot-online.ru/lot/111',expected_external_id='lot-online:111')
+    assert fields['auction_at']==datetime(2027,1,28,10)
+    assert fields['application_deadline']==datetime(2027,1,25,17)
+    assert calls[1][0]==URL and calls[1][1]['allow_redirects'] is False

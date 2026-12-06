@@ -27,13 +27,14 @@ from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
 class LotOnlineClientError(RuntimeError):
     """User-facing error raised when the public RAD catalogue cannot be queried."""
+    response: requests.Response | None = None
 
 
 class LotOnlineClient:
     BASE_URL = "https://catalog.lot-online.ru"
     SEARCH_ENDPOINT = f"{BASE_URL}/index.php"
     RETRY_DELAYS_SECONDS = (1, 2, 4, 8)
-    RETRY_STATUS_CODES = frozenset({429, 502, 503, 504})
+    RETRY_STATUS_CODES = frozenset({502, 503, 504})
     DEFAULT_CATEGORY_ID = "1"
     CATEGORY_LABELS = {
         "1": "Недвижимое имущество",
@@ -156,9 +157,23 @@ class LotOnlineClient:
         try:
             response = self._get_with_retry(url)
         except requests.RequestException as exc:
-            raise LotOnlineClientError(f"Не удалось загрузить карточку ЛОТ-ОНЛАЙН: {exc}") from exc
-        return self.parse_detail_fields(response.content, response.url or url,
+            error = LotOnlineClientError(f"Не удалось загрузить карточку ЛОТ-ОНЛАЙН: {exc}")
+            error.response = exc.response
+            raise error from exc
+        fields = self.parse_detail_fields(response.content, response.url or url,
                                         expected_external_id=expected_external_id, requested_url=url)
+        primary = fields.get("primary_auction_url")
+        if primary and any(fields.get(field) is None for field in ("application_deadline", "auction_at")):
+            from bankrotai.connectors.lot_online_dates import parse_primary_dates
+            linked = self.session.get(primary, timeout=self.timeout, allow_redirects=False)
+            if 300 <= linked.status_code < 400:
+                raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
+            linked.raise_for_status()
+            primary_dates = parse_primary_dates(linked.content, primary)
+            for key, value in primary_dates.items():
+                if value is not None:
+                    fields[key] = value
+        return fields
 
     def parse_detail_fields(self, content: bytes, page_url: str, *,
                             expected_external_id: str | None = None,
@@ -232,6 +247,15 @@ class LotOnlineClient:
             matches = re.findall(r"\d{2}\.\d{2}\.\d{4}(?:\s+(?:в\s*)?\d{1,2}:\d{2})?", value, re.I)
             return parse_datetime(matches[-1]) if matches else None
 
+        def application_period_value(*parts: str) -> str | None:
+            for label, value in labelled.items():
+                normalized = label.replace("ё", "е")
+                if (re.search(r"(?:прием|подач|предоставл).*заяв", normalized)
+                        and any(part in normalized for part in (*parts, "период", "срок"))
+                        and parse_datetime(value) is not None):
+                    return value
+            return None
+
         descriptions = [
             self._detail_text(node)
             for node in soup.select(".ty-product__full-description")
@@ -244,6 +268,8 @@ class LotOnlineClient:
         # Prefer the lot's own description and product title, both scoped to
         # the exact opened asset, before any generic labelled fallback.
         title_text = self._detail_text(title_node)
+        from bankrotai.connectors.lot_online_dates import primary_lot_url
+        primary_url = primary_lot_url(soup)
         address = self._compact_property_address(
             extract_address(description)
             or extract_address(title_text)
@@ -260,9 +286,11 @@ class LotOnlineClient:
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
             "description": description or None,
-            "application_start_at": parse_datetime(labelled_value("начал", "период приема заявок", "период приёма заявок")),
-            "application_deadline": parse_last_datetime(labelled_value("окончан", "период приема заявок", "период приёма заявок")),
-            "auction_at": parse_last_datetime(labelled_value("дата торгов", "дата аукцион", "аукцион", "проведен")),
+            "application_start_at": parse_datetime(application_period_value("начал")),
+            "application_deadline": parse_last_datetime(application_period_value("окончан", "конец")),
+            "auction_at": parse_datetime(labelled_value("дата торгов", "дата аукцион", "дата и время аукциона", "дата и время проведения", "дата проведения")),
+            "primary_auction_url": primary_url,
+            "auction_type": labelled_value("вид процедуры"),
             "url": page_url,
             "detail_identity_verified": True,
             "detail_external_id": f"lot-online:{expected}",
