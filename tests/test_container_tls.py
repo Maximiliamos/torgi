@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import hashlib
+import re
 from pathlib import Path
 import ssl
 
@@ -53,3 +54,14 @@ def test_api_container_uses_the_combined_verified_ca_bundle() -> None:
     assert "certs/russian_trusted_sub_ca_2024.crt" in dockerfile
     assert "certs/russian_trusted_sub_ca.crt" not in dockerfile
     assert "verify=false" not in dockerfile.lower()
+
+
+def test_proxy_deployment_references_only_installed_current_certificates() -> None:
+    workflow = (ROOT / ".github/workflows/regru-deploy.yml").read_text(encoding="utf-8")
+    proxy = (ROOT / "WEB/torgi-public-proxy.caddy").read_text(encoding="utf-8")
+    deployed = set(re.findall(r"certs/([\w]+\.crt)", workflow))
+    trusted = set(re.findall(r"/etc/caddy/authorities/([\w]+\.crt)", proxy))
+    assert deployed and trusted
+    assert trusted <= deployed <= EXPECTED_CERTIFICATES.keys()
+    for filename in deployed:
+        assert (ROOT / "certs" / filename).is_file()

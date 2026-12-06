@@ -19,7 +19,7 @@ handle /__public-source/torgi* {
                     response_header_timeout 6s
                     tls_timeout 4s
                     tls_server_name torgi.gov.ru
-                    tls_trust_pool file /etc/caddy/authorities/russian_trusted_root_ca.crt /etc/caddy/authorities/russian_trusted_sub_ca.crt /etc/caddy/authorities/russian_trusted_sub_ca_2024.crt
+                    tls_trust_pool file /etc/caddy/authorities/russian_trusted_root_ca.crt /etc/caddy/authorities/russian_trusted_sub_ca_2024.crt
                 }
             }
         }

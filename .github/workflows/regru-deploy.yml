@@ -400,7 +400,7 @@ jobs:
             "root@$SSH_HOST" 'install -d -m 755 /opt/bankrotai/certs'
           scp -i "$HOME/.ssh/regru_deploy" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts.deploy" -P "$SSH_DEPLOY_PORT" \
-            certs/russian_trusted_root_ca.crt certs/russian_trusted_sub_ca.crt \
+            certs/russian_trusted_root_ca.crt \
             certs/russian_trusted_sub_ca_2024.crt WEB/torgi-public-proxy.caddy \
             "root@$SSH_HOST:/opt/bankrotai/certs/"
 
