@@ -317,6 +317,6 @@ test("authenticated list search detail and API failure smoke", async ({
     failedRegistryRequests += 1;
     return route.abort();
   });
-  await page.locator(".pageHeader .primaryButton").click();
+  await page.locator(".pageHeader").getByRole("button", { name: "Обновить", exact: true }).click();
   await expect.poll(() => failedRegistryRequests).toBeGreaterThanOrEqual(2);
 });
