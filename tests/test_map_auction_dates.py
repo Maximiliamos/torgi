@@ -169,3 +169,57 @@ def test_exact_date_observation_unhides_lotonline_without_disabling_identity_gua
         other=make_lot("different",row.source_system)
         with pytest.raises(ValueError,match="identity"):
             apply_dates(s,source_id=row.id,detail=other,fetched_at=datetime.now(timezone.utc))
+
+
+
+def test_mets_prefixed_publication_fetches_exact_native_id():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    connector = FreshDetails(source="m-ets.ru")
+    row = SourceLot(source_system="m-ets.ru", external_id="m-ets.ru:215033-93")
+    detail = asyncio.run(fetch_dates(connector, row))
+    assert connector.calls == ["215033-93"]
+    assert detail.external_id == row.external_id
+
+
+def test_mets_legacy_binding_rejects_different_lot():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    connector = FreshDetails(source="m-ets.ru")
+    row = SourceLot(source_system="m-ets.ru", external_id="m-ets.ru:215033-093",
+        raw_data={"primary_provider_external_id": "215033-94", "stored_id_spelling_verified": True})
+    with pytest.raises(ValueError, match="conflicts"):
+        asyncio.run(fetch_dates(connector, row))
+    assert connector.calls == []
+
+
+def test_enrichment_returned_lot_is_used():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            detail = make_lot(lot.external_id, lot.source_system)
+            detail.auction_at = datetime(2026, 12, 16, 12)
+            return detail
+
+    row = SourceLot(source_system="bidexpert.ru", external_id="bidexpert.ru:1")
+    assert asyncio.run(fetch_dates(Enricher(), row)).auction_at == datetime(2026, 12, 16, 12)
+
+
+def test_date_refresh_respects_source_pause():
+    from bankrotai.db import AppSetting
+
+    factory = sessions()
+    mapped(factory)
+    with factory() as s:
+        s.add(AppSetting(key="source_paused:bidexpert.ru", value="true"))
+        s.commit()
+    connector = FreshDetails()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert not connector.calls
+    assert result["failed_sources"] == ["bidexpert.ru"]

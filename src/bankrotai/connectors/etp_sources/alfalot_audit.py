@@ -189,6 +189,7 @@ def extract_detail_fields(html: str, detail_url: str) -> dict[str, object]:
         "procedure_type": None,
         "application_start": None,
         "application_end": None,
+        "auction_start": None,
         "cadastral_number": None,
         "area": None,
         "address": None,
@@ -243,10 +244,18 @@ def extract_detail_fields(html: str, detail_url: str) -> dict[str, object]:
             fields["area"] = value or None
         elif label in {"состояние лота", "статус лота"}:
             fields["status"] = value if value else None
-        elif label in {"начало подачи заявок", "дата начала подачи заявок"}:
+        elif label in {"начало подачи заявок", "дата начала подачи заявок", "дата и время начала подачи заявок"}:
+            if fields["application_start"] not in (None, value):
+                raise AlfalotContractError("conflicting application start on individual detail")
             fields["application_start"] = value or None
-        elif label in {"окончание подачи заявок", "дата окончания подачи заявок"}:
+        elif label in {"окончание подачи заявок", "дата окончания подачи заявок", "дата и время окончания подачи заявок"}:
+            if fields["application_end"] not in (None, value):
+                raise AlfalotContractError("conflicting application deadline on individual detail")
             fields["application_end"] = value or None
+        elif label in {"начало торгов", "дата начала торгов", "дата и время начала торгов"}:
+            if fields["auction_start"] not in (None, value):
+                raise AlfalotContractError("conflicting auction start on individual detail")
+            fields["auction_start"] = value or None
     procedure = fields["procedure_number"]
     lot_number = fields["lot_number"]
     if isinstance(procedure, str) and isinstance(lot_number, str):

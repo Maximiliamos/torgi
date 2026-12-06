@@ -100,3 +100,38 @@ def test_numbered_http_window_can_be_opened_directly_without_old_session_state()
     result=asyncio.run(connector.search(EtpSearchFilters(page=2)))
     assert len(result.items)==1 and result.items[0].external_id=='alfalot.ru:LT:coretest00021'
     assert result.next_cursor is None
+
+
+
+def test_saved_publication_fetches_current_labelled_dates_without_catalogue():
+    from bankrotai.connectors.etp_sources.alfalot_audit import canonical_lot_url
+
+    class DetailSession(FakeSession):
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            response = requests.Response()
+            response.status_code = 200
+            response.url = url
+            response._content = html(21).replace(
+                b"</table>",
+                ("<tr><td>Дата окончания подачи заявок</td><td>21.12.2026 18:30 МСК</td></tr>"
+                 "<tr><td>Дата и время начала торгов</td><td>22.12.2026 10:00 МСК</td></tr></table>").encode(),
+            )
+            return response
+
+    session = DetailSession()
+    connector = Connector(session=session)
+    entity = "LT:coretest00021"
+    url = canonical_lot_url(entity)
+    kwargs = dict(external_id="alfalot.ru:" + entity, lot_url=url,
+                  procedure_number="0012345678DS",
+                  raw_data={"native_lot_entity": entity, "lot_number": 21, "detail_identity_verified": True})
+    detail = asyncio.run(connector.fetch_saved_publication(**kwargs))
+    assert detail.application_deadline == datetime(2026, 12, 21, 18, 30)
+    assert detail.auction_at == datetime(2026, 12, 22, 10)
+    assert len(session.calls) == 1 and session.calls[0][0] == url
+    with pytest.raises(SourceSchemaError, match="binding"):
+        asyncio.run(connector.fetch_saved_publication(**{**kwargs, "external_id": "alfalot.ru:LT:other00000"}))
+    assert len(session.calls) == 1
+    with pytest.raises(SourceSchemaError, match="lot-number"):
+        asyncio.run(connector.fetch_saved_publication(**{**kwargs, "procedure_number": "0012345679DS"}))

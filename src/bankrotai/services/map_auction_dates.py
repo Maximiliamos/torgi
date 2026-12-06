@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, text
 
 from bankrotai.business_time import to_moscow_datetime
-from bankrotai.db import MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
+from bankrotai.db import AppSetting, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import log_action
 from bankrotai.services.fedresurs_access import public_access_error
@@ -28,7 +28,10 @@ from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, source_auction_date
-from bankrotai.services.source_resilience import classify_source_error, record_source_outcome, source_resilience_status
+from bankrotai.services.mets_identity_aliases import mets_native_identity
+from bankrotai.services.source_resilience import (
+    classify_source_error, record_source_outcome, source_global_network_blocks, source_resilience_status,
+)
 
 VERSION = 1
 RECEIPT = "map_auction_dates_refresh"
@@ -78,6 +81,13 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
 
 
 def source_access_error(session, source: str) -> str | None:
+    paused = session.scalar(select(AppSetting.value).where(AppSetting.key == f"source_paused:{source}"))
+    if paused is None:
+        paused = "true" if source == "tbankrot.ru" else "false"
+    if str(paused).strip().casefold() in {"1", "true", "yes", "on"}:
+        return "Source paused; automatic date refresh deferred"
+    if source_global_network_blocks(session):
+        return "Global source network circuit; date refresh deferred"
     if source == "fedresurs.ru":
         return public_access_error(session)
     status = source_resilience_status(session, source)
@@ -108,17 +118,36 @@ async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
         if row.external_id != "cdtrf:" + number:
             raise ValueError("CDTRF publication has no exact trade/lot binding")
         lot = await asyncio.to_thread(fetch_verified_cdtrf_lot, trade, number, session=connector.session)
+    elif row.source_system == "alfalot.ru":
+        lot = await connector.fetch_saved_publication(
+            external_id=row.external_id, lot_url=row.lot_url,
+            procedure_number=row.procedure_number, raw_data=row.raw_data or {},
+        )
+    elif row.source_system == "m-ets.ru":
+        # Bare and source-prefixed IDs denote the same exact trade/lot pair.
+        # Any other legacy spelling requires the stored verified provider ID.
+        raw = row.raw_data or {}
+        native = mets_native_identity(row.source_system, row.external_id)
+        proven = raw.get("primary_provider_external_id")
+        if native is None and raw.get("stored_id_spelling_verified") is True and isinstance(proven, str):
+            native = mets_native_identity(row.source_system, proven)
+            stored = row.external_id.removeprefix("m-ets.ru:")
+            if native is not None:
+                import re
+
+                if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
+                    raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
+        requested = native or row.external_id
+        lot = await connector.fetch_lot(requested)
+        if (lot.source_system, lot.external_id) == (row.source_system, requested):
+            lot = replace(lot, external_id=row.external_id)
     elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):
         lot = _template(row)
-        await connector.enrich_lot(lot)
+        enriched = await connector.enrich_lot(lot)
+        if isinstance(enriched, NormalizedLot):
+            lot = enriched
     else:
         lot = await connector.fetch_lot(row.external_id)
-    if (row.source_system == "m-ets.ru" and lot.source_system == row.source_system
-            and lot.external_id != row.external_id
-            and (row.raw_data or {}).get("primary_provider_external_id") == lot.external_id):
-        # Existing zero-padded spellings have an explicit, independently
-        # verified provider identity; do not infer aliases from a shared asset.
-        lot = replace(lot, external_id=row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
     return lot
