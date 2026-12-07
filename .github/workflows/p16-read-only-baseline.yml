@@ -50,8 +50,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'Read-only Home integrity baseline failed' }
           $result = ($output | Select-Object -Last 1 | ConvertFrom-Json)
           if ($result.read_only -ne $true -or $result.no_mutations -ne $true) { throw 'Audit did not assert read-only contract' }
-          $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $report -Encoding utf8
+          $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $report -Encoding utf8
           Write-Output ("P16 nonarchived mapped primary={0}, candidate problem rows={1}" -f $result.counts.nonarchived_mapped_primary, $result.counts.candidate_problem_rows)
+          Write-Output ("AUCTION_DATE_AUDIT=" + ($result.auction_dates | ConvertTo-Json -Depth 8 -Compress))
       - name: Preview proposed public map eligibility on live Home (read only)
         shell: powershell
         run: |

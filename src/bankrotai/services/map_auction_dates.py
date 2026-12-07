@@ -21,7 +21,7 @@ from bankrotai.business_time import to_moscow_datetime
 from bankrotai.db import AppSetting, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import log_action
-from bankrotai.services.fedresurs_access import public_access_error
+from bankrotai.services.fedresurs_access import automatic_access_error
 from bankrotai.services.fedresurs_request_budget import retry_after_seconds
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.ingestion import NationwideIngestionService
@@ -89,7 +89,7 @@ def source_access_error(session, source: str) -> str | None:
     if source_global_network_blocks(session):
         return "Global source network circuit; date refresh deferred"
     if source == "fedresurs.ru":
-        return public_access_error(session)
+        return automatic_access_error(session)
     status = source_resilience_status(session, source)
     if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"

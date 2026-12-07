@@ -10,9 +10,16 @@ import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
-from bankrotai.db import CanonicalLot, ProcessedLot, SessionLocal, SourceLot
+from bankrotai.db import (
+    AppSetting, CanonicalLot, LotSyncRun, LotSyncSourceRun, MapDataset,
+    ProcessedLot, SessionLocal, SourceLot,
+)
+from bankrotai.services.ingestion import default_source_specs
+from bankrotai.services.incremental_detail_cache import parse_timestamp
+from bankrotai.services.map_auction_dates import MAX_AGE, RECEIPT, VERSION, published_map_lot_ids
+from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
 
 ACTIVE = {"active", "open", "scheduled", "published", "applications_submission"}
 PROPERTY = {
@@ -22,6 +29,119 @@ PROPERTY = {
 }
 MOVABLE = ("moped", "motorcycle", "car", "vehicle", "transport", "movable")
 AUTO = {"torgi.gov.ru", "lot-online.ru", "bidexpert.ru", "torgi-russia.ru"}
+
+
+def build_date_report(session, *, now=None) -> dict:
+    """Count the same exact publications and visible dates as the map refresh.
+
+    No provider calls, credentials, raw payloads or error text leave this report.
+    Counts of journal attempts are deliberately separate from unique map IDs.
+    """
+    now = now or datetime.now(timezone.utc)
+    current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)))
+    ids = sorted(published_map_lot_ids(session))
+    by_source = defaultdict(Counter)
+    matched = 0
+    for offset in range(0, len(ids), 500):
+        rows = session.execute(
+            select(ProcessedLot.source_system, ProcessedLot.is_archived, SourceLot)
+            .outerjoin(SourceLot, (ProcessedLot.id == SourceLot.processed_lot_id)
+                       & (ProcessedLot.source_system == SourceLot.source_system)
+                       & (ProcessedLot.external_id == SourceLot.external_id))
+            .where(ProcessedLot.id.in_(ids[offset:offset + 500]))
+        )
+        for system, archived, row in rows:
+            matched += 1
+            counts = by_source[system]
+            counts["map_lots"] += 1
+            counts["archived_projection"] += int(archived)
+            if row is None:
+                counts["no_exact_source_row"] += 1
+                counts["missing_deadline_or_auction"] += 1
+                continue
+            dates = {field: source_auction_date(row, field) for field in AUCTION_DATE_FIELDS}
+            for field, value in dates.items():
+                counts[f"missing_{field}"] += int(value is None)
+                counts[f"hidden_{field}"] += int(value is None and getattr(row, field) is not None)
+            missing = dates["application_deadline"] is None or dates["auction_at"] is None
+            counts["missing_deadline_or_auction"] += int(missing)
+            counts["both_deadline_and_auction"] += int(not missing)
+            offer = auction_timing_kind(row) == "public_offer"
+            counts["public_offer"] += int(offer)
+            counts["public_offer_period_without_auction"] += int(
+                offer and dates["application_start_at"] is not None
+                and dates["application_deadline"] is not None
+                and dates["auction_at"] is None
+            )
+            raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+            receipt = raw.get(RECEIPT)
+            valid = (isinstance(receipt, dict) and receipt.get("version") == VERSION
+                     and receipt.get("source_system") == system
+                     and receipt.get("external_id") == row.external_id)
+            checked = parse_timestamp(receipt.get("checked_at_utc")) if valid else None
+            recent = checked is not None and timedelta(0) <= now - checked < MAX_AGE
+            if valid and checked is not None:
+                counts["refresh_receipt"] += 1
+                if receipt.get("status") == "error":
+                    counts["refresh_error_receipt"] += 1
+                else:
+                    counts["refresh_success_receipt"] += 1
+                    observed = receipt.get("observed_fields")
+                    if isinstance(observed, list) and any(f in observed for f in AUCTION_DATE_FIELDS):
+                        counts["refresh_observed_dates"] += 1
+            counts["candidate_missing_dates_not_recently_checked"] += int(
+                missing and not archived and not recent
+            )
+    configured = {spec.source_id for spec in default_source_specs()}
+    settings = {key.removeprefix("source_paused:"): (value, changed)
+                for key, value, changed in session.execute(
+                    select(AppSetting.key, AppSetting.value, AppSetting.updated_at)
+                    .where(AppSetting.key.like("source_paused:%")))}
+    paused = {}
+    for system in sorted(configured | set(by_source)):
+        value, changed = settings.get(system, ("true" if system == "tbankrot.ru" else "false", None))
+        if str(value).strip().casefold() in {"1", "true", "yes", "on"}:
+            paused[system] = changed.isoformat() if changed else None
+    cutoff = (now - timedelta(hours=72)).replace(tzinfo=None)
+    runs = list(session.scalars(select(LotSyncRun).where(
+        LotSyncRun.trigger_type == "auction_dates", LotSyncRun.created_at >= cutoff
+    ).order_by(LotSyncRun.created_at.desc())))
+    journal = defaultdict(Counter)
+    for offset in range(0, len(runs), 500):
+        for row in session.scalars(select(LotSyncSourceRun).where(
+            LotSyncSourceRun.sync_run_id.in_([run.id for run in runs[offset:offset + 500]])
+        )):
+            counts = journal[row.source_system]
+            for field in ("items_seen", "items_updated", "items_unchanged", "items_failed"):
+                counts[field] += getattr(row, field) or 0
+            counts["source_attempts"] += 1
+    active = session.scalar(select(LotSyncRun).where(LotSyncRun.status.in_(("queued", "running"))))
+    totals = Counter()
+    for counts in by_source.values():
+        totals.update(counts)
+    return {
+        "map_version": current.version if current else None,
+        "declared_map_points": current.point_count if current else 0,
+        "unique_z12_lot_ids": len(ids),
+        "missing_projection_rows": len(ids) - matched,
+        "totals": dict(totals),
+        "sources": {key: dict(value) for key, value in sorted(by_source.items())},
+        "configured_sources": sorted(configured),
+        "paused_sources_utc": paused,
+        "journal_window_hours": 72,
+        "date_runs_by_status": dict(Counter(run.status for run in runs)),
+        "journal_attempt_counts_by_source": {key: dict(value) for key, value in sorted(journal.items())},
+        "latest_date_runs": [
+            {"id": run.id, "status": run.status,
+             "created_at_utc": run.created_at.isoformat(),
+             "finished_at_utc": run.finished_at.isoformat() if run.finished_at else None}
+            for run in runs[:10]
+        ],
+        "active_ingestion": {
+            "id": active.id, "status": active.status, "trigger_type": active.trigger_type,
+            "heartbeat_at_utc": active.heartbeat_at.isoformat() if active.heartbeat_at else None,
+        } if active else None,
+    }
 
 
 def build_report(session) -> dict:
@@ -93,12 +213,16 @@ def build_report(session) -> dict:
         "source_proof_hours": 72,
         "counts": dict(sorted(totals.items())),
         "sample_ids": dict(sorted(samples.items())),
+        "auction_dates": build_date_report(session),
         "no_mutations": True,
     }
 
 
 def main() -> None:
     with SessionLocal() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            session.execute(text("SET LOCAL statement_timeout = '120s'"))
         report = build_report(session)
         session.rollback()
     print(json.dumps(report, ensure_ascii=True, sort_keys=True))
