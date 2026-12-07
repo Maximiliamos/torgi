@@ -118,17 +118,21 @@ def test_date_stream_retains_complete_unique_procedure_after_exact_view():
     assert response.closed and response.consumed < 6500
 
 
-@pytest.mark.parametrize("suffix", [
-    '<meta itemprop="sku" content="244025-МЭТС-6">' + _procedure_timeline(),
-    '</div><div class="competitions-block">' + _procedure_timeline(),
+@pytest.mark.parametrize(("suffix", "own_scope_complete"), [
+    ('<meta itemprop="sku" content="244025-МЭТС-6">' + _procedure_timeline(), False),
+    ('</div><div class="competitions-block">' + _procedure_timeline(), True),
 ])
-def test_date_stream_never_uses_ambiguous_or_unrelated_procedure(suffix):
+def test_date_stream_never_uses_ambiguous_or_unrelated_procedure(suffix, own_scope_complete):
     body = "x" * 3000 + '<div class="competitions-block">' + view() + suffix + "</div>" + "x" * 20000
     response = Response(body)
     html = _read_bounded_detail_html(response, limit=2000, expected_sku=SKU, prefer_procedure=True)
     lot = parse_mets_lot(html, URL)
     assert lot.auction_at is None
-    assert not lot.raw_data["detail_procedure_scope_complete"]
+    assert lot.application_start_at is None
+    assert lot.application_deadline is None
+    # A complete own procedure can legitimately contain no timeline;
+    # the flag describes structural completeness, not date availability.
+    assert lot.raw_data["detail_procedure_scope_complete"] is own_scope_complete
     assert response.closed
 
 
