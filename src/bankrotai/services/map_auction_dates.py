@@ -27,7 +27,7 @@ from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
-from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, source_auction_date
+from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.source_resilience import (
     classify_source_error, record_source_outcome, source_global_network_blocks, source_resilience_status,
@@ -53,12 +53,28 @@ def published_map_lot_ids(session) -> list[int]:
         for f in payload.get("features", []) if f.get("kind") == "lot"})
 
 
+def has_public_offer_period(source) -> bool:
+    """A valid public-offer application period needs no invented auction clock."""
+    if auction_timing_kind(source) != "public_offer":
+        return False
+    start = source_auction_date(source, "application_start_at")
+    deadline = source_auction_date(source, "application_deadline")
+    return start is not None and deadline is not None and start <= deadline
+
+
+def needs_date_refresh(source) -> bool:
+    deadline = source_auction_date(source, "application_deadline")
+    auction = source_auction_date(source, "auction_at")
+    return (deadline is None or auction is None) and not has_public_offer_period(source)
+
+
 def candidates(session, published_ids: list[int], source: str, *, now=None) -> list[int]:
     if not published_ids:
         return []
     current = now or datetime.now(timezone.utc)
     rows = session.execute(select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
-        SourceLot.application_deadline, SourceLot.auction_at, SourceLot.raw_data)
+        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
+        SourceLot.auction_type, SourceLot.raw_data)
         .join(ProcessedLot, (ProcessedLot.id == SourceLot.processed_lot_id)
               & (ProcessedLot.source_system == SourceLot.source_system)
               & (ProcessedLot.external_id == SourceLot.external_id))
@@ -68,14 +84,17 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
     result = []
     for row in rows:
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
-        receipt = raw.get(RECEIPT) or {}
+        receipt = raw.get(RECEIPT)
+        if not isinstance(receipt, dict):
+            receipt = {}
         checked = parse_timestamp(receipt.get("checked_at_utc"))
-        if (receipt.get("version") == VERSION and checked is not None
+        if (receipt.get("version") == VERSION and receipt.get("source_system") == row.source_system
+                and receipt.get("external_id") == row.external_id and checked is not None
                 and timedelta(0) <= current - checked < MAX_AGE):
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
-        if any(source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")):
+        if needs_date_refresh(item):
             result.append(row.id)
     return result
 

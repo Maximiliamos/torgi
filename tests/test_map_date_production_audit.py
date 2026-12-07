@@ -40,7 +40,10 @@ def test_audit_distinguishes_public_offer_missing_and_attempt_counts():
         assert report["totals"]["missing_deadline_or_auction"] == 2
         assert report["totals"]["public_offer_period_without_auction"] == 1
         assert report["totals"]["refresh_error_receipt"] == 1
-        assert report["totals"]["candidate_missing_dates_not_recently_checked"] == 1
+        assert report["totals"]["candidate_missing_dates_not_recently_checked"] == 0
+        assert report["totals"]["applicable_timing_complete"] == 1
+        assert report["totals"]["unresolved_applicable_timing"] == 1
+        assert report["source_gates"]["bidexpert.ru"]["manual_pause"] is True
         assert report["journal_attempt_counts_by_source"]["bidexpert.ru"]["items_seen"] == 4
         assert "bidexpert.ru" in report["paused_sources_utc"]
         assert not session.dirty and not session.new and not session.deleted
