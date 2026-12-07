@@ -1,0 +1,50 @@
+name: Queue exact auction-date repair after verified Home deployment
+on:
+  workflow_run:
+    workflows: ["Deploy home secondary origin"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: map-auction-date-postdeploy-repair
+  cancel-in-progress: false
+jobs:
+  queue-repair:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    timeout-minutes: 10
+    steps:
+      - name: Verify exact worker and queue the existing date-only task once
+        shell: powershell
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Invalid deployment SHA' }
+          $worker = (docker inspect --format '{{.Config.Image}}' bankrotai-home-ingestion-worker).Trim()
+          if ($LASTEXITCODE -ne 0 -or $worker -ne "bankrotai-home-api:$env:EXPECTED_SHA") {
+            throw 'Home ingestion worker SHA mismatch'
+          }
+          $running = (docker inspect --format '{{.State.Status}}' bankrotai-home-ingestion-worker).Trim()
+          if ($LASTEXITCODE -ne 0 -or $running -ne 'running') { throw 'Worker unavailable' }
+          $ready = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:18000/health/ready' -TimeoutSec 15
+          if ($ready.StatusCode -ne 200) { throw 'Home API not ready' }
+          $script = @'
+          import json
+          from bankrotai.db import SessionLocal
+          from bankrotai.services.map_date_repair_queue import queue_postdeploy_date_repair
+          from bankrotai.tasks import refresh_map_auction_dates_task, settings
+          if settings.api_read_only:
+              raise RuntimeError("Trusted write worker required")
+          result = queue_postdeploy_date_repair(SessionLocal, enqueue=refresh_map_auction_dates_task.apply_async)
+          print(json.dumps(result, ensure_ascii=False))
+          '@
+          $out = $script | docker exec -i bankrotai-home-ingestion-worker python -
+          if ($LASTEXITCODE -ne 0 -or -not $out) { throw 'Date repair queue submission failed' }
+          $last = $out | Select-Object -Last 1
+          $last | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          Write-Output ("DATE_REPAIR_QUEUE=" + $last)

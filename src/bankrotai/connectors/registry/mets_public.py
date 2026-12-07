@@ -55,16 +55,19 @@ class _BoundedDetailHtml(str):
     """A detail prefix that records whether the provider response was truncated."""
 
     _mets_truncated: bool
+    _mets_procedure_complete: bool
 
-    def __new__(cls, value: str, *, truncated: bool) -> "_BoundedDetailHtml":
+    def __new__(cls, value: str, *, truncated: bool,
+                procedure_complete: bool = False) -> "_BoundedDetailHtml":
         obj = super().__new__(cls, value)
         obj._mets_truncated = truncated
+        obj._mets_procedure_complete = procedure_complete
         return obj
 
 
 def _read_bounded_detail_html(
     response: requests.Response, *, limit: int = MAX_DETAIL_HTML_BYTES,
-    expected_sku: str | None = None,
+    expected_sku: str | None = None, prefer_procedure: bool = False,
 ) -> _BoundedDetailHtml:
     """Bound memory by the prefix/view cap and network by an independent scan cap."""
     from bankrotai.connectors.registry.mets_stream import ExactMetsView
@@ -72,6 +75,11 @@ def _read_bounded_detail_html(
     body = bytearray()
     truncated = False
     extractor = ExactMetsView(expected_sku, limit) if expected_sku else None
+    # Date-only reads may retain a complete, uniquely identified procedure.
+    # Never enlarge the network or per-scope memory budget for that fallback.
+    procedure = (ExactMetsView(expected_sku, limit, capture_class="competitions-block",
+                              require_single_sku=True)
+                 if expected_sku and prefer_procedure else None)
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     scanned = 0
     try:
@@ -81,15 +89,23 @@ def _read_bounded_detail_html(
             scanned += len(chunk)
             if extractor is not None:
                 if scanned > MAX_DETAIL_SCAN_BYTES:
+                    if procedure is not None and extractor.result is not None:
+                        return _BoundedDetailHtml(extractor.result, truncated=True)
                     raise MetsEvidenceError("M-ETS detail HTML page exceeds safety limit")
-                extractor.feed(decoder.decode(chunk))
+                decoded = decoder.decode(chunk)
+                extractor.feed(decoded)
+                if procedure is not None:
+                    procedure.feed(decoded)
             remaining = limit - len(body)
             if extractor is not None and scanned > limit:
                 truncated = True
                 if remaining > 0:
                     body.extend(chunk[:remaining])
                 if extractor.result is not None:
-                    return _BoundedDetailHtml(extractor.result, truncated=True)
+                    if procedure is not None and procedure.result is not None:
+                        return _BoundedDetailHtml(procedure.result, truncated=True, procedure_complete=True)
+                    if procedure is None or not procedure.pending_exact_scope:
+                        return _BoundedDetailHtml(extractor.result, truncated=True)
                 continue
             if remaining <= 0:
                 truncated = True
@@ -104,6 +120,10 @@ def _read_bounded_detail_html(
         if callable(close):
             close()
 
+    if truncated and extractor is not None and extractor.result is not None and procedure is not None:
+        if procedure.result is not None:
+            return _BoundedDetailHtml(procedure.result, truncated=True, procedure_complete=True)
+        return _BoundedDetailHtml(extractor.result, truncated=True)
     if truncated and extractor is not None and extractor.saw_primary_view:
         raise MetsEvidenceError("M-ETS detail HTML page exceeds safety limit: incomplete exact view")
 
@@ -394,8 +414,10 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     # Current HTML places the procedure timeline beside the primary lot,
     # outside .lot-container and inside a noindex disclosure block. Bind that
     # block to the exact SKU; recommendations and another procedure must never
-    # supply a date. A bounded/truncated view cannot establish this relationship.
-    if matching_skus and not truncated_detail:
+    # supply a date. A truncated view needs independently complete procedure
+    # scope from the bounded stream extractor.
+    complete_procedure = bool(getattr(html, "_mets_procedure_complete", False))
+    if matching_skus and (not truncated_detail or complete_procedure):
         procedure = matching_skus[0].find_parent(class_="competitions-block")
         if procedure is not None and procedure.select('[itemprop="sku"][content]') == matching_skus:
             fields = {}
@@ -535,7 +557,8 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             "mentions_pledge": ("залоге" in description.lower() or "залог" in description.lower()),
             "complete_search_pagination": False,
             "detail_html_truncated": truncated_detail,
-            "auction_dates_contract_version": 1,
+            "detail_procedure_scope_complete": complete_procedure,
+            "auction_dates_contract_version": 2,
         },
         application_start_at=application_start,
         application_deadline=deadline,
@@ -557,6 +580,7 @@ class MetsPublicPilot:
 
     def _get(
         self, url: str, *, before_request: Callable[[str], None] | None = None,
+        prefer_procedure_dates: bool = False,
     ) -> str:
         detail = url != APARTMENTS_URL
         candidates: tuple[str, ...] = detail_request_candidates(url) if detail else (url,)
@@ -598,7 +622,10 @@ class MetsPublicPilot:
                         raise MetsEvidenceError("Expected HTML from M-ETS, not API or binary data")
                     if stream_detail:
                         _canonical, trade, number = _host_lot_url(url)
-                        html = _read_bounded_detail_html(response, expected_sku=f"{trade}-МЭТС-{number}")
+                        html = _read_bounded_detail_html(
+                            response, expected_sku=f"{trade}-МЭТС-{number}",
+                            prefer_procedure=prefer_procedure_dates,
+                        )
                         if html._mets_truncated:
                             try:
                                 parse_mets_lot(html, url)
@@ -731,6 +758,15 @@ class MetsConnector(AuctionConnector):
             raise MetsEvidenceError("M-ETS external_id must be <trade>-<lot>")
         url = f"{BASE}/{external_id}"
         html = await asyncio.to_thread(self.pilot._get, url)
+        return parse_mets_lot(html, url)
+
+    async def fetch_auction_dates(self, external_id: str) -> NormalizedLot:
+        import asyncio
+
+        if not re.fullmatch(r"\d{4,9}-\d{1,5}", external_id):
+            raise MetsEvidenceError("M-ETS external_id must be <trade>-<lot>")
+        url = f"{BASE}/{external_id}"
+        html = await asyncio.to_thread(self.pilot._get, url, prefer_procedure_dates=True)
         return parse_mets_lot(html, url)
 
     async def preview(self, *, max_lots: int = 5) -> dict:

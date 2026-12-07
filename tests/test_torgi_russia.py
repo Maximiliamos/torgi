@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime
 from unittest.mock import patch
 
 import requests
@@ -1148,3 +1149,28 @@ def test_torgi_russia_reported_completed_exact_status_is_closed() -> None:
 def test_torgi_russia_detail_enrichment_contract_is_v7() -> None:
     assert TorgiRussiaConnector.detail_enrichment_version == 7
     assert TorgiRussiaConnector.compatible_detail_enrichment_versions == frozenset({7})
+
+
+
+def test_primary_detail_record_wins_over_short_recommendation_with_same_id():
+    primary = _new_site_lot()
+    primary["stages"] = {"begin_bid_time": "2026-12-01 09:00:00",
+                         "end_bid_time": "2026-12-20 18:00:00",
+                         "begin_offer_time": "2026-12-21 10:00:00"}
+    flight = "25:" + json.dumps(["$", "$L86", None, {
+        "lot": primary, "recommendations": [_new_site_lot()]
+    }], ensure_ascii=False, separators=(",", ":")) + "\n"
+    html = f"<script>self.__next_f.push({json.dumps([1, flight])})</script>"
+    detail = TorgiRussiaClient.parse_lot_page(
+        html, f"https://торги-россии.рф/lot/{primary['id']}")
+    assert detail.application_deadline == datetime(2026, 12, 20, 18)
+    assert detail.auction_at == datetime(2026, 12, 21, 10)
+
+
+def test_other_primary_identity_cannot_be_replaced_by_recommendation():
+    flight = "25:" + json.dumps(["$", "$L86", None, {
+        "lot": _new_site_lot(lot_id=999), "recommendations": [_new_site_lot()]
+    }], ensure_ascii=False, separators=(",", ":")) + "\n"
+    html = f"<script>self.__next_f.push({json.dumps([1, flight])})</script>"
+    with pytest.raises(RuntimeError, match="primary detail identity"):
+        TorgiRussiaClient.parse_lot_page(html, "https://торги-россии.рф/lot/7180653")

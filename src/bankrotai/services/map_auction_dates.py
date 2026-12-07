@@ -81,22 +81,27 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
         .where(ProcessedLot.id.in_(published_ids), SourceLot.source_system == source,
                ProcessedLot.is_archived.is_(False))
         .order_by(SourceLot.id).execution_options(yield_per=100))
-    result = []
+    result: list[tuple[datetime, int]] = []
     for row in rows:
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         receipt = raw.get(RECEIPT)
         if not isinstance(receipt, dict):
             receipt = {}
         checked = parse_timestamp(receipt.get("checked_at_utc"))
-        if (receipt.get("version") == VERSION and receipt.get("source_system") == row.source_system
-                and receipt.get("external_id") == row.external_id and checked is not None
-                and timedelta(0) <= current - checked < MAX_AGE):
+        exact_receipt = (receipt.get("version") == VERSION
+                         and receipt.get("source_system") == row.source_system
+                         and receipt.get("external_id") == row.external_id)
+        if not exact_receipt or (checked is not None and checked > current):
+            checked = None
+        if checked is not None and timedelta(0) <= current - checked < MAX_AGE:
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
         if needs_date_refresh(item):
-            result.append(row.id)
-    return result
+            # Never-checked publications first, then oldest observations. A
+            # rolling 12h cooldown must not starve higher IDs in long scans.
+            result.append((checked or datetime.min.replace(tzinfo=timezone.utc), row.id))
+    return [row_id for _, row_id in sorted(result)]
 
 
 def source_access_error(session, source: str) -> str | None:
@@ -157,7 +162,8 @@ async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
                 if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
         requested = native or row.external_id
-        lot = await connector.fetch_lot(requested)
+        fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
+        lot = await fetch(requested)
         if (lot.source_system, lot.external_id) == (row.source_system, requested):
             lot = replace(lot, external_id=row.external_id)
     elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):

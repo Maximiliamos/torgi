@@ -7,10 +7,14 @@ from html.parser import HTMLParser
 class ExactMetsView(HTMLParser):
     """Retain one view at a time; recommendations under noindex are excluded."""
 
-    def __init__(self, sku: str, limit: int) -> None:
+    def __init__(self, sku: str, limit: int, *, capture_class: str = "generalview-container",
+                 require_single_sku: bool = False) -> None:
         super().__init__(convert_charrefs=False)
         self.sku = sku
         self.limit = limit
+        self.capture_class = capture_class
+        self.require_single_sku = require_single_sku
+        self.sku_count = 0
         self.depth = 0
         self.noindex = 0
         self.start_depth: int | None = None
@@ -20,6 +24,11 @@ class ExactMetsView(HTMLParser):
         self.invalid = False
         self.result: str | None = None
         self.saw_primary_view = False
+
+    @property
+    def pending_exact_scope(self) -> bool:
+        return (self.start_depth is not None and not self.invalid and self.matches == 1
+                and (not self.require_single_sku or self.sku_count == 1))
 
     def _append(self, text: str) -> None:
         if self.start_depth is None or self.invalid:
@@ -37,19 +46,21 @@ class ExactMetsView(HTMLParser):
             self.noindex += 1
         if tag == "div":
             self.depth += 1
-            if "generalview-container" in (values.get("class") or "").split():
+            if self.capture_class in (values.get("class") or "").split():
                 self.saw_primary_view = True
                 if self.start_depth is not None:
                     self.invalid = True
                 elif not self.noindex:
                     self.start_depth = self.depth
                     self.parts = []
-                    self.size = self.matches = 0
+                    self.size = self.matches = self.sku_count = 0
                     self.invalid = False
         self._append(self.get_starttag_text() or "")
-        if values.get("itemprop") == "sku" and values.get("content") == self.sku:
-            if self.start_depth is not None and not self.noindex:
-                self.matches += 1
+        if values.get("itemprop") == "sku" and values.get("content") is not None:
+            if self.start_depth is not None:
+                self.sku_count += 1
+                if values.get("content") == self.sku and not self.noindex:
+                    self.matches += 1
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -60,7 +71,7 @@ class ExactMetsView(HTMLParser):
         self._append(f"</{tag}>")
         if tag == "div":
             if self.start_depth == self.depth:
-                if self.matches == 1 and not self.invalid:
+                if self.pending_exact_scope:
                     self.result = "".join(self.parts)
                 self.start_depth = None
                 self.parts = []
