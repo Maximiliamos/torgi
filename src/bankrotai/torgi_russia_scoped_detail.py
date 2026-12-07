@@ -28,6 +28,7 @@ def parse_structured_lot_page(html, page_url, client_cls):
         if (isinstance(candidate, dict) and type(candidate.get("id")) is int
                 and isinstance(candidate.get("title"), str)):
             named.append(candidate)
+    record: dict | None
     if named:
         exact = [item for item in named if item["id"] == expected]
         if not exact or any(item != exact[0] for item in exact[1:]):
