@@ -157,7 +157,8 @@ async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
                 if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
         requested = native or row.external_id
-        lot = await connector.fetch_lot(requested)
+        fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
+        lot = await fetch(requested)
         if (lot.source_system, lot.external_id) == (row.source_system, requested):
             lot = replace(lot, external_id=row.external_id)
     elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):

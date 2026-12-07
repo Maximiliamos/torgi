@@ -91,3 +91,52 @@ def test_exact_lot_terminal_status_is_explicit_not_inferred(phrase, status):
     html = view().replace("Торги в стадии приема заявок", phrase)
     html = html.replace("Земельный участок в Ярославле", "Земельный участок в Ярославле, площадью 1000 кв.м., для жилищного строительства")
     assert parse_mets_lot(html, URL).auction_status == status
+
+
+
+def _procedure_timeline():
+    return (
+        '<noindex><div class="lot-info-block info-type_3">'
+        '<div class="lot-info-item"><div class="title">Начало предоставления заявок на участие</div>'
+        '<div class="value">01.12.2026 09:00</div></div>'
+        '<div class="lot-info-item"><div class="title">Окончание предоставления заявок на участие</div>'
+        '<div class="value">20.12.2026 18:00</div></div>'
+        '<div class="lot-info-item"><div class="title">Дата и время проведения торгов</div>'
+        '<div class="value">21.12.2026 10:00</div></div></div></noindex>'
+    )
+
+
+def test_date_stream_retains_complete_unique_procedure_after_exact_view():
+    body = ("x" * 3000 + '<div class="competitions-block">' + view()
+            + _procedure_timeline() + "</div>" + "x" * 20000)
+    response = Response(body)
+    html = _read_bounded_detail_html(response, limit=2000, expected_sku=SKU, prefer_procedure=True)
+    lot = parse_mets_lot(html, URL)
+    assert lot.application_deadline.isoformat() == "2026-12-20T18:00:00"
+    assert lot.auction_at.isoformat() == "2026-12-21T10:00:00"
+    assert lot.raw_data["detail_procedure_scope_complete"] is True
+    assert response.closed and response.consumed < 6500
+
+
+@pytest.mark.parametrize("suffix", [
+    '<meta itemprop="sku" content="244025-МЭТС-6">' + _procedure_timeline(),
+    '</div><div class="competitions-block">' + _procedure_timeline(),
+])
+def test_date_stream_never_uses_ambiguous_or_unrelated_procedure(suffix):
+    body = "x" * 3000 + '<div class="competitions-block">' + view() + suffix + "</div>" + "x" * 20000
+    response = Response(body)
+    html = _read_bounded_detail_html(response, limit=2000, expected_sku=SKU, prefer_procedure=True)
+    lot = parse_mets_lot(html, URL)
+    assert lot.auction_at is None
+    assert not lot.raw_data["detail_procedure_scope_complete"]
+    assert response.closed
+
+
+def test_date_stream_scope_over_budget_falls_back_to_exact_lot():
+    body = ("x" * 3000 + '<div class="competitions-block">' + view()
+            + "x" * 5000 + _procedure_timeline() + "</div>")
+    response = Response(body)
+    html = _read_bounded_detail_html(response, limit=2000, expected_sku=SKU, prefer_procedure=True)
+    lot = parse_mets_lot(html, URL)
+    assert lot.auction_at is None and lot.start_price == 1234567
+    assert response.closed
