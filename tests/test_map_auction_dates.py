@@ -264,3 +264,22 @@ def test_receipt_for_another_publication_does_not_hide_missing_dates():
         }}
         session.commit()
         assert candidates(session, ids, row.source_system, now=now) == [row.id]
+
+
+
+def test_date_refresh_prioritizes_never_checked_then_oldest_receipts():
+    factory = sessions()
+    ids = mapped(factory, count=3)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row, age in ((rows[0], 13), (rows[1], 24)):
+            row.raw_data = {RECEIPT: {
+                "version": 1, "source_system": row.source_system,
+                "external_id": row.external_id,
+                "checked_at_utc": (now - timedelta(hours=age)).isoformat(),
+            }}
+        session.commit()
+        assert candidates(session, ids, rows[0].source_system, now=now) == [
+            rows[2].id, rows[1].id, rows[0].id,
+        ]
