@@ -234,3 +234,33 @@ def test_fedresurs_date_refresh_requires_automatic_access_approval(monkeypatch):
     factory = sessions()
     with factory() as session:
         assert "automatic bulk access not approved" in source_access_error(session, "fedresurs.ru")
+
+
+
+def test_public_offer_with_valid_period_is_not_a_missing_auction_candidate():
+    factory = sessions()
+    ids = mapped(factory, count=3)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows:
+            row.auction_type = "Публичное предложение"
+            row.application_start_at = datetime(2026, 12, 1, 12)
+            row.application_deadline = datetime(2026, 12, 20, 18)
+        rows[1].application_start_at = None
+        rows[2].application_start_at = datetime(2026, 12, 21, 12)
+        session.commit()
+        assert candidates(session, ids, rows[0].source_system) == [rows[1].id, rows[2].id]
+
+
+def test_receipt_for_another_publication_does_not_hide_missing_dates():
+    factory = sessions()
+    ids = mapped(factory, count=1)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        row.raw_data = {RECEIPT: {
+            "version": 1, "source_system": row.source_system,
+            "external_id": "another-publication", "checked_at_utc": now.isoformat(),
+        }}
+        session.commit()
+        assert candidates(session, ids, row.source_system, now=now) == [row.id]

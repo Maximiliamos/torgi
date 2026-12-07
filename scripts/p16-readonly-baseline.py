@@ -18,7 +18,11 @@ from bankrotai.db import (
 )
 from bankrotai.services.ingestion import default_source_specs
 from bankrotai.services.incremental_detail_cache import parse_timestamp
-from bankrotai.services.map_auction_dates import MAX_AGE, RECEIPT, VERSION, published_map_lot_ids
+from bankrotai.services.map_auction_dates import (
+    MAX_AGE, RECEIPT, VERSION, has_public_offer_period, needs_date_refresh,
+    published_map_lot_ids, source_access_error,
+)
+from bankrotai.services.source_resilience import source_resilience_status
 from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
 
 ACTIVE = {"active", "open", "scheduled", "published", "applications_submission"}
@@ -58,6 +62,7 @@ def build_date_report(session, *, now=None) -> dict:
             if row is None:
                 counts["no_exact_source_row"] += 1
                 counts["missing_deadline_or_auction"] += 1
+                counts["unresolved_applicable_timing"] += 1
                 continue
             dates = {field: source_auction_date(row, field) for field in AUCTION_DATE_FIELDS}
             for field, value in dates.items():
@@ -69,10 +74,11 @@ def build_date_report(session, *, now=None) -> dict:
             offer = auction_timing_kind(row) == "public_offer"
             counts["public_offer"] += int(offer)
             counts["public_offer_period_without_auction"] += int(
-                offer and dates["application_start_at"] is not None
-                and dates["application_deadline"] is not None
-                and dates["auction_at"] is None
+                has_public_offer_period(row) and dates["auction_at"] is None
             )
+            unresolved = needs_date_refresh(row)
+            counts["unresolved_applicable_timing"] += int(unresolved)
+            counts["applicable_timing_complete"] += int(not unresolved)
             raw = row.raw_data if isinstance(row.raw_data, dict) else {}
             receipt = raw.get(RECEIPT)
             valid = (isinstance(receipt, dict) and receipt.get("version") == VERSION
@@ -90,7 +96,7 @@ def build_date_report(session, *, now=None) -> dict:
                     if isinstance(observed, list) and any(f in observed for f in AUCTION_DATE_FIELDS):
                         counts["refresh_observed_dates"] += 1
             counts["candidate_missing_dates_not_recently_checked"] += int(
-                missing and not archived and not recent
+                unresolved and not archived and not recent
             )
     configured = {spec.source_id for spec in default_source_specs()}
     settings = {key.removeprefix("source_paused:"): (value, changed)
@@ -102,6 +108,17 @@ def build_date_report(session, *, now=None) -> dict:
         value, changed = settings.get(system, ("true" if system == "tbankrot.ru" else "false", None))
         if str(value).strip().casefold() in {"1", "true", "yes", "on"}:
             paused[system] = changed.isoformat() if changed else None
+    gates = {}
+    for system in sorted(configured | set(by_source)):
+        state = source_resilience_status(session, system, now=now)
+        blocked = source_access_error(session, system)
+        gates[system] = {
+            "circuit_state": state["circuit_state"],
+            "last_error_category": state["last_error_category"],
+            "next_retry_at_utc": state["next_retry_at"].isoformat() if state["next_retry_at"] else None,
+            "date_refresh_blocked": blocked is not None,
+            "manual_pause": system in paused,
+        }
     cutoff = (now - timedelta(hours=72)).replace(tzinfo=None)
     runs = list(session.scalars(select(LotSyncRun).where(
         LotSyncRun.trigger_type == "auction_dates", LotSyncRun.created_at >= cutoff
@@ -128,6 +145,7 @@ def build_date_report(session, *, now=None) -> dict:
         "sources": {key: dict(value) for key, value in sorted(by_source.items())},
         "configured_sources": sorted(configured),
         "paused_sources_utc": paused,
+        "source_gates": gates,
         "journal_window_hours": 72,
         "date_runs_by_status": dict(Counter(run.status for run in runs)),
         "journal_attempt_counts_by_source": {key: dict(value) for key, value in sorted(journal.items())},
