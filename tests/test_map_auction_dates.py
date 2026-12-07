@@ -223,3 +223,14 @@ def test_date_refresh_respects_source_pause():
     result = asyncio.run(service.run(run, specs))
     assert not connector.calls
     assert result["failed_sources"] == ["bidexpert.ru"]
+
+
+
+def test_fedresurs_date_refresh_requires_automatic_access_approval(monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV
+    from bankrotai.services.map_auction_dates import source_access_error
+
+    monkeypatch.delenv(APPROVAL_ENV, raising=False)
+    factory = sessions()
+    with factory() as session:
+        assert "automatic bulk access not approved" in source_access_error(session, "fedresurs.ru")
