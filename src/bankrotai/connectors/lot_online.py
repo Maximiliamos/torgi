@@ -227,34 +227,47 @@ class LotOnlineClient:
         def labelled_value(*needles: str) -> str | None:
             return next((value for label, value in labelled.items() if any(needle in label for needle in needles)), None)
 
-        def parse_datetime(value: str | None) -> datetime | None:
-            if not value:
-                return None
-            match = re.search(r"\d{2}\.\d{2}\.\d{4}(?:\s+(?:в\s*)?\d{1,2}:\d{2})?", value, re.I)
-            if not match:
-                return None
-            normalized = re.sub(r"\s+в\s*", " ", match.group(0), flags=re.I)
-            for pattern in ("%d.%m.%Y %H:%M", "%d.%m.%Y"):
+        def clocks(value: str | None) -> list[datetime]:
+            # A date without a clock does not prove midnight.
+            found = []
+            for match in re.finditer(r"\b(\d{2}\.\d{2}\.\d{4})\s+(?:в\s*)?(\d{1,2}:\d{2})\b",
+                                     value or "", re.I):
                 try:
-                    return datetime.strptime(normalized, pattern)
+                    found.append(datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"))
                 except ValueError:
                     continue
-            return None
+            return found
 
-        def parse_last_datetime(value: str | None) -> datetime | None:
-            if not value:
-                return None
-            matches = re.findall(r"\d{2}\.\d{2}\.\d{4}(?:\s+(?:в\s*)?\d{1,2}:\d{2})?", value, re.I)
-            return parse_datetime(matches[-1]) if matches else None
+        def parse_datetime(value: str | None) -> datetime | None:
+            found = clocks(value)
+            return found[0] if found else None
 
-        def application_period_value(*parts: str) -> str | None:
+        def application_period() -> tuple[datetime | None, datetime | None]:
+            starts: set[datetime] = set()
+            ends: set[datetime] = set()
             for label, value in labelled.items():
                 normalized = label.replace("ё", "е")
-                if (re.search(r"(?:прием|подач|предоставл).*заяв", normalized)
-                        and any(part in normalized for part in (*parts, "период", "срок"))
-                        and parse_datetime(value) is not None):
-                    return value
-            return None
+                if not re.search(r"(?:прием|подач|предоставл).*заяв", normalized):
+                    continue
+                found = clocks(value)
+                start_label = "начал" in normalized
+                end_label = any(word in normalized for word in ("окончан", "конец"))
+                if start_label and not end_label and len(found) == 1:
+                    starts.add(found[0])
+                elif end_label and not start_label and len(found) == 1:
+                    ends.add(found[0])
+                elif (len(found) == 2 and found[0] <= found[1]
+                      and ((start_label and end_label)
+                           or any(word in normalized for word in ("период", "срок")))):
+                    starts.add(found[0])
+                    ends.add(found[1])
+            start = next(iter(starts)) if len(starts) == 1 else None
+            end = next(iter(ends)) if len(ends) == 1 else None
+            if start is not None and end is not None and start > end:
+                return None, None
+            return start, end
+
+        application_start, application_deadline = application_period()
 
         descriptions = [
             self._detail_text(node)
@@ -286,9 +299,12 @@ class LotOnlineClient:
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
             "description": description or None,
-            "application_start_at": parse_datetime(application_period_value("начал")),
-            "application_deadline": parse_last_datetime(application_period_value("окончан", "конец")),
-            "auction_at": parse_datetime(labelled_value("дата торгов", "дата аукцион", "дата и время аукциона", "дата и время проведения", "дата проведения")),
+            "application_start_at": application_start,
+            "application_deadline": application_deadline,
+            "auction_at": parse_datetime(labelled_value(
+                "дата торгов", "дата аукцион", "дата и время аукциона",
+                "дата и время проведения торгов", "дата и время проведения аукциона",
+                "дата проведения торгов", "дата проведения аукциона")),
             "primary_auction_url": primary_url,
             "auction_type": labelled_value("вид процедуры"),
             "url": page_url,

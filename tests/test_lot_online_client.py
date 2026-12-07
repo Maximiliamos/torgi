@@ -377,3 +377,27 @@ def test_detail_rejects_other_main_product_even_if_requested_id_is_recommended(m
     with pytest.raises(LotOnlineClientError, match="identity mismatch|main product form"):
         LotOnlineClient().parse_detail_fields(html, final, expected_external_id="lot-online:111",
                                               requested_url="https://catalog.lot-online.ru/lot/111")
+
+
+
+@pytest.mark.parametrize(("rows", "start", "end"), [
+    ("<dt>Срок приема заявок</dt><dd>25.12.2026 18:00</dd>",
+     None, None),
+    ("<dt>Окончание подачи заявок</dt><dd>25.12.2026 18:00</dd>",
+     None, datetime(2026, 12, 25, 18)),
+    ("<dt>Период приема заявок</dt><dd>01.12.2026 09:00 - 25.12.2026 18:00</dd>",
+     datetime(2026, 12, 1, 9), datetime(2026, 12, 25, 18)),
+    ("<dt>Окончание подачи заявок</dt><dd>25.12.2026</dd>",
+     None, None),
+])
+def test_date_period_does_not_fabricate_a_missing_bound(rows, start, end):
+    html = f'''<form name="product_form_111">
+      <h1 class="ty-product-block-title">Земельный участок</h1>
+      <input name="product_data[111][product_id]" value="111">
+      <dl><div>{rows}</div>
+      <div><dt>Дата проведения осмотра</dt><dd>21.12.2026 10:00</dd></div></dl>
+      </form>'''.encode()
+    fields = LotOnlineClient().parse_detail_fields(html, "https://catalog.lot-online.ru/lot/111")
+    assert fields["application_start_at"] == start
+    assert fields["application_deadline"] == end
+    assert fields["auction_at"] is None

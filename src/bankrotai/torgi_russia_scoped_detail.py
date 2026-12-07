@@ -1,6 +1,7 @@
 """Current Next.js detail evidence belongs only to the requested lot record."""
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urlparse
 
@@ -11,12 +12,30 @@ from bankrotai.torgi_russia_status import public_auction_status
 def parse_structured_lot_page(html, page_url, client_cls):
     from bankrotai.torgi_russia import CADASTRAL_RE, TorgiRussiaDetails, normalize_cadastral_number
 
-    records = client_cls._extract_public_lot_records(html, require_linked=False)
-    if not records and not client_cls._extract_next_flight_text(html):
+    flight = client_cls._extract_next_flight_text(html)
+    if not flight:
         return None  # Legacy DOM parser remains available for diagnostics.
     match = re.fullmatch(r"/lot/(\d+)/?", urlparse(page_url).path)
     expected = int(match.group(1)) if match else None
-    record = next((r for r in records if r.get("id") == expected), None)
+    # The detail page can repeat an ID in a short recommendation record.
+    # Prefer the named primary lot object rather than the last global match.
+    named = []
+    for marker in re.finditer(r'"lot"\s*:\s*', flight):
+        try:
+            candidate, _ = json.JSONDecoder().raw_decode(flight, marker.end())
+        except ValueError:
+            continue
+        if (isinstance(candidate, dict) and type(candidate.get("id")) is int
+                and isinstance(candidate.get("title"), str)):
+            named.append(candidate)
+    if named:
+        exact = [item for item in named if item["id"] == expected]
+        if not exact or any(item != exact[0] for item in exact[1:]):
+            raise RuntimeError("Torgi Russia primary detail identity missing or ambiguous")
+        record = exact[0]
+    else:
+        records = client_cls._extract_public_lot_records(html, require_linked=False)
+        record = next((item for item in records if item.get("id") == expected), None)
     if record is None:
         raise RuntimeError("Torgi Russia detail identity does not match requested lot")
     detail = client_cls.parse_detail_payload(record)
