@@ -1,5 +1,63 @@
 # TORGI / Sterdez.online — единый ROADMAP разработки и внедрения ЭТП
 
+## 2026-12-08 — production acceptance snapshot
+
+**Evidence timestamp:** 16:10 UTC. This is a point-in-time snapshot; read-only diagnostics are not production source acceptance.
+
+### Released code and production checks
+
+- Verified application SHA: \`a7c5d2e3a0188c8e2b308d721202d465b3f8a640\`.
+- Merged PRs: [#1358 WEB edge navigation/cache](https://github.com/Maximiliamos/torgi/pull/1358), [#1359 auction-date refresh/P16](https://github.com/Maximiliamos/torgi/pull/1359), [#1360 Lot-online/Torgi Russia primary-card dates](https://github.com/Maximiliamos/torgi/pull/1360). Their mandatory CI runs passed 9/9: [48060727512](https://github.com/Maximiliamos/torgi/actions/runs/48060727512), [48061151821](https://github.com/Maximiliamos/torgi/actions/runs/48061151821), [48092230116](https://github.com/Maximiliamos/torgi/actions/runs/48092230116).
+- Exact-SHA deploys: [Home](https://github.com/Maximiliamos/torgi/actions/runs/48096832212), [Cloudflare edge](https://github.com/Maximiliamos/torgi/actions/runs/48096832270), [REG.RU WEB/API](https://github.com/Maximiliamos/torgi/actions/runs/48096832090) — all \`success\` on the same SHA. [Public WEB smoke](https://github.com/Maximiliamos/torgi/actions/runs/48097904005), [Production functional reliability](https://github.com/Maximiliamos/torgi/actions/runs/48097904009) and [Production reliability](https://github.com/Maximiliamos/torgi/actions/runs/48096831933) also passed.
+- Home deployment's guarded idle check completed before worker replacement. The P16 baseline independently reported \`active_ingestion=null\`; no active import was interrupted and no ingestion lease was cleared.
+
+### P16 auction-date baseline
+
+[P16 run 48097426010](https://github.com/Maximiliamos/torgi/actions/runs/48097426010), read-only, 15:51 UTC:
+
+- 21 configured auction-date sources; 18 have published map rows; 3 have no current map rows.
+- 33,502 published map points; 0 missing projection rows.
+- 23,950 applicable timings complete; 9,552 unresolved applicable timings.
+- Unresolved evidence is split, not collapsed: 6,013 no exact receipt, 35 error receipts, 1,277 empty observations, 2,227 partial observations.
+- 6,078 candidates missing deadline/auction timing have not been checked recently; another 80 are missing only application start.
+- 2,181 public-offer periods without an auction are separately recognised. A missing \`auction_at\` for such a period is not automatically a defect.
+- Last 72-hour run history: 10 \`success\`, 10 \`partial\`; latest run \`e305149b-ae71-4800-82af-31741c5ffbeb\` ended \`partial\` at 15:06:57 UTC. No active ingestion was present at the P16 snapshot.
+
+The post-deploy queue [48097426017](https://github.com/Maximiliamos/torgi/actions/runs/48097426017) returned \`already_submitted\` for the existing v3 idempotency marker. It did not create another task. This is not evidence of a new successful date run and does not validate the #1360 parser changes in production. Keep the 12-hour per-lot cooldown; use the scheduled 06:30/18:30 UTC refreshes and wait for a terminal run before any subsequent wave.
+
+| Source | Map rows | Unresolved applicable timing | No exact receipt | Errors | Empty | Partial | Not recently checked |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Торги России | 16,085 | 6,016 | 5,952 | 9 | 44 | 11 | 5,975 |
+| Лот-онлайн | 1,610 | 1,172 | — | — | 1,172 | — | 0 |
+| М-ЭТС | 1,735 | 1,149 | — | — | 14 | 1,135 | 0 |
+| ГИС Торги | 4,845 | 691 | — | — | — | 691 | 0 |
+| CDTRF | 1,563 | 32 | — | 26 | — | 6 | 28 |
+| BidExpert | 5,638 | 120 | — | — | — | 120 | 0 |
+| NISTP | 715 | 260 | — | — | — | 260 | 0 |
+
+\`—\` means that the report did not record that receipt category for the source; it is not a claim that the source has zero lots or zero missing dates. Full 18-source breakdown is in [ETP_PARSER_STAGE_CHECKLIST.md](ETP_PARSER_STAGE_CHECKLIST.md).
+
+### Provider access and parser evidence
+
+Eight source gates were closed to date refresh at the P16 snapshot: \`aukcioncenter.ru\`, \`etpu.ru\`, \`fabrikant.ru\`, \`fedresurs.ru\`, \`rus-on.ru\`, \`tbankrot.ru\`, \`utpl.ru\`, \`vertrades.ru\`. Reasons include half-open circuits after upstream errors/429/timeouts, Fedresurs access limitation and a manual TBankrot pause. These are objective access constraints, not permission to reset circuits or pauses.
+
+- The 22-source read-only inventory probed 22/22 profiles but reported \`complete_source_inventory=false\`, zero DB writes, zero map publication and zero archival; no source was certified for ingestion.
+- Manual QA covered 21 profiles, 89 candidates and 7 mapped candidates; it was QA-only with zero DB/map writes.
+- M-ETS: five catalogue pages, 100 distinct catalogue IDs, 10 verified unique property details and zero rejected details. The separate Home read-only pilot validated 5/5 M-ETS and 5/5 CDTRF detail probes.
+- Lot-online: two catalogue pages, 146 sample lots, one detail identity verified; price/status/category sample checks passed, but full source coverage was not proven. Regression fixtures bind to exact product \`1761438\` and primary detail \`lotId=200716003\`.
+- Торги России: #1360 adds exact primary-card DOM date evidence, rejects recommendation/noindex cards and leaves conflicting dates unresolved. Regression fixture \`6754487\` verifies that boundary. A post-#1360 production date refresh is still pending the normal cooldown/scheduled run.
+- The M-ETS checklist's catalogue sample has no recognised listing status, while its independent detail status was verified; this is a catalogue-vs-detail capability distinction, not evidence that the validated detail parser failed.
+
+[PR #1363](https://github.com/Maximiliamos/torgi/pull/1363) adds dynamic access-gate checks before each ETP diagnostic request and retries S5 readiness after the required \`Production reliability\` workflow completes. Its mandatory CI passed 9/9; merge/deploy was pending at this snapshot. S5 readiness failures on the previous SHA were a trigger-order race: the verifier ran before the main Production reliability workflow had finished. The ETP canary workflow was skipped and is not counted as success.
+
+### Next actions
+
+1. Merge #1363 only after its current head remains unchanged and its mandatory CI is green; then verify the new exact-SHA deployments and S5 readiness.
+2. Let the scheduled auction-date refresh run only for eligible candidates; do not bypass 12-hour cooldown or create another mass task while a run is active.
+3. After the terminal run, take a fresh read-only P16 and compare per-source receipts, errors, empty/partial observations and start-only candidates.
+4. Reassess blocked providers only after their source gates permit a request. Fix confirmed parser/schema defects with primary-card evidence and regression tests; keep explicit provider blocks and manual pauses intact.
+
+
 **ТЕСТЫ обновлённой интеграции:** [Production reliability run 42532420382](https://github.com/Maximiliamos/torgi/actions/runs/42532420382) на кодовом SHA `eaec0e19d00b5167ba1e6e08adfda130badf55a3` завершился успешно: **9/9 проверок, SQLite 1 472 passed / 11 deselected**, PostgreSQL, WEB, lint/types, миграции, Windows и оба Docker smoke. REG.RU S3 diagnostics 42532420330 тоже success, но это проверка CI, не proof публичного manifest 8 ноября. Последний документационный commit проверяется отдельно.
 
 **Фоновый GEO-статус Home:** [Phase 3 Lite 42530629088](https://github.com/Maximiliamos/torgi/actions/runs/42530629088) от 8 Nov показал `geo_percent=61.3`, `geo_actionable_remaining=9`, `geo_deferred_no_match=45408`, `geo_deferred_validation=1836`, `geo_network_wait=3`, `geo_external_network_degraded=false` и одну текущую MapDataset; статистика по всей системе, **не доказательство GEO 87 новых лотов**.
