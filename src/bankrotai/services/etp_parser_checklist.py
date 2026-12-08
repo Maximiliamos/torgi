@@ -18,6 +18,9 @@ from urllib.parse import urlsplit
 from bankrotai.connectors.etp_sources import (
     EtpSearchFilters, EtpSourceProfile, PROFILES as DIRECT_PROFILES, SOURCE_CONNECTOR_TYPES,
 )
+from bankrotai.services.source_access_guard import (
+    SourceAccessBlocked, source_access_block_reason,
+)
 
 CHECKS = (
     "catalogue_url", "transport", "catalogue_markup", "lot_discovery",
@@ -61,6 +64,8 @@ def _http_status(exc: Exception) -> int | None:
 def _error_kind(exc: Exception) -> tuple[str, str]:
     """Diagnostic categories are allowlisted; never expose provider text."""
     name = type(exc).__name__
+    if isinstance(exc, SourceAccessBlocked):
+        return BLOCKED, "source_access_gate"
     if name == "ConnectorCapabilityError":
         return NOT_APPLICABLE, "unsupported_connector_capability"
     if name in {"SSLError", "SSLCertVerificationError"}:
@@ -116,13 +121,14 @@ def _connector(source: str) -> tuple[Any, Any]:
 
 async def diagnose_source(
     source: str, *, max_pages: int = 2, detail_probes: int = 1,
-    pause_seconds: float = 1.0,
+    pause_seconds: float = 1.0, access_guard=None,
 ) -> dict[str, Any]:
     """Small bounded live sample. Never mutate, reconcile or publish lots."""
     if not 1 <= max_pages <= 2 or not 0 <= detail_probes <= 2:
         raise ValueError("unsafe_probe_limits")
     if not 1.0 <= pause_seconds <= 5.0:
         raise ValueError("unsafe_probe_cadence")
+    guard = access_guard or source_access_block_reason
     registry = {s: (url, p) for s, url, p in _definitions()}
     if source not in registry:
         raise ValueError("unknown_etp_source")
@@ -151,12 +157,15 @@ async def diagnose_source(
         state, reason = _error_kind(exc)
         stages[stage] = _entry(state, reason=reason, page=page)
         status = _http_status(exc)
+        if isinstance(exc, SourceAccessBlocked):
+            stages[stage]["block_reason"] = exc.reason
         if status is not None:
             stages[stage]["http_status"] = status
         stages[stage]["exception_class"] = type(exc).__name__[:60]
         if state != NOT_APPLICABLE and report["first_failure"] is None:
             report["first_failure"] = {
                 "stage": stage, "page": page, "category": reason,
+                **({"block_reason": exc.reason} if isinstance(exc, SourceAccessBlocked) else {}),
                 **({"http_status": status} if status is not None else {}),
             }
 
@@ -181,10 +190,10 @@ async def diagnose_source(
             with requests.Session() as session:
                 evidence = await asyncio.to_thread(
                     scan_cdtrf_pages, session, max_pages=max_pages,
-                    delay_seconds=pause_seconds,
+                    delay_seconds=pause_seconds, access_guard=guard,
                 )
         except Exception as exc:
-            fail("transport" if type(exc).__name__ in {
+            fail("transport" if isinstance(exc, SourceAccessBlocked) or type(exc).__name__ in {
                 "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout",
                 "SSLError", "HTTPError", "TooManyRedirects",
             } else "catalogue_markup", exc, 1)
@@ -233,6 +242,11 @@ async def diagnose_source(
         sample: list[Any] = []
         next_observed = False
         for page_number in range(1, max_pages + 1):
+            blocked = guard(source)
+            if blocked:
+                fail("transport" if page_number == 1 else "pagination_next",
+                     SourceAccessBlocked(blocked), page_number)
+                return report
             try:
                 page = await connector.search(filters, cursor)
             except Exception as exc:
@@ -397,6 +411,10 @@ async def diagnose_source(
                 status_proven = 0
                 requested_details = sample[:detail_probes]
                 for lot in requested_details:
+                    blocked = guard(source)
+                    if blocked:
+                        fail("individual_detail", SourceAccessBlocked(blocked), 1)
+                        break
                     try:
                         if can_fetch:
                             detail = await connector.fetch_lot(lot.external_id)
