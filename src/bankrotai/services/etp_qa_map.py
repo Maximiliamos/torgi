@@ -18,6 +18,9 @@ from bankrotai.connectors.registry import connector_registry
 from bankrotai.connectors.registry.etp_incremental import (
     EtpIncrementalFilters,
 )
+from bankrotai.services.source_access_guard import (
+    SourceAccessBlocked, source_access_block_reason,
+)
 
 PROFILES_BY_ID = {p.source_id: p for p in PROFILES}
 SUPPORTED = frozenset(PROFILES_BY_ID)
@@ -38,7 +41,11 @@ def _valid_geo_result(result: Any, cadastral: str) -> bool:
     )
 
 
-async def _collect(source: str, pages: int, per_page: int) -> tuple[list[Any], int, list[str]]:
+async def _collect(
+    source: str, pages: int, per_page: int, *,
+    access_guard=None,
+) -> tuple[list[Any], int, list[str], str | None]:
+    guard = access_guard or source_access_block_reason
     if source in {"m-ets.ru", "cdtrf.ru"}:
         connector = connector_registry.create(source)
         filters: Any = EtpIncrementalFilters(
@@ -52,10 +59,19 @@ async def _collect(source: str, pages: int, per_page: int) -> tuple[list[Any], i
     errors: list[str] = []
     cursor: str | None = None
     fetched = 0
+    blocked_reason: str | None = None
     for index in range(pages):
+        blocked_reason = guard(source)
+        if blocked_reason:
+            errors.append("source_access_blocked")
+            break
         try:
             page = await connector.search(filters, cursor)
             fetched += 1
+        except SourceAccessBlocked as exc:
+            blocked_reason = exc.reason
+            errors.append("source_access_blocked")
+            break
         except Exception as exc:
             errors.append(type(exc).__name__)
             break
@@ -70,21 +86,35 @@ async def _collect(source: str, pages: int, per_page: int) -> tuple[list[Any], i
             # Generic search is listing-only. Validate per-lot detail where proven.
             lot = candidate
             if source not in {"m-ets.ru", "cdtrf.ru"} and "fetch_lot" in connector.capabilities:
+                blocked_reason = guard(source)
+                if blocked_reason:
+                    errors.append("source_access_blocked")
+                    break
                 try:
                     detail = await connector.fetch_lot(identity)
                     if detail.external_id == identity and detail.source_system == source:
                         lot = detail
+                except SourceAccessBlocked as exc:
+                    blocked_reason = exc.reason
+                    errors.append("source_access_blocked")
+                    break
                 except Exception as exc:
                     errors.append("detail_" + type(exc).__name__)
+            if blocked_reason:
+                break
             results.append(lot)
+            if blocked_reason:
+                break
+        if blocked_reason:
+            break
         cursor = page.next_cursor
         if not cursor:
             break
-    return results, fetched, errors[:12]
+    return results, fetched, errors[:12], blocked_reason
 
 
 async def preview(source: str, *, pages: int = 2, per_page: int = 3,
-                  geo_limit: int = 2) -> dict[str, Any]:
+                  geo_limit: int = 2, access_guard=None) -> dict[str, Any]:
     """Bound live inspection for one source; never change production records."""
     if source not in SUPPORTED:
         raise ValueError("Unknown ETP source")
@@ -112,11 +142,16 @@ async def preview(source: str, *, pages: int = 2, per_page: int = 3,
     if profile.blocked_reason:
         return response
 
-    lots, fetched, errors = await _collect(source, pages, per_page)
+    lots, fetched, errors, blocked_reason = await _collect(
+        source, pages, per_page, access_guard=access_guard,
+    )
     response["pages_fetched"] = fetched
     response["candidate_count"] = len(lots)
     response["errors"] = errors
-    if not lots and errors:
+    if blocked_reason:
+        response["status"] = "blocked"
+        response["blocked_reason"] = blocked_reason[:160]
+    elif not lots and errors:
         response["status"] = "unavailable"
 
     # The same cadastre may appear multiple times: geocode it only once.
