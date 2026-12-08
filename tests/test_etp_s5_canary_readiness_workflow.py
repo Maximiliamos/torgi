@@ -16,6 +16,9 @@ def test_preflight_only_after_exact_accepted_main():
     assert '- "P11 production acceptance"' in WORKFLOW
     assert '- "Public WEB smoke"' in WORKFLOW
     assert '- "Production functional reliability"' in WORKFLOW
+    # The exact-SHA acceptance verifier also requires this workflow; without
+    # its completion trigger, S5 can race it and fail before the gate finishes.
+    assert '- "Production reliability"' in WORKFLOW
     assert "github.event.workflow_run.head_sha != ''" in WORKFLOW
     assert "github.event.workflow_run.conclusion == 'success'" in WORKFLOW
     assert "github.event.workflow_run.head_branch == 'main'" in WORKFLOW
