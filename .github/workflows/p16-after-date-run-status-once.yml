@@ -1,0 +1,49 @@
+name: Temporary P16 status after auction-date repair
+
+on:
+  push:
+    branches:
+      - fix/etp-diagnostic-access-gates-20261208
+
+permissions:
+  contents: read
+
+concurrency:
+  group: temporary-p16-date-status
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify deployed Home image SHA
+        shell: powershell
+        run: |
+          $image = (docker inspect --format '{{.Config.Image}}' bankrotai-home-map-worker).Trim()
+          if ($LASTEXITCODE -ne 0 -or $image -ne "bankrotai-home-api:5d53a862966bba4e88079e6e15646b630735aaf6") {
+            throw "Unexpected Home map worker image: $image"
+          }
+      - name: Read current P16 state without writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $env:RUNNER_TEMP 'p16-after-date-run-status.json'
+          $script = Get-Content -LiteralPath 'scripts/p16-readonly-baseline.py' -Raw -Encoding utf8
+          $output = $script | docker exec -i bankrotai-home-map-worker python -
+          if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'Read-only P16 status query failed' }
+          $result = ($output | Select-Object -Last 1 | ConvertFrom-Json)
+          if ($result.read_only -ne $true -or $result.no_mutations -ne $true) {
+            throw 'P16 query did not assert its read-only contract'
+          }
+          $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path -Encoding utf8
+          Write-Output ("P16_AUCTION_DATES=" + ($result.auction_dates | ConvertTo-Json -Depth 10 -Compress))
+      - name: Upload temporary P16 status
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: p16-after-date-run-status
+          path: ${{ runner.temp }}/p16-after-date-run-status.json
+          if-no-files-found: error
+          retention-days: 2
