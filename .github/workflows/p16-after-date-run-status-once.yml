@@ -44,6 +44,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: p16-after-date-run-status
-          path: \${{ runner.temp }}/p16-after-date-run-status.json
+          path: ${{ runner.temp }}/p16-after-date-run-status.json
           if-no-files-found: error
           retention-days: 2
