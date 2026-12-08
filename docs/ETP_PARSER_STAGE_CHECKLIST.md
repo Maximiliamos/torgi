@@ -2,7 +2,7 @@
 
 ## 2026-12-08 — current production evidence and source-level P16
 
-**Snapshot:** 15:51 UTC P16, with ETP read-only diagnostics completed by 15:55 UTC. This is a bounded diagnostic snapshot, not an approval of all sources.
+**Evidence assembled:** 16:10 UTC; P16 baseline at 15:51 UTC and ETP read-only diagnostics completed by 15:55 UTC. This is a bounded diagnostic snapshot, not an approval of all sources.
 
 ### Release gates
 
