@@ -7,6 +7,15 @@ from types import SimpleNamespace
 from bankrotai.services import etp_parser_checklist as checklist
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def allow_synthetic_provider_access(monkeypatch):
+    monkeypatch.setattr(checklist, "source_access_block_reason", lambda _source: None)
+
+
+
 def _lot(source: str, ident: str = "lot-1", **overrides):
     data = {
         "source_system": source,

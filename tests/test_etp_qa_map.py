@@ -10,6 +10,12 @@ import pytest
 from bankrotai.services import etp_qa_map
 
 
+@pytest.fixture(autouse=True)
+def allow_synthetic_provider_access(monkeypatch):
+    monkeypatch.setattr(etp_qa_map, "source_access_block_reason", lambda _source: None)
+
+
+
 def _lot(**kwargs):
     value = {
         "source_system": "etpu.ru",
@@ -56,7 +62,7 @@ def test_blocked_profile_never_performs_qa_network_or_geocoding(monkeypatch):
 
 
 def test_listing_only_qa_report_keeps_exact_lot_provenance_but_has_no_fake_geo(monkeypatch):
-    async def collect(*args):
+    async def collect(*args, **kwargs):
         return [_lot()], 1, [], None
     monkeypatch.setattr(etp_qa_map, "_collect", collect)
     result = asyncio.run(etp_qa_map.preview("etpu.ru", geo_limit=0))
@@ -70,7 +76,7 @@ def test_listing_only_qa_report_keeps_exact_lot_provenance_but_has_no_fake_geo(m
 
 
 def test_foreign_links_cannot_enter_manual_qa_map(monkeypatch):
-    async def collect(*args):
+    async def collect(*args, **kwargs):
         return [_lot(lot_url="https://evil.example/public/auctions/lots/view/123/")], 1, [], None
     monkeypatch.setattr(etp_qa_map, "_collect", collect)
     result = asyncio.run(etp_qa_map.preview("etpu.ru", geo_limit=0))
@@ -126,8 +132,9 @@ def test_dynamic_manual_pause_blocks_before_first_listing_request(monkeypatch):
             calls["search"] += 1
             pytest.fail("manual pause must prevent the provider request")
 
-    monkeypatch.setattr(etp_qa_map.SOURCE_CONNECTOR_TYPES, "__getitem__",
-                        lambda self, key: lambda: Connector(), raising=False)
+    monkeypatch.setattr(etp_qa_map, "SOURCE_CONNECTOR_TYPES", {
+        "etpu.ru": lambda: Connector(),
+    })
     result = asyncio.run(etp_qa_map.preview(
         "etpu.ru", geo_limit=0, access_guard=lambda _source: "manual_pause",
     ))
@@ -159,8 +166,9 @@ def test_access_gate_is_rechecked_before_each_detail_request(monkeypatch):
         calls["guard"] += 1
         return None if calls["guard"] == 1 else "circuit_open"
 
-    monkeypatch.setattr(etp_qa_map.SOURCE_CONNECTOR_TYPES, "__getitem__",
-                        lambda self, key: lambda: Connector(), raising=False)
+    monkeypatch.setattr(etp_qa_map, "SOURCE_CONNECTOR_TYPES", {
+        "etpu.ru": lambda: Connector(),
+    })
     result = asyncio.run(etp_qa_map.preview(
         "etpu.ru", geo_limit=0, access_guard=guard,
     ))

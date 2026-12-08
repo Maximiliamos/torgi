@@ -193,7 +193,7 @@ async def diagnose_source(
                     delay_seconds=pause_seconds, access_guard=guard,
                 )
         except Exception as exc:
-            fail("transport" if type(exc).__name__ in {
+            fail("transport" if isinstance(exc, SourceAccessBlocked) or type(exc).__name__ in {
                 "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout",
                 "SSLError", "HTTPError", "TooManyRedirects",
             } else "catalogue_markup", exc, 1)
