@@ -3,10 +3,9 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-from bankrotai.services import etp_parser_checklist as checklist
-
-
 import pytest
+
+from bankrotai.services import etp_parser_checklist as checklist
 
 
 @pytest.fixture(autouse=True)

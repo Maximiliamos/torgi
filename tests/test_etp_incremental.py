@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+import bankrotai.connectors.registry.etp_incremental as incremental_module
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
