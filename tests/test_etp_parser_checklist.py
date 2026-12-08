@@ -62,7 +62,9 @@ def test_live_sample_exposes_unknown_terminal_page_without_claiming_import(monke
         checklist, "_connector",
         lambda s: (FakeConnector(s), object()),
     )
-    result = asyncio.run(checklist.diagnose_source(source, pause_seconds=1.0))
+    result = asyncio.run(checklist.diagnose_source(
+        source, pause_seconds=1.0, access_guard=lambda _source: None,
+    ))
     stages = result["stages"]
     assert result["pages_checked"] == 2
     assert result["sample_lots"] == 2
@@ -80,7 +82,7 @@ def test_second_page_failure_records_exact_stage_and_page(monkeypatch):
         checklist, "_connector",
         lambda s: (FakeConnector(s, broken_second=True), object()),
     )
-    item = asyncio.run(checklist.diagnose_source("etpu.ru"))
+    item = asyncio.run(checklist.diagnose_source("etpu.ru", access_guard=lambda _source: None))
     assert item["first_failure"]["stage"] == "pagination_next"
     assert item["first_failure"]["page"] == 2
     assert item["stages"]["pagination_next"]["state"] == checklist.FAIL
@@ -157,7 +159,7 @@ def test_sberbank_filtered_page_can_advance_to_property_without_claiming_termina
                     'api_total_is_source_end':True,'terminal_page':18})
             return await super().search(filters,cursor)
     monkeypatch.setattr(checklist,'_connector',lambda source:(FilteredFirst(source),object()))
-    item=asyncio.run(checklist.diagnose_source('sberbank-ast.ru'))
+    item=asyncio.run(checklist.diagnose_source('sberbank-ast.ru', access_guard=lambda _source: None))
     assert item['pages_checked']==2 and item['sample_lots']==1
     assert item['stages']['lot_discovery']['state']==checklist.PASS
     assert item['stages']['last_page_proven']['state']==checklist.NOT_TESTED
@@ -171,3 +173,41 @@ def test_empty_sberbank_page_without_source_count_proof_still_fails(monkeypatch)
     monkeypatch.setattr(checklist,'_connector',lambda source:(Unproven(source),object()))
     item=asyncio.run(checklist.diagnose_source('sberbank-ast.ru'))
     assert item['first_failure']['category']=='empty_page'
+
+
+def test_dynamic_source_gate_blocks_before_catalogue_request(monkeypatch):
+    connector = FakeConnector("etpu.ru")
+    monkeypatch.setattr(checklist, "_connector", lambda _source: (connector, object()))
+    result = asyncio.run(checklist.diagnose_source(
+        "etpu.ru", access_guard=lambda _source: "manual_pause",
+    ))
+    assert result["pages_checked"] == 0
+    assert result["sample_lots"] == 0
+    assert result["stages"]["transport"]["state"] == checklist.BLOCKED
+    assert result["first_failure"]["category"] == "source_access_gate"
+    assert result["first_failure"]["block_reason"] == "manual_pause"
+
+
+def test_source_gate_is_rechecked_before_detail_request(monkeypatch):
+    class CountingConnector(FakeConnector):
+        detail_calls = 0
+
+        async def fetch_lot(self, external_id):
+            self.detail_calls += 1
+            return await super().fetch_lot(external_id)
+
+    connector = CountingConnector("etpu.ru")
+    calls = {"count": 0}
+
+    def guard(_source):
+        calls["count"] += 1
+        return None if calls["count"] == 1 else "circuit_open"
+
+    monkeypatch.setattr(checklist, "_connector", lambda _source: (connector, object()))
+    result = asyncio.run(checklist.diagnose_source(
+        "etpu.ru", access_guard=guard,
+    ))
+    assert result["pages_checked"] == 1
+    assert connector.detail_calls == 0
+    assert result["stages"]["individual_detail"]["state"] == checklist.BLOCKED
+    assert result["first_failure"]["category"] == "source_access_gate"
