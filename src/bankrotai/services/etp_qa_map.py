@@ -18,7 +18,9 @@ from bankrotai.connectors.registry import connector_registry
 from bankrotai.connectors.registry.etp_incremental import (
     EtpIncrementalFilters,
 )
-from bankrotai.services.source_access_guard import source_access_block_reason
+from bankrotai.services.source_access_guard import (
+    SourceAccessBlocked, source_access_block_reason,
+)
 
 PROFILES_BY_ID = {p.source_id: p for p in PROFILES}
 SUPPORTED = frozenset(PROFILES_BY_ID)
@@ -66,6 +68,10 @@ async def _collect(
         try:
             page = await connector.search(filters, cursor)
             fetched += 1
+        except SourceAccessBlocked as exc:
+            blocked_reason = exc.reason
+            errors.append("source_access_blocked")
+            break
         except Exception as exc:
             errors.append(type(exc).__name__)
             break
@@ -88,8 +94,14 @@ async def _collect(
                     detail = await connector.fetch_lot(identity)
                     if detail.external_id == identity and detail.source_system == source:
                         lot = detail
+                except SourceAccessBlocked as exc:
+                    blocked_reason = exc.reason
+                    errors.append("source_access_blocked")
+                    break
                 except Exception as exc:
                     errors.append("detail_" + type(exc).__name__)
+            if blocked_reason:
+                break
             results.append(lot)
             if blocked_reason:
                 break

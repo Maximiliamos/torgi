@@ -428,3 +428,18 @@ def test_cdtrf_gate_blocks_before_catalogue_request(monkeypatch):
             access_guard=lambda _source: "manual_pause",
         )
     assert calls["preview"] == 0
+
+
+def test_home_readonly_probe_reports_dynamic_gate_as_blocked(monkeypatch):
+    from bankrotai.services import etp_incremental_probe as probe
+    from bankrotai.services.source_access_guard import SourceAccessBlocked
+
+    class GuardedConnector:
+        async def search(self, *args, **kwargs):
+            raise SourceAccessBlocked("manual_pause")
+
+    monkeypatch.setattr(probe.connector_registry, "create", lambda _source: GuardedConnector())
+    report = asyncio.run(probe.run_probe())
+    assert [item["status"] for item in report["sources"]] == ["blocked", "blocked"]
+    assert all(item["healthy"] is False for item in report["sources"])
+    assert all(item["block_reason"] == "manual_pause" for item in report["sources"])
