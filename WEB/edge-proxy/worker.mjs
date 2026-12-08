@@ -1,4 +1,4 @@
-/* global URL, Response, fetch, Request, Headers */
+/* global AbortSignal, URL, Response, fetch, Request, Headers */
 
 const PAGES_ORIGIN = "https://bankrotai.pages.dev";
 const API_ORIGIN = "https://api.sterdez.online";
@@ -11,6 +11,37 @@ const SECURITY_HEADERS = {
 };
 
 const IMMUTABLE_ASSET = /^\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.(?:css|js|mjs|woff2?|png|jpe?g|svg|webp|avif)$/i;
+const IMMUTABLE_FETCH_TIMEOUT_MS = 8_000;
+const IMMUTABLE_FETCH_ATTEMPTS = 2;
+
+async function fetchImmutableAsset(upstreamRequest) {
+  const options = { cf: { cacheEverything: true, cacheTtl: 31_536_000 } };
+  let lastError;
+  for (let attempt = 0; attempt < IMMUTABLE_FETCH_ATTEMPTS; attempt += 1) {
+    try {
+      const timedRequest = new Request(upstreamRequest, {
+        signal: AbortSignal.timeout(IMMUTABLE_FETCH_TIMEOUT_MS),
+      });
+      const response = await fetch(timedRequest, options);
+      if (response.status >= 500 && attempt + 1 < IMMUTABLE_FETCH_ATTEMPTS) {
+        await response.body?.cancel().catch(() => undefined);
+        continue;
+      }
+      const body = timedRequest.method === "HEAD" || response.body === null
+        ? null
+        : await response.arrayBuffer();
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 >= IMMUTABLE_FETCH_ATTEMPTS) throw error;
+    }
+  }
+  throw lastError || new Error("Immutable asset fetch failed");
+}
 
 function withSecurityHeaders(headers = new Headers()) {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
@@ -68,10 +99,10 @@ export default {
     try {
       response = incoming.pathname.startsWith("/api/")
         ? await env.API_PROXY.fetch(upstreamRequest)
-        : await fetch(upstreamRequest, incoming.pathname === "/deployment.json"
-          ? { cache: "no-store" }
-          : immutableAsset
-            ? { cf: { cacheEverything: true, cacheTtl: 31_536_000 } }
+        : immutableAsset
+          ? await fetchImmutableAsset(upstreamRequest)
+          : await fetch(upstreamRequest, incoming.pathname === "/deployment.json"
+            ? { cache: "no-store" }
             : undefined);
     } catch {
       return unavailableResponse(incoming);
