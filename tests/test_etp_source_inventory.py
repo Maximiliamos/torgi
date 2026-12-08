@@ -6,7 +6,7 @@ from bankrotai.services import etp_source_inventory as module
 
 
 def test_sanitized_inventory_covers_all_22_profiles_without_pii(monkeypatch):
-    def fake_probe(*, session, ids, limit, delay_seconds):
+    def fake_probe(*, session, ids, limit, delay_seconds, access_guard):
         assert ids is None and limit == 5 and delay_seconds == 1.0
         return {
             "sources": [
@@ -76,3 +76,18 @@ def test_readiness_is_not_conflated_with_production_import(monkeypatch):
     assert all(x["production_ingestion_enabled_by_inventory"] is False for x in report["sources"])
     assert "PRIVATE DETAILS" not in str(report)
     assert sum(report["source_status_counts"].values()) == 22
+
+
+def test_dynamic_gate_state_is_not_counted_as_a_provider_probe(monkeypatch):
+    def fake_probe(**kwargs):
+        return {"sources": [{
+            "source": "etpu.ru", "status": "blocked_access_gate",
+            "block_reason": "manual_pause", "candidates": [],
+        }]}
+    monkeypatch.setattr(module, "batch_probe", fake_probe)
+    report = module.run_inventory(session=Mock(), source_ids=("etpu.ru",))
+    item = report["sources"][0]
+    assert item["status"] == "blocked_access_gate"
+    assert item["readiness_stage"] == "blocked"
+    assert item["block_reason"] == "manual_pause"
+    assert item["candidate_count"] == 0
