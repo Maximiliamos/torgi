@@ -11,20 +11,24 @@ const SECURITY_HEADERS = {
 };
 
 const IMMUTABLE_ASSET = /^\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.(?:css|js|mjs|woff2?|png|jpe?g|svg|webp|avif)$/i;
-const IMMUTABLE_FETCH_TIMEOUT_MS = 8_000;
-const IMMUTABLE_FETCH_ATTEMPTS = 2;
+const PAGES_FETCH_TIMEOUT_MS = 8_000;
+const PAGES_FETCH_ATTEMPTS = 2;
+const IMMUTABLE_CACHE_OPTIONS = {
+  cf: { cacheEverything: true, cacheTtlByStatus: { "200": 31_536_000, "201-599": -1 } },
+};
 
-async function fetchImmutableAsset(upstreamRequest) {
-  const options = { cf: { cacheEverything: true, cacheTtl: 31_536_000 } };
+// Bound both headers and body for browser-critical, replayable Pages reads.
+// Do not retry API calls or requests with a body.
+async function fetchCriticalPagesResource(upstreamRequest, options) {
   let lastError;
-  for (let attempt = 0; attempt < IMMUTABLE_FETCH_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < PAGES_FETCH_ATTEMPTS; attempt += 1) {
     try {
       const timedRequest = new Request(upstreamRequest, {
-        signal: AbortSignal.timeout(IMMUTABLE_FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(PAGES_FETCH_TIMEOUT_MS),
       });
       const response = await fetch(timedRequest, options);
-      if (response.status >= 500 && attempt + 1 < IMMUTABLE_FETCH_ATTEMPTS) {
-        await response.body?.cancel().catch(() => undefined);
+      if (response.status >= 500 && attempt + 1 < PAGES_FETCH_ATTEMPTS) {
+        void response.body?.cancel().catch(() => undefined);
         continue;
       }
       const body = timedRequest.method === "HEAD" || response.body === null
@@ -37,10 +41,10 @@ async function fetchImmutableAsset(upstreamRequest) {
       });
     } catch (error) {
       lastError = error;
-      if (attempt + 1 >= IMMUTABLE_FETCH_ATTEMPTS) throw error;
+      if (attempt + 1 >= PAGES_FETCH_ATTEMPTS) throw error;
     }
   }
-  throw lastError || new Error("Immutable asset fetch failed");
+  throw lastError || new Error("Critical Pages fetch failed");
 }
 
 function withSecurityHeaders(headers = new Headers()) {
@@ -95,15 +99,17 @@ export default {
       redirect: "manual",
     });
     const immutableAsset = IMMUTABLE_ASSET.test(incoming.pathname);
+    const safeRead = request.method === "GET" || request.method === "HEAD";
+    const isNavigation = incoming.pathname === "/" ||
+      (request.headers.get("accept") || "").includes("text/html");
     let response;
     try {
       response = incoming.pathname.startsWith("/api/")
         ? await env.API_PROXY.fetch(upstreamRequest)
-        : immutableAsset
-          ? await fetchImmutableAsset(upstreamRequest)
-          : await fetch(upstreamRequest, incoming.pathname === "/deployment.json"
-            ? { cache: "no-store" }
-            : undefined);
+        : safeRead && (immutableAsset || isNavigation || incoming.pathname === "/deployment.json")
+          ? await fetchCriticalPagesResource(upstreamRequest,
+            immutableAsset ? IMMUTABLE_CACHE_OPTIONS : { cache: "no-store" })
+          : await fetch(upstreamRequest);
     } catch {
       return unavailableResponse(incoming);
     }
@@ -120,8 +126,10 @@ export default {
 
     if (incoming.pathname === "/deployment.json") {
       headers.set("cache-control", "no-store");
-    } else if (immutableAsset && response.ok) {
+    } else if (immutableAsset && response.status === 200) {
       headers.set("cache-control", "public, max-age=31536000, immutable");
+    } else if (immutableAsset && response.status >= 400) {
+      headers.set("cache-control", "no-store");
     }
     return new Response(response.body, {
       status: response.status,
