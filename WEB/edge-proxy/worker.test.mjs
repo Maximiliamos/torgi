@@ -163,7 +163,7 @@ describe("canonical Cloudflare edge proxy", () => {
   it("does not retry API mutations even when upstream fails", async () => {
     const apiFetch = vi.fn().mockRejectedValue(new TypeError("unavailable"));
     const response = await worker.fetch(new Request("https://sterdez.online/api/lots", {
-      method: "POST", body: "{}",
+      method: "DELETE",
     }), { API_PROXY: { fetch: apiFetch } });
     expect(apiFetch).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(503);
