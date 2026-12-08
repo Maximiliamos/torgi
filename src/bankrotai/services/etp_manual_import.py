@@ -18,10 +18,37 @@ from bankrotai.connectors.registry.etp_incremental import EtpIncrementalFilters,
 APPROVED = ("m-ets.ru", "cdtrf.ru")
 
 
+def _active_nationwide_ingestion_ids() -> list[str]:
+    """Read durable queued/running sync rows; never clear or mutate an ingestion lease."""
+    from sqlalchemy import select
+
+    from bankrotai.db import LotSyncRun, SessionLocal
+
+    with SessionLocal() as session:
+        return list(session.scalars(
+            select(LotSyncRun.id).where(LotSyncRun.status.in_(("queued", "running")))
+        ))
+
+
+def _assert_nationwide_ingestion_idle() -> None:
+    try:
+        active = _active_nationwide_ingestion_ids()
+    except Exception as exc:
+        # An unavailable DB or unreadable run state is not proof of idleness.
+        raise PermissionError(
+            "Refusing import: cannot prove nationwide ingestion is idle"
+        ) from exc
+    if active:
+        raise PermissionError(
+            "Refusing import: nationwide ingestion is active; wait for terminal status"
+        )
+
+
 def _assert_apply_allowed() -> None:
     if (os.environ.get("ETP_OPERATOR_CANARY_IMPORT_ENABLED") != "1"
             or os.environ.get("ETP_CANARY_BACKUP_VERIFIED") != "1"):
         raise PermissionError("Refusing import: operator and verified-backup gates are required")
+    _assert_nationwide_ingestion_idle()
 
 
 def verified_canary_items(page, *, source: str, limit: int) -> list:
@@ -114,7 +141,7 @@ def run_import(
     if audit_collisions and apply:
         raise ValueError("Collision preview cannot be combined with --apply")
     if apply:
-        _assert_apply_allowed()  # Must happen before any network/DB access.
+        _assert_apply_allowed()  # Operator/backup gates plus read-only active-run check before provider requests.
     lots = asyncio.run(collect_lots(source, limit))
     report: dict[str, Any] = {"source": source, "verified_detail_count": len(lots),
               "persisted_count": 0, "persisted_external_ids": [],
@@ -142,8 +169,11 @@ def run_import(
         raise RuntimeError("No verified real-estate lots found; refusing empty import")
     if len(lots) > limit or len(lots) > 2:
         raise ValueError("Refusing unbounded ETP canary persistence")
-    # Candidate pages can change between preflight and apply. Recheck the
-    # entire write batch before opening a transaction: no two different sale
+    # Candidate pages and the ingestion queue can change during provider reads.
+    # Recheck durable active-run state immediately before the write transaction;
+    # never clear a lease or proceed when idleness cannot be proven.
+    _assert_nationwide_ingestion_idle()
+    # Recheck the entire write batch before opening a transaction: no two different sale
     # IDs may reuse one cadastral number in this tiny operator canary.
     if len({str(lot.cadastral_number or "").strip() for lot in lots}) != len(lots):
         raise ValueError("Canary batch repeats a cadastral number; manual review required")
