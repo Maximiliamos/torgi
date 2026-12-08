@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.services.source_access_guard import source_access_block_reason
+
 
 PROPERTY_WORDS = re.compile(
     r"(?:недвижим|земельн|участок|квартир|комнат|помещени|здани|"

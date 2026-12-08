@@ -13,6 +13,10 @@ from typing import Callable
 
 import requests
 
+from bankrotai.services.source_access_guard import (
+    require_source_access, source_access_block_reason,
+)
+
 from bankrotai.connectors.registry.captured_etp_api import parse_cdtrf_api_page
 from bankrotai.services.etp_cdtrf_canary import API, MAX_RESPONSE, REQUEST_TIMEOUT
 

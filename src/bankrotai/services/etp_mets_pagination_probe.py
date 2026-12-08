@@ -13,6 +13,10 @@ from typing import Callable
 
 import requests
 
+from bankrotai.services.source_access_guard import (
+    require_source_access, source_access_block_reason,
+)
+
 from bankrotai.connectors.registry.mets_public import (
     APARTMENTS_URL, MAX_HTML_BYTES, MetsEvidenceError, discover_lot_urls,
 )
