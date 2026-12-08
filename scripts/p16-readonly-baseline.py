@@ -86,6 +86,20 @@ def build_date_report(session, *, now=None) -> dict:
                      and receipt.get("external_id") == row.external_id)
             checked = parse_timestamp(receipt.get("checked_at_utc")) if valid else None
             recent = checked is not None and timedelta(0) <= now - checked < MAX_AGE
+            if unresolved:
+                # Separate missing core timing by evidence, without asserting
+                # that an empty/partial parser observation proves nonpublication.
+                if not valid or checked is None:
+                    counts["unresolved_no_exact_receipt"] += 1
+                elif receipt.get("status") == "error":
+                    counts["unresolved_error_receipt"] += 1
+                elif receipt.get("observed_fields"):
+                    counts["unresolved_partial_observation"] += 1
+                else:
+                    counts["unresolved_empty_observation"] += 1
+            counts["candidate_missing_start_only_not_recently_checked"] += int(
+                not unresolved and dates["application_start_at"] is None and not archived and not recent
+            )
             if valid and checked is not None:
                 counts["refresh_receipt"] += 1
                 if receipt.get("status") == "error":
