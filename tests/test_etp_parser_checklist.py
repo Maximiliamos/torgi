@@ -200,6 +200,15 @@ def test_source_gate_is_rechecked_before_detail_request(monkeypatch):
     class CountingConnector(FakeConnector):
         detail_calls = 0
 
+        async def search(self, filters, cursor=None):
+            # Isolate the detail-stage gate: no next-page request should consume
+            # the second guard check before the individual-detail probe.
+            return SimpleNamespace(
+                items=[_lot(self.source)],
+                next_cursor=None,
+                metadata={"complete_source_inventory": False},
+            )
+
         async def fetch_lot(self, external_id):
             self.detail_calls += 1
             return await super().fetch_lot(external_id)
