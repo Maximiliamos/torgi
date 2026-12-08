@@ -36,7 +36,7 @@ describe("canonical Cloudflare edge proxy", () => {
     ));
 
     expect(fetchMock.mock.calls[0][1]).toEqual({
-      cf: { cacheEverything: true, cacheTtl: 31_536_000 },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200": 31_536_000, "201-599": -1 } },
     });
     expect(response.headers.get("cache-control"))
       .toBe("public, max-age=31536000, immutable");
@@ -78,9 +78,6 @@ describe("canonical Cloudflare edge proxy", () => {
     expect(response.headers.get("retry-after")).toBe("5");
     expect(await response.text()).toContain("Сервис временно недоступен");
   });
-});
-
-
 
   it("retries one failed immutable asset fetch and returns the completed body", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
@@ -126,3 +123,49 @@ describe("canonical Cloudflare edge proxy", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("retry-after")).toBe("5");
   });
+
+  it("retries a transient Pages navigation failure without caching HTML", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("navigation upstream timeout"))
+      .mockResolvedValueOnce(new Response("<html>ready</html>"));
+
+    const response = await worker.fetch(new Request("https://sterdez.online/"));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1]).toEqual({ cache: "no-store" });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("<html>ready</html>");
+  });
+
+  it("retries a navigation when the upstream body fails after headers", async () => {
+    const failedResponse = new Response("incomplete");
+    vi.spyOn(failedResponse, "arrayBuffer").mockRejectedValueOnce(new TypeError("body disconnected"));
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(failedResponse)
+      .mockResolvedValueOnce(new Response("complete"));
+
+    const response = await worker.fetch(new Request("https://sterdez.online/lots", {
+      headers: { accept: "text/html" },
+    }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await response.text()).toBe("complete");
+  });
+
+  it("never assigns an immutable lifetime to missing assets", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("not found", { status: 404, headers: { "cache-control": "max-age=31536000" } }),
+    );
+    const response = await worker.fetch(new Request("https://sterdez.online/assets/index-MISSING1.js"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("does not retry API mutations even when upstream fails", async () => {
+    const apiFetch = vi.fn().mockRejectedValue(new TypeError("unavailable"));
+    const response = await worker.fetch(new Request("https://sterdez.online/api/lots", {
+      method: "POST", body: "{}",
+    }), { API_PROXY: { fetch: apiFetch } });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+  });
+});
