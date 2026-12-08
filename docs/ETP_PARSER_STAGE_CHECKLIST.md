@@ -1,5 +1,75 @@
 # ETP stage checklist — operator contract
 
+## 2026-12-08 — current production evidence and source-level P16
+
+**Snapshot:** 15:51 UTC P16, with ETP read-only diagnostics completed by 15:55 UTC. This is a bounded diagnostic snapshot, not an approval of all sources.
+
+### Release gates
+
+- Application SHA at snapshot: \`a7c5d2e3a0188c8e2b308d721202d465b3f8a640\`.
+- PRs #1358, #1359 and #1360 merged; mandatory CI: 9/9 each ([#1358 run](https://github.com/Maximiliamos/torgi/actions/runs/48060727512), [#1359 run](https://github.com/Maximiliamos/torgi/actions/runs/48061151821), [#1360 run](https://github.com/Maximiliamos/torgi/actions/runs/48092230116)).
+- Exact-SHA deploys passed: [Home](https://github.com/Maximiliamos/torgi/actions/runs/48096832212), [Cloudflare](https://github.com/Maximiliamos/torgi/actions/runs/48096832270), [REG.RU](https://github.com/Maximiliamos/torgi/actions/runs/48096832090). [Public WEB smoke](https://github.com/Maximiliamos/torgi/actions/runs/48097904005), [Production functional reliability](https://github.com/Maximiliamos/torgi/actions/runs/48097904009), [Production reliability](https://github.com/Maximiliamos/torgi/actions/runs/48096831933) passed.
+- [P16 read-only baseline](https://github.com/Maximiliamos/torgi/actions/runs/48097426010): no active ingestion, 33,502 map points and zero missing projection rows. P16's auction-date inventory has 21 configured sources; 18 have current map rows. \`tbankrot.ru\`, \`vertrades.ru\` and \`zakazrf.ru\` have no current map rows in this report.
+- [PR #1363](https://github.com/Maximiliamos/torgi/pull/1363) adds runtime source-access checks before diagnostic requests and a trigger for S5 readiness after \`Production reliability\` completes. Its mandatory CI passed 9/9; merge/deploy was pending at this snapshot.
+
+### Auction-date counts by source
+
+The last date run, \`e305149b-ae71-4800-82af-31741c5ffbeb\`, ended \`partial\` at 15:06:57 UTC. The post-deploy queue returned \`already_submitted\` for the existing v3 idempotency marker; it did not create a second mass task. P16 reports 10 \`success\` and 10 \`partial\` runs in its 72-hour window. There was no active run at the P16 snapshot.
+
+| Source | Map rows | Applicable complete | Unresolved applicable | No exact receipt | Errors | Empty | Partial | Not checked | Start-only |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| alfalot.ru | 5 | 0 | 5 | — | — | 5 | — | 0 | 0 |
+| arbbitlot.ru | 51 | 40 | 11 | — | — | 11 | — | 0 | 40 |
+| aukcioncenter.ru | 5 | 0 | 5 | — | — | 3 | 2 | 5 | 0 |
+| bidexpert.ru | 5,638 | 5,518 | 120 | — | — | — | 120 | 0 | 0 |
+| cdtrf.ru | 1,563 | 1,531 | 32 | — | 26 | — | 6 | 28 | 0 |
+| centerr.ru | 83 | 62 | 21 | — | — | 21 | — | 0 | 8 |
+| etpu.ru | 90 | 90 | 0 | — | — | — | — | 0 | 29 |
+| fabrikant.ru | 161 | 108 | 53 | 53 | — | — | — | 53 | 0 |
+| fedresurs.ru | 499 | 499 | 0 | — | — | — | — | 0 | 0 |
+| lot-online.ru | 1,610 | 438 | 1,172 | — | — | 1,172 | — | 0 | 0 |
+| m-ets.ru | 1,735 | 586 | 1,149 | — | — | 14 | 1,135 | 0 | 0 |
+| nistp.ru | 715 | 455 | 260 | — | — | — | 260 | 0 | 2 |
+| rus-on.ru | 183 | 173 | 10 | 8 | — | — | 2 | 10 | 0 |
+| sberbank-ast.ru | 63 | 63 | 0 | — | — | — | — | 0 | 0 |
+| sistematorg.com | 161 | 161 | 0 | — | — | — | — | 0 | 0 |
+| torgi-russia.ru | 16,085 | 10,069 | 6,016 | 5,952 | 9 | 44 | 11 | 5,975 | 0 |
+| torgi.gov.ru | 4,845 | 4,154 | 691 | — | — | — | 691 | 0 | 0 |
+| utpl.ru | 10 | 3 | 7 | — | — | 7 | — | 7 | 1 |
+| **TOTAL** | **33,502** | **23,950** | **9,552** | **6,013** | **35** | **1,277** | **2,227** | **6,078** | **80** |
+
+\`—\` means that this receipt category was not recorded for that source in the P16 report; it must not be silently converted to zero. The four unresolved receipt classes are disjoint and sum to 9,552: no exact receipt 6,013, errors 35, empty 1,277, partial 2,227. An empty observation does not prove that the provider has no date.
+
+Across all sources, 11,733 rows miss at least one of deadline/auction fields and 7,320 miss application start. These field-level counts overlap. There are also 2,181 public-offer periods without an auction; these are handled separately and must not be treated as missing auction dates. Examples: Торги России 833, М-ЭТС 586, CDTRF 562, ГИС Торги 10. The applicable-timing counters above are the acceptance metric.
+
+### Access gates — do not bypass
+
+At the P16 snapshot, date refresh was blocked for eight sources:
+
+- Half-open after upstream/network failures: \`aukcioncenter.ru\` (\`unknown_upstream\`), \`etpu.ru\` (\`unknown_upstream\`), \`fabrikant.ru\` (\`unknown_upstream\`), \`rus-on.ru\` (\`read_timeout\`), \`utpl.ru\` (\`http_429\`), \`vertrades.ru\` (\`unknown_upstream\`).
+- \`fedresurs.ru\`: provider access limited.
+- \`tbankrot.ru\`: manual pause.
+
+No circuit, manual pause or lease may be reset to force a probe. A source gate can change between catalogue and detail requests, so every new request must re-check the live gate. PR #1363 adds that dynamic check to ETP inventory, parser checklist, QA map, direct catalogue and incremental diagnostics. Its tests assert that a gate change stops subsequent requests.
+
+### First-party card and read-only evidence
+
+- **Лот-онлайн:** stage checklist saw 146 sample lots over two pages; one exact detail identity was verified. The sample's price/status/category checks passed, but full pagination/source coverage was not proven. Regression fixtures bind to \`product_id=1761438\` and primary detail \`lotId=200716003\`; they parse explicit application start/deadline labels and do not promote a public-offer result date to an auction date. The 1,172 empty P16 observations remain unresolved, not evidence of absent dates.
+- **Торги России:** #1360 reads timeline labels only from the exact requested detail DOM, excludes recommendation and \`noindex\` cards, and leaves conflicting payload/DOM dates unresolved. Regression fixture \`6754487\` verifies the primary-card boundary. P16 has 5,975 not-recently-checked candidates and a closed source gate. No post-#1360 mass refresh has completed yet; wait for the scheduled run and terminal status.
+- **М-ЭТС:** bounded pagination verified five pages and 100 distinct catalogue IDs; 10 exact detail identities were validated with zero rejects. The Home read-only pilot validated 5/5 detail probes. Regression fixtures include \`240512-1\`, \`242979-1\`, \`241542-1\` and \`230747-5\`, including public-offer period semantics and exact SKU binding. P16: 586 public offers are complete; 1,149 applicable timings remain unresolved (1,135 partial, 14 empty). The checklist's listing sample has unknown catalogue status, while the independent detail status was verified; keep these stages separate.
+- **CDTRF:** Home read-only pilot validated 5/5 details; P16 has 32 unresolved applicable timings (26 errors, 6 partial) and 28 not-recently-checked candidates.
+- **All-source ETP QA:** 21 profiles, 89 candidates, 7 mapped candidates, zero DB/map writes. The 22-source inventory probed 22/22 but explicitly reports \`complete_source_inventory=false\`, \`archival_allowed=false\`, \`map_publication=false\`; none are certified for ingestion.
+- **Parser stage checklist:** 22 sources, sample-only. It reported 17 first failures/blocks. This is not 17 confirmed parser defects: it includes three explicitly blocked profiles, provider access/schema failures and sample-only missing prices/status/classification. Reassess each only when the provider gate permits a request and an exact primary card supports the diagnosis.
+
+### Safe next sequence
+
+1. Keep the current 12-hour per-lot cooldown. Do not create another mass task while a date run is active; the v3 post-deploy queue marker already exists.
+2. Let the scheduled auction-date task run at 06:30/18:30 UTC. Inspect the run to terminal status; \`partial\` is terminal but not success.
+3. Take a fresh P16 read-only baseline after the terminal run and compare each source's no-receipt/error/empty/partial/start-only counters.
+4. Re-probe only sources whose gates allow requests. Fix confirmed parser defects with exact primary-card fixtures and regression tests; do not weaken identity, date-conflict, source-end, access or archival guards.
+5. Treat S5/ETP canary \`skipped\` as not run, never as a pass. The previous S5 readiness failure was a trigger-order race: the verifier started before \`Production reliability\` completed. PR #1363 adds that completion trigger and a regression assertion.
+
+
 **ТЕСТЫ обновлённой интеграции:** [Production reliability run 42532420382](https://github.com/Maximiliamos/torgi/actions/runs/42532420382) на кодовом SHA `eaec0e19d00b5167ba1e6e08adfda130badf55a3` завершился успешно: **9/9 проверок, SQLite 1 472 passed / 11 deselected**, PostgreSQL, WEB, lint/types, миграции, Windows и оба Docker smoke. REG.RU S3 diagnostics 42532420330 тоже success, но это проверка CI, не proof публичного manifest 8 ноября. Последний документационный commit проверяется отдельно.
 
 **Фоновый GEO-статус Home:** [Phase 3 Lite 42530629088](https://github.com/Maximiliamos/torgi/actions/runs/42530629088) от 8 Nov показал `geo_percent=61.3`, `geo_actionable_remaining=9`, `geo_deferred_no_match=45408`, `geo_deferred_validation=1836`, `geo_network_wait=3`, `geo_external_network_degraded=false` и одну текущую MapDataset; статистика по всей системе, **не доказательство GEO 87 новых лотов**.
