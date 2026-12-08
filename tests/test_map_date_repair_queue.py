@@ -45,3 +45,45 @@ def test_postdeploy_queue_leaves_blocked_source_untouched():
     assert result["status"] == "no_eligible_candidates"
     with factory() as session:
         assert session.scalar(select(AppSetting).where(AppSetting.key == REPAIR_KEY)) is None
+
+
+def test_postdeploy_queue_does_not_duplicate_an_active_date_run():
+    from bankrotai.db import LotSyncRun
+
+    factory = sessions()
+    mapped(factory, count=2, source="m-ets.ru")
+    with factory() as session:
+        session.add(LotSyncRun(
+            id="active-date-run", triggered_by="existing", trigger_type="auction_dates",
+            status="running", total_sources=1,
+        ))
+        session.commit()
+
+    def enqueue(**kwargs):
+        raise AssertionError("an active auction_dates run must not be duplicated")
+
+    result = queue_postdeploy_date_repair(factory, enqueue=enqueue)
+    assert result == {"status": "existing_date_run", "run_id": "active-date-run"}
+    with factory() as session:
+        assert session.scalar(select(AppSetting).where(AppSetting.key == REPAIR_KEY)) is None
+
+
+def test_new_repair_key_allows_one_postdeploy_run_after_previous_release_marker():
+    factory = sessions()
+    mapped(factory, count=2, source="m-ets.ru")
+    with factory() as session:
+        session.add(AppSetting(
+            key="map_dates_repair_20261207_v2", value='{"status":"queued","task_id":"old-task"}'
+        ))
+        session.commit()
+    calls = []
+
+    def enqueue(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(id="new-task")
+
+    result = queue_postdeploy_date_repair(factory, enqueue=enqueue)
+    assert result["status"] == "queued"
+    assert calls == [{"kwargs": {"sources": ["m-ets.ru"]}, "countdown": 30}]
+    assert queue_postdeploy_date_repair(factory, enqueue=enqueue)["status"] == "already_submitted"
+    assert len(calls) == 1

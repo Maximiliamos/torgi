@@ -81,7 +81,7 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
         .where(ProcessedLot.id.in_(published_ids), SourceLot.source_system == source,
                ProcessedLot.is_archived.is_(False))
         .order_by(SourceLot.id).execution_options(yield_per=100))
-    result: list[tuple[datetime, int]] = []
+    result: list[tuple[int, datetime, int]] = []
     for row in rows:
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         receipt = raw.get(RECEIPT)
@@ -97,11 +97,13 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
-        if needs_date_refresh(item):
-            # Never-checked publications first, then oldest observations. A
-            # rolling 12h cooldown must not starve higher IDs in long scans.
-            result.append((checked or datetime.min.replace(tzinfo=timezone.utc), row.id))
-    return [row_id for _, row_id in sorted(result)]
+        core_missing = needs_date_refresh(item)
+        if core_missing or source_auction_date(item, "application_start_at") is None:
+            # Preserve the deadline/auction priority, then repair missing
+            # application starts. Within each group, never-checked first.
+            result.append((0 if core_missing else 1,
+                           checked or datetime.min.replace(tzinfo=timezone.utc), row.id))
+    return [row_id for _, _, row_id in sorted(result)]
 
 
 def source_access_error(session, source: str) -> str | None:
@@ -280,10 +282,18 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 row = session.get(SourceLot, source_id)
             if row is None:
                 continue
+            wait = self.interval - (time.monotonic() - last_request)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            # A pause, provider circuit or network hold may be activated
+            # while a long wave is running. Recheck before every request.
+            with self.session_factory() as session:
+                error = source_access_error(session, spec.source_id)
+            if error:
+                result.error, result.phase = error, "access_deferred"
+                stopped = True
+                break
             try:
-                wait = self.interval - (time.monotonic() - last_request)
-                if wait > 0:
-                    await asyncio.sleep(wait)
                 fetched_at = datetime.now(timezone.utc)
                 last_request = time.monotonic()
                 detail = await self._await_with_lease_heartbeat(run_id, fetch_dates(connector, row))
@@ -333,7 +343,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 result.progress_current = result.items_seen
                 result.resume_cursor = str(source_id)
                 self._upsert_source_run(run_id, result)
-        result.status = "partial" if result.items_failed else "success"
+        result.status = ("partial" if result.items_seen else "failed") if stopped else (
+            "partial" if result.items_failed else "success"
+        )
         if not stopped and len(ids) > result.items_seen:
             self.more_sources.add(spec.source_id)
             result.phase = "wave_complete"
