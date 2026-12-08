@@ -283,3 +283,39 @@ def test_date_refresh_prioritizes_never_checked_then_oldest_receipts():
         assert candidates(session, ids, rows[0].source_system, now=now) == [
             rows[2].id, rows[1].id, rows[0].id,
         ]
+
+def test_missing_application_start_is_repairable_after_core_gaps():
+    factory = sessions()
+    ids = mapped(factory, count=2)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        rows[0].application_deadline = datetime(2026, 12, 15, 18)
+        rows[0].auction_at = datetime(2026, 12, 16, 12)
+        rows[0].application_start_at = None
+        session.commit()
+        assert candidates(session, ids, rows[0].source_system) == [rows[1].id, rows[0].id]
+
+
+def test_pause_activated_during_wave_stops_before_next_request():
+    from bankrotai.db import AppSetting
+
+    factory = sessions()
+    mapped(factory, count=3)
+
+    class PausingDetails(FreshDetails):
+        async def fetch_lot(self, external):
+            lot = await super().fetch_lot(external)
+            with factory() as session:
+                session.add(AppSetting(key="source_paused:bidexpert.ru", value="true"))
+                session.commit()
+            return lot
+
+    connector = PausingDetails()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert len(connector.calls) == 1
+    assert result["status"] == "partial"
+    assert result["sources"][0]["items_seen"] == 1
+    assert not result["more_sources"]
