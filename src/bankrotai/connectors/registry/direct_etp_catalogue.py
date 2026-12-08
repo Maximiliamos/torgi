@@ -481,8 +481,10 @@ def fetch_catalogue(profile: EtpProfile, *, session: requests.Session,
 
 
 def batch_probe(*, session: requests.Session, ids: tuple[str, ...] | None = None,
-                limit: int = 30, delay_seconds: float = 1.0) -> dict:
-    """One GET per candidate site, one combined review matrix; no raw HTML stored."""
+                limit: int = 30, delay_seconds: float = 1.0,
+                access_guard=None) -> dict:
+    """One guarded GET per candidate site, one combined review matrix; no raw HTML stored."""
+    guard = access_guard or source_access_block_reason
     if not 1 <= limit <= 100 or delay_seconds < 0.5:
         raise ValueError("Unsafe batch probe limits")
     requested = ids or tuple(PROFILE_BY_ID)
@@ -504,6 +506,14 @@ def batch_probe(*, session: requests.Session, ids: tuple[str, ...] | None = None
                 "source": sid, "status": "needs_public_catalogue_contract",
                 "catalogue_url": p.catalogue_url,
                 "note": p.note, "candidates": [],
+            })
+            continue
+        block_reason = guard(sid)
+        if block_reason:
+            results.append({
+                "source": sid, "status": "blocked_access_gate",
+                "catalogue_url": p.catalogue_url,
+                "block_reason": str(block_reason)[:160], "candidates": [],
             })
             continue
         try:

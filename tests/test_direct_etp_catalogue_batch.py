@@ -8,11 +8,17 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from bankrotai.connectors.registry import direct_etp_catalogue as catalogue_module
 from bankrotai.connectors.registry.direct_etp_catalogue import (
     EtpCatalogError, PROFILE_BY_ID, PROFILES, batch_probe,
     parse_catalogue, safe_url,
 )
 
+
+
+@pytest.fixture(autouse=True)
+def allow_synthetic_source_access(monkeypatch):
+    monkeypatch.setattr(catalogue_module, "source_access_block_reason", lambda _source: None)
 
 PER_LOT = """
 <table><tr><th>№</th><th>Торги</th><th>№ лота</th>
@@ -257,3 +263,18 @@ def test_nistp_non_property_rows_remain_structural_observations_only():
     assert rows[0]["provider_external_id"] == "nistp.ru:498758:4"
     assert rows[0]["listing_price_rub"] == 246600.0
     assert rows[0]["is_property"] is False
+
+
+def test_batch_probe_skips_dynamic_access_gate_without_http_request():
+    from unittest.mock import Mock
+
+    session = Mock()
+    report = batch_probe(
+        session=session, ids=("etpu.ru",), limit=5, delay_seconds=1.0,
+        access_guard=lambda _source: "circuit_open",
+    )
+    row = report["sources"][0]
+    assert row["status"] == "blocked_access_gate"
+    assert row["block_reason"] == "circuit_open"
+    assert row["candidates"] == []
+    session.get.assert_not_called()
