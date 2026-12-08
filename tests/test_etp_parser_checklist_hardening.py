@@ -3,7 +3,15 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from bankrotai.services import etp_parser_checklist as checklist
+
+
+@pytest.fixture(autouse=True)
+def allow_synthetic_provider_access(monkeypatch):
+    monkeypatch.setattr(checklist, "source_access_block_reason", lambda _source: None)
+
 
 
 def _lot(source: str, ident: str = "lot-1", **overrides):
@@ -47,7 +55,7 @@ def test_missing_detail_capability_is_not_false_failure(monkeypatch):
     monkeypatch.setattr(
         checklist, "_connector", lambda source: (ListingOnly(source), object())
     )
-    result = asyncio.run(checklist.diagnose_source("etpu.ru"))
+    result = asyncio.run(checklist.diagnose_source("etpu.ru", access_guard=lambda _source: None))
     assert result["stages"]["individual_detail"]["state"] == checklist.NOT_APPLICABLE
     assert result["stages"]["detail_identity"]["state"] == checklist.NOT_APPLICABLE
     assert result["first_failure"] is None
@@ -62,7 +70,7 @@ def test_detail_identity_mismatch_never_counts_as_pass(monkeypatch):
     monkeypatch.setattr(
         checklist, "_connector", lambda source: (WrongIdentity(source), object())
     )
-    result = asyncio.run(checklist.diagnose_source("etpu.ru"))
+    result = asyncio.run(checklist.diagnose_source("etpu.ru", access_guard=lambda _source: None))
     assert result["stages"]["detail_identity"]["state"] == checklist.FAIL
     assert result["stages"]["individual_detail"]["state"] != checklist.PASS
     assert result["first_failure"]["stage"] == "detail_identity"
@@ -104,7 +112,7 @@ def test_partial_detail_success_is_never_green(monkeypatch):
     monkeypatch.setattr(
         checklist, "_connector", lambda source: (PartiallyBroken(source), object())
     )
-    result = asyncio.run(checklist.diagnose_source("etpu.ru", detail_probes=2))
+    result = asyncio.run(checklist.diagnose_source("etpu.ru", detail_probes=2, access_guard=lambda _source: None))
     assert result["stages"]["individual_detail"]["state"] == checklist.FAIL
     assert result["stages"]["individual_detail_price"]["state"] == checklist.NOT_TESTED
     assert result["stages"]["individual_detail_status"]["state"] == checklist.NOT_TESTED
