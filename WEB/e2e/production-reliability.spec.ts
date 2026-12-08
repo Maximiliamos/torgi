@@ -11,12 +11,20 @@ async function maskSessionCookies(request: APIRequestContext): Promise<void> {
   }
 }
 
+function safeRequestError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message
+    .replace(/(cookie|authorization|set-cookie)\s*:\s*[^\r\n]*/gi, "$1: [redacted]")
+    .replace(/(password|token|session)\s*[=:]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .slice(0, 500);
+}
+
 async function authenticatedGet(request: APIRequestContext, path: string): Promise<APIResponse> {
   try {
     return await request.get(path, { headers: { "Cache-Control": "no-store" }, timeout: 30_000 });
-  } catch {
-    // Playwright's raw error includes the Cookie header. Never serialize it.
-    throw new Error("Authenticated production GET failed or timed out: " + path);
+  } catch (error) {
+    // Preserve the network/timeout cause while never serializing Cookie or auth material.
+    throw new Error("Authenticated production GET failed or timed out: " + path + "; " + safeRequestError(error));
   }
 }
 
@@ -193,12 +201,45 @@ test("Reliability summary server-side warm p95 <= 500ms", async ({ request }, te
     let response: APIResponse;
     try {
       response = await authenticatedGet(request, "/api/reliability/summary");
-    } catch {
-      await writeFile(testInfo.outputPath("reliability-p95-incomplete.json"), JSON.stringify({
-        failedSampleIndex: i, firstServerMs, completedWarmSamples: timings,
-        completedNetworkSamples: networkTimes, acceptancePassed: false,
-      }, null, 2));
-      throw new Error("Reliability public request timed out or failed at sample " + i);
+    } catch (error) {
+      const failedSampleDurationMs = Math.round(performance.now() - start);
+      let diagnostic: Record<string, unknown>;
+      try {
+        // One uncounted follow-up distinguishes a transient connection failure
+        // from a still-failing edge/origin. The failed sample remains a failure.
+        const diagnosticStart = performance.now();
+        const probe = await request.get("/api/reliability/summary", {
+          headers: { "Cache-Control": "no-store" }, timeout: 10_000,
+        });
+        const headers = probe.headers();
+        diagnostic = {
+          status: probe.status(),
+          networkMs: Math.round(performance.now() - diagnosticStart),
+          serverTiming: headers["server-timing"] || null,
+          cfRay: headers["cf-ray"] || null,
+          cfCacheStatus: headers["cf-cache-status"] || null,
+          server: headers["server"] || null,
+          date: headers["date"] || null,
+        };
+      } catch (diagnosticError) {
+        diagnostic = { error: safeRequestError(diagnosticError) };
+      }
+      const failure = {
+        failedSampleIndex: i,
+        failedAt: new Date().toISOString(),
+        failedSampleDurationMs,
+        requestError: safeRequestError(error),
+        diagnostic,
+        firstServerMs,
+        completedWarmSamples: timings,
+        completedNetworkSamples: networkTimes,
+        acceptancePassed: false,
+      };
+      await writeFile(testInfo.outputPath("reliability-p95-incomplete.json"), JSON.stringify(failure, null, 2));
+      throw new Error(
+        "Reliability public request failed at sample " + i + ": " + safeRequestError(error)
+        + "; diagnostic=" + JSON.stringify(diagnostic),
+      );
     }
     const networkMs = performance.now() - start;
     expect(response.status()).toBe(200);

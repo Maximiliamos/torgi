@@ -88,3 +88,44 @@ def test_exact_primary_followup_repairs_only_missing_application_start():
     assert fields['auction_at'] == datetime(2027, 1, 28, 10)
     assert calls[1][0] == URL
     assert calls[1][1]['allow_redirects'] is False
+
+
+def test_exact_product_card_parses_explicit_application_dates_from_participation_text():
+    url = "https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=1761438"
+    html = """
+    <form name="product_form_1761438">
+      <input name="product_data[1761438][product_id]" value="1761438">
+      <h1 class="ty-product-block-title">Продажа имущества</h1>
+      <div class="ty-tabs-content">
+        <h3>Условия оплаты</h3>
+        <p>Начало приема заявок: с 03.08.2026. 09ч.:00 мин. (Московское время МСК)</p>
+        <p>Окончание приема заявок: 21.10.2026 г. в 09ч.:00 мин. (Московское время МСК)</p>
+        <p>Подведение итогов на ЭТП 23.10.2026 10:00</p>
+      </div>
+    </form>
+    """.encode()
+    fields = LotOnlineClient().parse_detail_fields(
+        html, url, expected_external_id="lot-online:1761438",
+    )
+    assert fields["application_start_at"] == datetime(2026, 8, 3, 9, 0)
+    assert fields["application_deadline"] == datetime(2026, 10, 21, 9, 0)
+    # The public-offer results date must not be promoted to an auction date.
+    assert fields["auction_at"] is None
+
+
+def test_product_text_with_conflicting_application_start_labels_stays_unverified():
+    url = "https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=1761438"
+    html = """
+    <form name="product_form_1761438">
+      <input name="product_data[1761438][product_id]" value="1761438">
+      <h1 class="ty-product-block-title">Продажа имущества</h1>
+      <p>Начало приема заявок: с 03.08.2026. 09ч.:00 мин.</p>
+      <p>Начало приема заявок: с 04.08.2026. 09ч.:00 мин.</p>
+      <p>Окончание приема заявок: 21.10.2026 г. в 09ч.:00 мин.</p>
+    </form>
+    """.encode()
+    fields = LotOnlineClient().parse_detail_fields(
+        html, url, expected_external_id="lot-online:1761438",
+    )
+    assert fields["application_start_at"] is None
+    assert fields["application_deadline"] == datetime(2026, 10, 21, 9, 0)

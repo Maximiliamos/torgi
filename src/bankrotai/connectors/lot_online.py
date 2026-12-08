@@ -230,15 +230,70 @@ class LotOnlineClient:
             return next((value for label, value in labelled.items() if any(needle in label for needle in needles)), None)
 
         def clocks(value: str | None) -> list[datetime]:
-            # A date without a clock does not prove midnight.
-            found = []
-            for match in re.finditer(r"\b(\d{2}\.\d{2}\.\d{4})\s+(?:в\s*)?(\d{1,2}:\d{2})\b",
-                                     value or "", re.I):
-                try:
-                    found.append(datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"))
-                except ValueError:
-                    continue
-            return found
+            # A date without an explicit clock does not prove midnight.
+            text = value or ""
+            found: set[datetime] = set()
+            patterns = (
+                re.compile(
+                    r"\b(\d{2}\.\d{2}\.\d{4})\s+(?:в\s*)?(\d{1,2}:\d{2})\b",
+                    re.I,
+                ),
+                re.compile(
+                    r"\b(\d{2}\.\d{2}\.\d{4})\.?\s*(?:г\.?\s*)?"
+                    r"(?:в\s*)?(\d{1,2})\s*ч(?:ас(?:а|ов)?)?\.?\s*[:.]?\s*"
+                    r"(\d{2})\s*мин\.?(?=\s|$|[)])",
+                    re.I,
+                ),
+            )
+            for index, pattern in enumerate(patterns):
+                for match in pattern.finditer(text):
+                    try:
+                        if index == 0:
+                            found.add(datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"))
+                        else:
+                            day, hour, minute = match.groups()
+                            found.add(datetime.strptime(f"{day} {hour}:{minute}", "%d.%m.%Y %H:%M"))
+                    except ValueError:
+                        continue
+            return sorted(found)
+
+        def labelled_text_clock(text: str, label_pattern: str) -> datetime | None:
+            # Read only dates attached to an explicit label inside this exact
+            # product form. A public-offer result date is not an auction date.
+            label_re = re.compile(
+                rf"(?<!\w)(?:{label_pattern})\s*[:\-]\s*(?:с\s*)?",
+                re.I,
+            )
+            boundary_re = re.compile(
+                r"(?<!\w)(?:начало\s+(?:при[её]ма|подачи|предоставления)\s+заявок|"
+                r"окончание\s+(?:при[её]ма|подачи|предоставления)\s+заявок|"
+                r"конец\s+(?:при[её]ма|подачи|предоставления)\s+заявок|"
+                r"подведение\s+итогов(?:\s+на\s+ЭТП)?|дата\s+(?:торгов|аукциона))"
+                r"(?:\s*[:\-]\s*|\s+)",
+                re.I,
+            )
+            values: set[datetime] = set()
+            ambiguous = False
+            for match in label_re.finditer(text):
+                end = min(len(text), match.end() + 180)
+                next_label = next(
+                    (item for item in boundary_re.finditer(text, match.end())
+                     if item.start() < end),
+                    None,
+                )
+                if next_label is not None:
+                    end = next_label.start()
+                dates = clocks(text[match.end():end])
+                if len(dates) == 1:
+                    values.add(dates[0])
+                elif len(dates) > 1:
+                    ambiguous = True
+            return next(iter(values)) if len(values) == 1 and not ambiguous else None
+
+        def merge_date(primary: datetime | None, fallback: datetime | None) -> datetime | None:
+            if primary is not None and fallback is not None and primary != fallback:
+                return None
+            return primary or fallback
 
         def parse_datetime(value: str | None) -> datetime | None:
             found = clocks(value)
@@ -270,6 +325,32 @@ class LotOnlineClient:
             return start, end
 
         application_start, application_deadline = application_period()
+        form_text = self._detail_text(soup)
+        application_start = merge_date(
+            application_start,
+            labelled_text_clock(
+                form_text,
+                r"(?:начало|дата начала)\s+(?:при[её]ма|подачи|предоставления)\s+заявок",
+            ),
+        )
+        application_deadline = merge_date(
+            application_deadline,
+            labelled_text_clock(
+                form_text,
+                r"(?:окончание|конец|дата окончания)\s+(?:при[её]ма|подачи|предоставления)\s+заявок",
+            ),
+        )
+        auction_at = merge_date(
+            parse_datetime(labelled_value(
+                "дата торгов", "дата аукцион", "дата и время аукциона",
+                "дата и время проведения торгов", "дата и время проведения аукциона",
+                "дата проведения торгов", "дата проведения аукциона")),
+            labelled_text_clock(
+                form_text,
+                r"(?:дата\s+(?:и\s+время\s+)?(?:проведения\s+)?(?:торгов|аукциона)|"
+                r"начало\s+(?:проведения\s+)?(?:торгов|аукциона))",
+            ),
+        )
 
         descriptions = [
             self._detail_text(node)
@@ -303,10 +384,7 @@ class LotOnlineClient:
             "description": description or None,
             "application_start_at": application_start,
             "application_deadline": application_deadline,
-            "auction_at": parse_datetime(labelled_value(
-                "дата торгов", "дата аукцион", "дата и время аукциона",
-                "дата и время проведения торгов", "дата и время проведения аукциона",
-                "дата проведения торгов", "дата проведения аукциона")),
+            "auction_at": auction_at,
             "primary_auction_url": primary_url,
             "auction_type": labelled_value("вид процедуры"),
             "url": page_url,

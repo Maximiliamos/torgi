@@ -1174,3 +1174,57 @@ def test_other_primary_identity_cannot_be_replaced_by_recommendation():
     html = f"<script>self.__next_f.push({json.dumps([1, flight])})</script>"
     with pytest.raises(RuntimeError, match="primary detail identity"):
         TorgiRussiaClient.parse_lot_page(html, "https://торги-россии.рф/lot/7180653")
+
+
+def test_nextjs_detail_uses_exact_primary_card_timeline_when_stage_payload_is_empty():
+    item = _new_site_lot(lot_id=6754487)
+    item.update({
+        "status": "Торги объявлены",
+        "stages": {},
+        "information": "<p>Земельный участок, кадастровый номер 76:00:000000:1</p>",
+    })
+    html = _nextjs_search_html([item])
+    primary_timeline = """
+      <section class="lot-primary">
+        <div class="lot-data__text"><span>Начало приема ценовых предложений:</span> 03.09.2026 10:00</div>
+        <div class="lot-data__text"><span>Конец приема ценовых предложений:</span> 03.09.2026 11:00</div>
+        <div class="lot-data__text"><span>Начало приёма заявок:</span> 27.07.2026 09:00</div>
+        <div class="lot-data__text"><span>Конец приёма заявок:</span> 31.08.2026 16:00</div>
+      </section>
+      <article class="card-item recommendation">
+        <div class="lot-data__text"><span>Начало приёма заявок:</span> 01.01.2030 10:00</div>
+        <div class="lot-data__text"><span>Начало приема ценовых предложений:</span> 02.01.2030 10:00</div>
+      </article>
+      <noindex>
+        <div class="lot-data__text"><span>Начало приёма заявок:</span> 01.01.2040 10:00</div>
+      </noindex>
+    """
+    html = html.replace("</main>", primary_timeline + "</main>")
+    result = TorgiRussiaClient.parse_lot_page(
+        html, "https://xn----etbpba5admdlad.xn--p1ai/lot/6754487",
+    )
+    assert result.detail_identity_verified is True
+    assert result.detail_external_id == "torgi-russia:6754487"
+    assert result.application_start_at == datetime(2026, 7, 27, 9, 0)
+    assert result.application_deadline == datetime(2026, 8, 31, 16, 0)
+    assert result.auction_at == datetime(2026, 9, 3, 10, 0)
+
+
+def test_nextjs_detail_marks_conflicting_payload_and_dom_dates_unresolved():
+    item = _new_site_lot(lot_id=6754487)
+    item.update({
+        "stages": {
+            "begin_bid_time": "2026-07-27 09:00:00",
+            "end_bid_time": "2026-08-31 16:00:00",
+            "begin_offer_time": "2026-09-03 10:00:00",
+        },
+    })
+    html = _nextjs_search_html([item])
+    html = html.replace(
+        "</main>",
+        '<div class="lot-data__text"><span>Начало приёма заявок:</span> 01.01.2030 10:00</div></main>',
+    )
+    result = TorgiRussiaClient.parse_lot_page(
+        html, "https://xn----etbpba5admdlad.xn--p1ai/lot/6754487",
+    )
+    assert result.application_start_at is None

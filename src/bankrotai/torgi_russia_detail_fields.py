@@ -18,6 +18,46 @@ def detail_stage_fields(data: dict) -> dict:
     }
 
 
+def _is_auxiliary_lot_card(node) -> bool:
+    for parent in (node, *getattr(node, "parents", ())):
+        if getattr(parent, "name", None) == "noindex":
+            return True
+        classes = parent.get("class", []) if hasattr(parent, "get") else []
+        if any(
+            re.search(r"(?:recommend|similar|related|suggest|card-item)", str(value), re.I)
+            for value in (classes if isinstance(classes, list) else [classes])
+        ):
+            return True
+    return False
+
+
+def collect_primary_detail_labels(soup: BeautifulSoup) -> dict[str, str]:
+    """Read labels from the exact detail document, excluding recommendation cards."""
+    labels: dict[str, str] = {}
+    for row in soup.select(".lot-data__text"):
+        if _is_auxiliary_lot_card(row):
+            continue
+        label_node = row.select_one("span")
+        if label_node is not None:
+            label = label_node.get_text(" ", strip=True).rstrip(":").casefold()
+            prefix = label_node.get_text(" ", strip=True)
+            value = row.get_text(" ", strip=True)
+            if value.startswith(prefix):
+                value = value[len(prefix):].strip()
+        else:
+            value = row.get_text(" ", strip=True)
+            label, separator, value = value.partition(":")
+            if not separator:
+                continue
+            label = label.strip().casefold()
+            value = value.strip()
+        if label and value:
+            labels[label] = value
+    for label, value in collect_timeline_labels(soup).items():
+        labels.setdefault(label, value)
+    return labels
+
+
 def collect_timeline_labels(soup: BeautifulSoup) -> dict[str, str]:
     labels: dict[str, str] = {}
     timeline_date = re.compile(
@@ -27,11 +67,14 @@ def collect_timeline_labels(soup: BeautifulSoup) -> dict[str, str]:
         "приема заявок",
         "приёма заявок",
         "предложений о цене",
+        "ценовых предложений",
         "дата торгов",
         "дата аукциона",
         "проведения торгов",
     )
     for container in soup.find_all(["div", "li"]):
+        if _is_auxiliary_lot_card(container):
+            continue
         paragraphs = container.find_all("p", recursive=False)
         if len(paragraphs) < 2:
             continue

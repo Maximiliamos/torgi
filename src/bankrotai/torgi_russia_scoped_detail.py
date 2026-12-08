@@ -5,7 +5,11 @@ import json
 import re
 from urllib.parse import urlparse
 
-from bankrotai.torgi_russia_detail_fields import parse_detail_datetime
+from bs4 import BeautifulSoup
+
+from bankrotai.torgi_russia_detail_fields import (
+    collect_primary_detail_labels, parse_detail_datetime,
+)
 from bankrotai.torgi_russia_status import public_auction_status
 
 
@@ -40,6 +44,25 @@ def parse_structured_lot_page(html, page_url, client_cls):
     if record is None:
         raise RuntimeError("Torgi Russia detail identity does not match requested lot")
     detail = client_cls.parse_detail_payload(record)
+    dom_labels = collect_primary_detail_labels(BeautifulSoup(html, "html.parser"))
+
+    def dom_value(*needles: str) -> str | None:
+        for needle in needles:
+            normalized = needle.casefold().replace("ё", "е")
+            for label, value in dom_labels.items():
+                if normalized in label.casefold().replace("ё", "е"):
+                    return value
+        return None
+
+    def date_evidence(payload_value, *needles: str):
+        payload_date = parse_detail_datetime(payload_value)
+        dom_date = parse_detail_datetime(dom_value(*needles))
+        # Conflicting payload and visible primary-card evidence is ambiguous;
+        # do not silently choose one version.
+        if payload_date is not None and dom_date is not None and payload_date != dom_date:
+            return None
+        return payload_date or dom_date
+
     description = detail.get("description") or None
     cadastres = detail.get("cadastral_numbers") or list(dict.fromkeys(
         normalize_cadastral_number(c) for c in CADASTRAL_RE.findall(
@@ -60,8 +83,20 @@ def parse_structured_lot_page(html, page_url, client_cls):
         cadastral_numbers=cadastres, description=description,
         address=detail.get("address") or client_cls._property_address_from_description(str(record.get("title") or "")),
         auction_status=public_auction_status(detail.get("source_status")),
-        application_start_at=parse_detail_datetime(detail.get("application_start_at")),
-        application_deadline=parse_detail_datetime(detail.get("application_deadline")),
-        auction_at=parse_detail_datetime(detail.get("auction_at")),
+        application_start_at=date_evidence(
+            detail.get("application_start_at"),
+            "начало приема заявок", "начало приёма заявок",
+        ),
+        application_deadline=date_evidence(
+            detail.get("application_deadline"),
+            "конец приема заявок", "конец приёма заявок",
+            "окончание приема заявок", "окончание приёма заявок",
+        ),
+        auction_at=date_evidence(
+            detail.get("auction_at"),
+            "начало приема ценовых предложений", "начало приёма ценовых предложений",
+            "начало приема предложений о цене", "начало приёма предложений о цене",
+            "дата проведения торгов", "дата торгов", "дата аукциона",
+        ),
         detail_identity_verified=True, detail_external_id=f"torgi-russia:{expected}",
     )
