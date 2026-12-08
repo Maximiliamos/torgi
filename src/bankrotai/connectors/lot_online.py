@@ -163,7 +163,9 @@ class LotOnlineClient:
         fields = self.parse_detail_fields(response.content, response.url or url,
                                         expected_external_id=expected_external_id, requested_url=url)
         primary = fields.get("primary_auction_url")
-        if primary and any(fields.get(field) is None for field in ("application_deadline", "auction_at")):
+        if primary and any(fields.get(field) is None for field in (
+            "application_start_at", "application_deadline", "auction_at"
+        )):
             from bankrotai.connectors.lot_online_dates import parse_primary_dates
             linked = self.session.get(primary, timeout=self.timeout, allow_redirects=False)
             if 300 <= linked.status_code < 400:
