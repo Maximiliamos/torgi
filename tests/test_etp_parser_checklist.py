@@ -222,7 +222,7 @@ def test_source_gate_is_rechecked_before_detail_request(monkeypatch):
 
     monkeypatch.setattr(checklist, "_connector", lambda _source: (connector, object()))
     result = asyncio.run(checklist.diagnose_source(
-        "etpu.ru", access_guard=guard,
+        "etpu.ru", max_pages=1, access_guard=guard,
     ))
     assert result["pages_checked"] == 1
     assert connector.detail_calls == 0
