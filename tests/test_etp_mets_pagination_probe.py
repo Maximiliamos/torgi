@@ -42,6 +42,7 @@ def test_first_three_distinct_pages_and_no_source_mutations():
     delays = []
     report = scan_mets_pages(
         session, max_pages=5, delay_seconds=1, sleep=delays.append,
+        access_guard=lambda _source: None,
     )
     assert len(session.calls) == 3
     assert session.calls[0].count("&page=") == 0
@@ -61,15 +62,26 @@ def test_first_three_distinct_pages_and_no_source_mutations():
 def test_repeated_lot_identity_across_pages_is_rejected():
     session = FakeSession([_html("243003-1"), _html("243003-1")])
     with pytest.raises(MetsEvidenceError, match="overlapping"):
-        scan_mets_pages(session, max_pages=2, sleep=lambda _: None)
+        scan_mets_pages(session, max_pages=2, sleep=lambda _: None, access_guard=lambda _source: None)
 
 
 def test_empty_first_page_rejected_not_treated_as_complete():
     with pytest.raises(MetsEvidenceError, match="first page"):
-        scan_mets_pages(FakeSession([_html()]), max_pages=1)
+        scan_mets_pages(FakeSession([_html()]), max_pages=1, access_guard=lambda _source: None)
 
 
 @pytest.mark.parametrize("pages,delay", [(0, 1), (6, 1), (2, 0), (2, 11)])
 def test_bounded_page_rate_limits(pages, delay):
     with pytest.raises(ValueError):
-        scan_mets_pages(FakeSession([]), max_pages=pages, delay_seconds=delay)
+        scan_mets_pages(FakeSession([]), max_pages=pages, delay_seconds=delay, access_guard=lambda _source: None)
+
+
+def test_mets_access_gate_blocks_before_any_page_request():
+    from bankrotai.services.source_access_guard import SourceAccessBlocked
+
+    session = FakeSession([])
+    with pytest.raises(SourceAccessBlocked):
+        scan_mets_pages(
+            session, max_pages=1, access_guard=lambda _source: "circuit_open",
+        )
+    assert session.calls == []
