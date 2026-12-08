@@ -57,4 +57,26 @@ $running = (docker inspect --format '{{.State.Running}}' $worker | Select-Object
 if ($LASTEXITCODE -ne 0 -or ([string]$running).Trim() -ne 'true') {
     throw 'ETP canary refused: accepted ingestion-worker is not running'
 }
-Write-Output "ETP canary accepted exact deployment revision $ExpectedSha; no DB writes performed"
+
+# Match the Home deploy guard: a bounded canary must not overlap any durable
+# nationwide sync run. This is a read-only SELECT; never clear a lease or
+# reinterpret a stale queued/running row as idle.
+$probe = @'
+import json
+from sqlalchemy import select
+from bankrotai.db import LotSyncRun, SessionLocal
+with SessionLocal() as session:
+    active = list(session.scalars(
+        select(LotSyncRun.id).where(LotSyncRun.status.in_(("queued", "running")))
+    ))
+if active:
+    print("ACTIVE_NATIONWIDE_INGESTION=" + json.dumps({"run_ids": active}, ensure_ascii=False))
+    raise SystemExit("Active nationwide ingestion; refuse ETP canary")
+print("NATIONWIDE_INGESTION_IDLE")
+'@
+$output = @($probe | docker.exe exec -i $worker python - 2>&1)
+if ($LASTEXITCODE -ne 0 -or -not ($output -contains 'NATIONWIDE_INGESTION_IDLE')) {
+    $output | ForEach-Object { Write-Output $_ }
+    throw 'ETP canary refused: cannot prove nationwide ingestion is idle'
+}
+Write-Output "ETP canary accepted exact deployment revision $ExpectedSha; nationwide ingestion is idle; no DB writes performed"
