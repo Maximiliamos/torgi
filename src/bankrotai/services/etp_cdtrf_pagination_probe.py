@@ -20,9 +20,11 @@ from bankrotai.services.etp_cdtrf_canary import API, MAX_RESPONSE, REQUEST_TIMEO
 def scan_cdtrf_pages(
     session: requests.Session, *, max_pages: int = 5,
     delay_seconds: float = 1.0, sleep: Callable[[float], None] = time.sleep,
+    access_guard=None,
 ) -> dict:
     if not 1 <= max_pages <= 5 or not 1 <= delay_seconds <= 10:
         raise ValueError("CDTRF pagination audit accepts 1..5 pages and 1..10 second pause")
+    guard = access_guard or source_access_block_reason
     previous_seen: set[str] = set()
     per_page: list[dict] = []
     totals: list[int] = []
@@ -30,6 +32,7 @@ def scan_cdtrf_pages(
         if page > 1:
             sleep(delay_seconds)
         url = f"{API}?Declare=true&RecieveReq=true&PageSize=20&PageNum={page}"
+        require_source_access("cdtrf.ru", guard)
         response = session.get(
             url, allow_redirects=False, timeout=REQUEST_TIMEOUT,
             headers={"Accept": "application/json", "User-Agent": "TORGI-CDTRF-readonly-page-audit/1"},

@@ -17,6 +17,9 @@ from dataclasses import dataclass
 import requests
 
 from bankrotai.connectors.base import ConnectorPage
+from bankrotai.services.source_access_guard import (
+    require_source_access, source_access_block_reason,
+)
 from bankrotai.connectors.registry.mets_public import (
     APARTMENTS_URL, MAX_HTML_BYTES, MetsEvidenceError, MetsPublicPilot,
     discover_lot_urls, parse_mets_lot,
@@ -171,12 +174,15 @@ def _get_mets_catalogue(pilot: MetsPublicPilot, page: int) -> str:
 
 def incremental_mets_search(
     pilot: MetsPublicPilot, filters: EtpIncrementalFilters, cursor: str | None,
+    *, access_guard=None,
 ) -> ConnectorPage:
     if filters.source_id != "m-ets.ru":
         raise ValueError("M-ETS incremental filters require source_id=m-ets.ru")
     page = _validate_cursor(cursor)
     if page > filters.max_pages:
         raise ValueError("M-ETS requested page exceeds the approved bounded window")
+    guard = access_guard or source_access_block_reason
+    require_source_access("m-ets.ru", guard)
     html = _get_mets_catalogue(pilot, page)
     urls = discover_lot_urls(html, limit=50)
     if not urls:
@@ -192,6 +198,7 @@ def incremental_mets_search(
     attempts = min(len(urls), filters.max_detail_requests)
     for url in urls[:attempts]:
         try:
+            require_source_access("m-ets.ru", guard)
             lot = parse_mets_lot(pilot._get(url), url)
             if not _property_ready(lot):
                 rejected += 1
@@ -261,13 +268,15 @@ def _cdtrf_rejection_code(exc: Exception) -> str:
 
 def incremental_cdtrf_search(
     filters: EtpIncrementalFilters, cursor: str | None,
-    *, session: requests.Session | None = None,
+    *, session: requests.Session | None = None, access_guard=None,
 ) -> ConnectorPage:
     if filters.source_id != "cdtrf.ru":
         raise ValueError("CDTRF incremental filters require source_id=cdtrf.ru")
     page = _validate_cursor(cursor)
     if page > filters.max_pages:
         raise ValueError("CDTRF requested page exceeds the approved bounded window")
+    guard = access_guard or source_access_block_reason
+    require_source_access("cdtrf.ru", guard)
     own = session or requests.Session()
     data = preview_cdtrf_public_api(page, session=own)
     candidates = data["candidates"]
@@ -283,6 +292,7 @@ def incremental_cdtrf_search(
     rejected_codes: dict[str, int] = {}
     for hit in candidates[:filters.max_detail_requests]:
         try:
+            require_source_access("cdtrf.ru", guard)
             lot = fetch_verified_cdtrf_lot(
                 str(hit["trade_id"]), str(hit["trade_lot_id"]), session=own
             )

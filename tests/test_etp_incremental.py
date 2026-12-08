@@ -16,6 +16,11 @@ from bankrotai.connectors.registry.etp_incremental import (
 )
 from bankrotai.services.etp_incremental_preview_api import create_etp_incremental_preview_router
 
+
+
+@pytest.fixture(autouse=True)
+def allow_synthetic_provider_access(monkeypatch):
+    monkeypatch.setattr(incremental_module, "source_access_block_reason", lambda _source: None)
 FIRST = '<html><a href="243003-1">Жилой дом</a><a href="242999-1">Участок</a></html>'
 SECOND = '<html><a href="242994-1">Нежилое помещение</a><a href="242989-1">Дом</a></html>'
 
@@ -385,3 +390,40 @@ def test_mets_reason_classifier_is_closed_and_never_leaks_error_message():
     assert mod._mets_detail_rejection_code(
         requests.exceptions.SSLError("sensitive hostname")
     ) == "tls_validation_failure"
+
+
+def test_mets_gate_is_rechecked_before_detail_requests(monkeypatch):
+    calls = {"guard": 0, "detail": 0}
+    pilot = FakePilot()
+    pilot.session = FakeSession()
+    filters = EtpIncrementalFilters("m-ets.ru", max_detail_requests=2)
+
+    def guard(_source):
+        calls["guard"] += 1
+        return None if calls["guard"] == 1 else "manual_pause"
+
+    monkeypatch.setattr(
+        incremental_module, "parse_mets_lot",
+        lambda html, url: calls.__setitem__("detail", calls["detail"] + 1)
+        or fake_lot("m-ets.ru", url.rsplit("/", 1)[-1]),
+    )
+    with pytest.raises(Exception, match="manual_pause"):
+        incremental_mets_search(pilot, filters, None, access_guard=guard)
+    assert calls["guard"] == 2
+    assert calls["detail"] == 0
+
+
+def test_cdtrf_gate_blocks_before_catalogue_request(monkeypatch):
+    calls = {"preview": 0}
+
+    def preview(*args, **kwargs):
+        calls["preview"] += 1
+        pytest.fail("manual pause must prevent the catalogue request")
+
+    monkeypatch.setattr(incremental_module, "preview_cdtrf_public_api", preview)
+    with pytest.raises(Exception, match="manual_pause"):
+        incremental_cdtrf_search(
+            EtpIncrementalFilters("cdtrf.ru", 1), None,
+            access_guard=lambda _source: "manual_pause",
+        )
+    assert calls["preview"] == 0
