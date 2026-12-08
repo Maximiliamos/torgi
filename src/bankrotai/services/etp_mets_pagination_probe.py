@@ -13,6 +13,10 @@ from typing import Callable
 
 import requests
 
+from bankrotai.services.source_access_guard import (
+    require_source_access, source_access_block_reason,
+)
+
 from bankrotai.connectors.registry.mets_public import (
     APARTMENTS_URL, MAX_HTML_BYTES, MetsEvidenceError, discover_lot_urls,
 )
@@ -23,16 +27,19 @@ REQUEST_TIMEOUT = (5, 25)
 def scan_mets_pages(
     session: requests.Session, *, max_pages: int = 5,
     delay_seconds: float = 1.0, sleep: Callable[[float], None] = time.sleep,
+    access_guard=None,
 ) -> dict:
     if not 1 <= max_pages <= 5 or not 1 <= delay_seconds <= 10:
         raise ValueError("M-ETS survey accepts 1..5 pages with a 1..10 second pause")
 
+    guard = access_guard or source_access_block_reason
     seen: set[str] = set()
     pages: list[dict] = []
     for page in range(1, max_pages + 1):
         if page > 1:
             sleep(delay_seconds)
         url = APARTMENTS_URL if page == 1 else f"{APARTMENTS_URL}&page={page}"
+        require_source_access("m-ets.ru", guard)
         response = session.get(
             url, timeout=REQUEST_TIMEOUT, allow_redirects=False,
             headers={"User-Agent": "TORGI-METS-readonly-page-audit/1", "Accept": "text/html"},
