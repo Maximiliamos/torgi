@@ -63,3 +63,28 @@ def test_live_shape_followup_is_automatic_and_date_labels_do_not_match_initial_p
     assert fields['auction_at']==datetime(2027,1,28,10)
     assert fields['application_deadline']==datetime(2027,1,25,17)
     assert calls[1][0]==URL and calls[1][1]['allow_redirects'] is False
+
+def test_exact_primary_followup_repairs_only_missing_application_start():
+    catalogue = f'''<form name="product_form_111"><input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Квартира</h1>
+      <dl><div><dt>Окончание приема заявок</dt><dd>25.01.2027 17:00</dd></div>
+      <div><dt>Дата аукциона</dt><dd>28.01.2027 10:00</dd></div></dl>
+      <a href="{URL}">Код лота</a></form>'''.encode()
+    calls = []
+
+    class Session:
+        headers = {}
+
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return SimpleNamespace(status_code=200, url=url,
+                                   content=catalogue if len(calls) == 1 else page(),
+                                   raise_for_status=lambda: None)
+
+    client = LotOnlineClient(session=Session())
+    fields = client.fetch_detail_fields('https://catalog.lot-online.ru/lot/111', expected_external_id='lot-online:111')
+    assert fields['application_start_at'] == datetime(2026, 7, 31, 17)
+    assert fields['application_deadline'] == datetime(2027, 1, 25, 17)
+    assert fields['auction_at'] == datetime(2027, 1, 28, 10)
+    assert calls[1][0] == URL
+    assert calls[1][1]['allow_redirects'] is False
