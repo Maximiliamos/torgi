@@ -35,3 +35,13 @@ def test_browser_system_dependency_timeout_controls_privileged_children() -> Non
     assert 'DPkg::Lock::Timeout "180"' in workflow
     assert 'timeout 300 npx playwright install --with-deps chromium' not in workflow
 
+def test_ubuntu_runner_mirrorlist_indirection_is_rewritten_to_https() -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    # Ubuntu 26.04 uses mirror+file indirection; editing ubuntu.sources alone
+    # leaves the selected regional mirror on HTTP.
+    assert workflow.count("if test -f /etc/apt/apt-mirrors.txt; then") == 3
+    assert workflow.count(
+        "sudo sed -i -E 's#http://#https://#g' /etc/apt/apt-mirrors.txt"
+    ) == 3
+    assert workflow.count("apt_retry update") == 3
+
