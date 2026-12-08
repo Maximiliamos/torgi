@@ -79,3 +79,50 @@ describe("canonical Cloudflare edge proxy", () => {
     expect(await response.text()).toContain("Сервис временно недоступен");
   });
 });
+
+
+
+  it("retries one failed immutable asset fetch and returns the completed body", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("transient Pages failure"))
+      .mockResolvedValueOnce(new Response("export default 2", {
+        headers: { "content-type": "text/javascript" },
+      }));
+
+    const response = await worker.fetch(new Request(
+      "https://sterdez.online/assets/index-RETRY123.js",
+    ));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("export default 2");
+    expect(response.headers.get("cache-control"))
+      .toBe("public, max-age=31536000, immutable");
+  });
+
+  it("retries a Pages 5xx once for immutable assets", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
+      .mockResolvedValueOnce(new Response("ok"));
+
+    const response = await worker.fetch(new Request(
+      "https://sterdez.online/assets/index-RETRY500.js",
+    ));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  it("fails closed after the bounded immutable asset retry budget", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValue(new TypeError("Pages unavailable"));
+
+    const response = await worker.fetch(new Request(
+      "https://sterdez.online/assets/index-DEAD999.js",
+    ));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+  });
