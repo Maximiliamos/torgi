@@ -421,3 +421,24 @@ def test_conflicting_primary_auction_start_labels_remain_unresolved() -> None:
     )
     lot = parse_mets_lot(page, "https://m-ets.ru/248260-1")
     assert lot.auction_at is None
+
+
+def test_open_auction_parses_primary_torgi_sostoyatsya_clock() -> None:
+    # The public land-property card 247761-МЭТС-1 also states the bidding start
+    # in its exact procedure text as "Торги состоятся 29.12.2026 в 07:00".
+    # Omit the duplicated structured start label here to exercise that fallback.
+    page = _procedure_page(
+        "247761-1",
+        "Открытый аукцион с открытой формой представления предложений о цене",
+        (
+            ("Начало предоставления заявок на участие", "23.11.2026 00:00"),
+            ("Окончание предоставления заявок на участие", "28.12.2026 00:00"),
+            (
+                "Порядок, место, срок и время представления заявок на участие в торгах и предложений о цене",
+                'Торги состоятся 29.12.2026 в 07:00 (МСК) на ЭТП ООО "МЭТС".',
+            ),
+            ("Дата и время подведения результатов торгов", "29.12.2026 11:00"),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/247761-1")
+    assert lot.auction_at.isoformat() == "2026-12-29T07:00:00"
