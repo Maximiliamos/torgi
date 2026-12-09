@@ -45,6 +45,7 @@ def test_three_distinct_catalogue_pages_summarized_without_pii_or_writes():
     session = Session([[_row(900), _row(901)], [_row(902)], []])
     report = scan_cdtrf_pages(
         session, max_pages=5, delay_seconds=1, sleep=delays.append,
+        access_guard=lambda _source: None,
     )
     assert len(session.calls) == 3
     assert delays == [1, 1]
@@ -65,7 +66,7 @@ def test_overlapping_lot_identity_across_pages_fails_closed():
 
     session = Session([[_row(900)], [_row(900)]])
     with pytest.raises(ValueError, match="overlapping"):
-        scan_cdtrf_pages(session, max_pages=2, sleep=lambda seconds: None)
+        scan_cdtrf_pages(session, max_pages=2, sleep=lambda seconds: None, access_guard=lambda _source: None)
 
 
 def test_strict_page_and_delay_limits():
@@ -73,7 +74,7 @@ def test_strict_page_and_delay_limits():
 
     for pages, delay in [(0, 1), (6, 1), (5, 0.1), (5, 100)]:
         with pytest.raises(ValueError):
-            scan_cdtrf_pages(Session([]), max_pages=pages, delay_seconds=delay)
+            scan_cdtrf_pages(Session([]), max_pages=pages, delay_seconds=delay, access_guard=lambda _source: None)
 
 
 # The full-catalogue walker is separate from the bounded five-page pilot.
@@ -174,3 +175,15 @@ def test_full_catalogue_still_rejects_missing_pages():
         scan_complete_cdtrf_catalogue(
             FullScanSession(205), page_size=100, max_pages=2,
         )
+
+
+def test_cdtrf_access_gate_blocks_before_any_api_request():
+    import pytest
+    from bankrotai.services.source_access_guard import SourceAccessBlocked
+
+    session = Session([])
+    with pytest.raises(SourceAccessBlocked):
+        scan_cdtrf_pages(
+            session, max_pages=1, access_guard=lambda _source: "manual_pause",
+        )
+    assert session.calls == []

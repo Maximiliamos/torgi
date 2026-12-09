@@ -8,6 +8,9 @@ WORKFLOW = (ROOT / ".github/workflows/etp-s5-canary-readiness.yml").read_text(
 SCRIPT = (ROOT / "scripts/etp-canary-readiness.ps1").read_text(
     encoding="utf-8"
 )
+ACCEPTANCE_SCRIPT = (ROOT / "scripts/verify-etp-canary-acceptance.ps1").read_text(
+    encoding="utf-8"
+)
 
 
 def test_preflight_only_after_exact_accepted_main():
@@ -16,6 +19,9 @@ def test_preflight_only_after_exact_accepted_main():
     assert '- "P11 production acceptance"' in WORKFLOW
     assert '- "Public WEB smoke"' in WORKFLOW
     assert '- "Production functional reliability"' in WORKFLOW
+    # The exact-SHA acceptance verifier also requires this workflow; without
+    # its completion trigger, S5 can race it and fail before the gate finishes.
+    assert '- "Production reliability"' in WORKFLOW
     assert "github.event.workflow_run.head_sha != ''" in WORKFLOW
     assert "github.event.workflow_run.conclusion == 'success'" in WORKFLOW
     assert "github.event.workflow_run.head_branch == 'main'" in WORKFLOW
@@ -66,3 +72,14 @@ def test_readiness_requires_real_backup_hash_and_partial_source_details():
     assert "blocked_source_details_unverified" in SCRIPT
     assert "blocking_reasons" in SCRIPT
     assert "manual_source_import_is_separate_action = $true" in SCRIPT
+
+def test_canary_acceptance_refuses_active_or_unreadable_nationwide_ingestion():
+    # The bounded production canary must share the same durable active-run
+    # protection as Home worker replacement, and must fail closed on DB errors.
+    assert "LotSyncRun" in ACCEPTANCE_SCRIPT
+    assert 'LotSyncRun.status.in_(("queued", "running"))' in ACCEPTANCE_SCRIPT
+    assert "NATIONWIDE_INGESTION_IDLE" in ACCEPTANCE_SCRIPT
+    assert "docker.exe exec -i $worker python -" in ACCEPTANCE_SCRIPT
+    assert "cannot prove nationwide ingestion is idle" in ACCEPTANCE_SCRIPT
+    assert "never clear a lease" in ACCEPTANCE_SCRIPT
+

@@ -10,14 +10,16 @@ from datetime import datetime, timezone
 
 from bankrotai.connectors.registry import connector_registry
 from bankrotai.connectors.registry.etp_incremental import EtpIncrementalFilters
+from bankrotai.services.source_access_guard import SourceAccessBlocked
 
 
 async def run_probe() -> dict:
     results = []
     for source_id in ("m-ets.ru", "cdtrf.ru"):
         result: dict = {
-            "source": source_id, "healthy": False,
+            "source": source_id, "status": "pending", "healthy": False,
             "catalogue_lots": None, "validated_details": 0,
+            "block_reason": None,
             "rejected_details": None, "detail_attempts": None,
             "rejection_codes": {}, "error_type": None,
             "database_writes": 0, "archival_allowed": False,
@@ -36,7 +38,12 @@ async def run_probe() -> dict:
             result["detail_attempts"] = page.metadata.get("detail_attempts")
             result["rejection_codes"] = page.metadata.get("rejection_codes", {})
             result["healthy"] = bool(page.items)
+            result["status"] = "healthy" if page.items else "no_validated_details"
+        except SourceAccessBlocked as exc:
+            result["status"] = "blocked"
+            result["block_reason"] = exc.reason
         except Exception as exc:
+            result["status"] = "failed"
             result["error_type"] = type(exc).__name__
         results.append(result)
     return {

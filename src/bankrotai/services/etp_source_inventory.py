@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import requests
 
+from bankrotai.services.source_access_guard import source_access_block_reason
 from bankrotai.connectors.registry.direct_etp_catalogue import (
     PROFILES,
     batch_probe,
@@ -24,17 +25,19 @@ _READINESS = {
     "candidates_unverified": ("S1", "verify_detail_identity_cadastral_price_and_status"),
     "no_matches_or_changed_html": ("S0", "review_listing_html_filters_and_first_page"),
     "blocked_or_parser_error": ("S0", "review_access_or_html_contract_without_bypass"),
+    "blocked_access_gate": ("blocked", "wait_for_source_access_gate; do_not_probe"),
 }
 _ALLOWED_STATES = frozenset(_READINESS)
 
 
 def run_inventory(
     *, session: requests.Session, source_ids: tuple[str, ...] | None = None,
-    limit: int = 5, delay_seconds: float = 1.0,
+    limit: int = 5, delay_seconds: float = 1.0, access_guard=None,
 ) -> dict:
     """Run the existing bounded first-party probe without retaining raw evidence."""
     evidence = batch_probe(
-        session=session, ids=source_ids, limit=limit, delay_seconds=delay_seconds
+        session=session, ids=source_ids, limit=limit, delay_seconds=delay_seconds,
+        access_guard=access_guard or source_access_block_reason,
     )
     sources: list[dict] = []
     for row in evidence["sources"]:
@@ -54,6 +57,7 @@ def run_inventory(
             "pagination_verified": False,
             "production_ingestion_enabled_by_inventory": False,
             "error_type": row.get("error_type") if state == "blocked_or_parser_error" else None,
+            "block_reason": row.get("block_reason") if state == "blocked_access_gate" else None,
         })
     return {
         "report": "etp_22_source_readonly_inventory",

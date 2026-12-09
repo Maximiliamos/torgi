@@ -10,6 +10,12 @@ import pytest
 from bankrotai.services import etp_qa_map
 
 
+@pytest.fixture(autouse=True)
+def allow_synthetic_provider_access(monkeypatch):
+    monkeypatch.setattr(etp_qa_map, "source_access_block_reason", lambda _source: None)
+
+
+
 def _lot(**kwargs):
     value = {
         "source_system": "etpu.ru",
@@ -56,8 +62,8 @@ def test_blocked_profile_never_performs_qa_network_or_geocoding(monkeypatch):
 
 
 def test_listing_only_qa_report_keeps_exact_lot_provenance_but_has_no_fake_geo(monkeypatch):
-    async def collect(*args):
-        return [_lot()], 1, []
+    async def collect(*args, **kwargs):
+        return [_lot()], 1, [], None
     monkeypatch.setattr(etp_qa_map, "_collect", collect)
     result = asyncio.run(etp_qa_map.preview("etpu.ru", geo_limit=0))
     assert result["qa_only"] is True
@@ -70,8 +76,8 @@ def test_listing_only_qa_report_keeps_exact_lot_provenance_but_has_no_fake_geo(m
 
 
 def test_foreign_links_cannot_enter_manual_qa_map(monkeypatch):
-    async def collect(*args):
-        return [_lot(lot_url="https://evil.example/public/auctions/lots/view/123/")], 1, []
+    async def collect(*args, **kwargs):
+        return [_lot(lot_url="https://evil.example/public/auctions/lots/view/123/")], 1, [], None
     monkeypatch.setattr(etp_qa_map, "_collect", collect)
     result = asyncio.run(etp_qa_map.preview("etpu.ru", geo_limit=0))
     assert result["candidate_count"] == 1
@@ -116,3 +122,57 @@ def test_all_source_batch_cannot_claim_production_import(monkeypatch, capsys):
     assert progress[0]["total_sources"] == 21
     assert progress[-1]["completed_sources"] == 21
     assert progress[-1]["percent"] == 100.0
+
+
+def test_dynamic_manual_pause_blocks_before_first_listing_request(monkeypatch):
+    calls = {"search": 0}
+
+    class Connector:
+        async def search(self, *args, **kwargs):
+            calls["search"] += 1
+            pytest.fail("manual pause must prevent the provider request")
+
+    monkeypatch.setattr(etp_qa_map, "SOURCE_CONNECTOR_TYPES", {
+        "etpu.ru": lambda: Connector(),
+    })
+    result = asyncio.run(etp_qa_map.preview(
+        "etpu.ru", geo_limit=0, access_guard=lambda _source: "manual_pause",
+    ))
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == "manual_pause"
+    assert result["pages_fetched"] == 0
+    assert result["candidate_count"] == 0
+    assert calls["search"] == 0
+
+
+def test_access_gate_is_rechecked_before_each_detail_request(monkeypatch):
+    calls = {"search": 0, "detail": 0, "guard": 0}
+
+    class Connector:
+        capabilities = frozenset({"search", "fetch_lot"})
+
+        async def search(self, filters, cursor=None):
+            calls["search"] += 1
+            return SimpleNamespace(
+                items=[_lot()], next_cursor=None,
+                metadata={"complete_source_inventory": False},
+            )
+
+        async def fetch_lot(self, external_id):
+            calls["detail"] += 1
+            pytest.fail("new pause must prevent detail request")
+
+    def guard(_source):
+        calls["guard"] += 1
+        return None if calls["guard"] == 1 else "circuit_open"
+
+    monkeypatch.setattr(etp_qa_map, "SOURCE_CONNECTOR_TYPES", {
+        "etpu.ru": lambda: Connector(),
+    })
+    result = asyncio.run(etp_qa_map.preview(
+        "etpu.ru", geo_limit=0, access_guard=guard,
+    ))
+    assert result["status"] == "blocked"
+    assert result["blocked_reason"] == "circuit_open"
+    assert calls["search"] == 1
+    assert calls["detail"] == 0

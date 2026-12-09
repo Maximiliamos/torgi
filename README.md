@@ -6,6 +6,21 @@ Production WEB доступен по адресу [https://sterdez.online](https
 `www.sterdez.online` перенаправляется на основной домен, `api.sterdez.online` используется
 для API, а `bankrotai.pages.dev` остаётся техническим адресом Cloudflare Pages.
 
+
+## Production evidence snapshot — 2026-12-08, 16:10 UTC
+
+> Point-in-time production evidence. A read-only probe is not source acceptance, and an empty observation is not proof that a date is absent.
+
+- Verified application SHA at snapshot: \`a7c5d2e3a0188c8e2b308d721202d465b3f8a640\`. PRs [#1358](https://github.com/Maximiliamos/torgi/pull/1358), [#1359](https://github.com/Maximiliamos/torgi/pull/1359) and [#1360](https://github.com/Maximiliamos/torgi/pull/1360) are merged; each had 9/9 mandatory CI jobs successful.
+- Exact-SHA deployments succeeded: [Home](https://github.com/Maximiliamos/torgi/actions/runs/48096832212), [Cloudflare](https://github.com/Maximiliamos/torgi/actions/runs/48096832270), [REG.RU](https://github.com/Maximiliamos/torgi/actions/runs/48096832090). [Public WEB smoke](https://github.com/Maximiliamos/torgi/actions/runs/48097904005), [Production functional reliability](https://github.com/Maximiliamos/torgi/actions/runs/48097904009) and [Production reliability](https://github.com/Maximiliamos/torgi/actions/runs/48096831933) also passed on that SHA.
+- [P16 read-only baseline](https://github.com/Maximiliamos/torgi/actions/runs/48097426010), 15:51 UTC: 21 configured auction-date sources, 18 sources with published map rows, 33,502 map points, zero missing projection rows and no active ingestion.
+- Latest date run \`e305149b-ae71-4800-82af-31741c5ffbeb\` finished \`partial\` at 15:06:57 UTC. The post-deploy queue returned \`already_submitted\` for its existing v3 idempotency marker; it did not start a new run. No lease, circuit or manual pause was reset. The 12-hour per-lot cooldown remains in force.
+- P16 totals: 23,950 applicable timings complete; 9,552 unresolved (6,013 without an exact receipt, 35 error receipts, 1,277 empty observations and 2,227 partial observations). There are 6,078 missing-date candidates not recently checked and 80 start-only candidates. Public-offer periods without an auction (2,181) are counted separately; missing \`auction_at\` alone is not a defect for those procedures.
+- Read-only ETP evidence: 22/22 registered profiles probed, but no source was certified for production ingestion; manual QA covered 21 profiles, 89 candidates and 7 mapped candidates with zero database/map writes. M-ETS pagination covered five pages and 100 unique IDs; 10 exact details were validated with zero rejects. These are bounded samples, not full source coverage.
+- PR [#1363](https://github.com/Maximiliamos/torgi/pull/1363) contains dynamic source-access gates and the S5 completion-trigger fix. Its 9/9 mandatory CI jobs passed; merge and post-merge deployment were still pending at this snapshot.
+
+Per-source P16 counts, access blockers, exact-card regression fixtures and the next safe checks are recorded in [the ETP parser stage checklist](docs/ETP_PARSER_STAGE_CHECKLIST.md) and [the roadmap](docs/ROADMAP.md).
+
 ## Публичные торги Федресурса
 
 В WEB откройте **Поиск → Федресурс**. Доступны поиск, регион (код либо название),

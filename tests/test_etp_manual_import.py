@@ -15,6 +15,54 @@ def test_manual_write_rejected_without_both_independent_gates(monkeypatch):
         etp_manual_import.run_import("m-ets.ru", limit=1, apply=True)
 
 
+
+def test_manual_write_refused_while_nationwide_ingestion_is_active(monkeypatch):
+    monkeypatch.setenv("ETP_OPERATOR_CANARY_IMPORT_ENABLED", "1")
+    monkeypatch.setenv("ETP_CANARY_BACKUP_VERIFIED", "1")
+    monkeypatch.setattr(
+        etp_manual_import, "_active_nationwide_ingestion_ids", lambda: ["active-run"]
+    )
+    monkeypatch.setattr(
+        etp_manual_import, "collect_lots", lambda *a: pytest.fail("provider request attempted")
+    )
+    with pytest.raises(PermissionError, match="nationwide ingestion is active"):
+        etp_manual_import.run_import("m-ets.ru", limit=1, apply=True)
+
+
+def test_manual_write_fails_closed_when_ingestion_state_cannot_be_read(monkeypatch):
+    monkeypatch.setenv("ETP_OPERATOR_CANARY_IMPORT_ENABLED", "1")
+    monkeypatch.setenv("ETP_CANARY_BACKUP_VERIFIED", "1")
+
+    def unavailable():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(etp_manual_import, "_active_nationwide_ingestion_ids", unavailable)
+    monkeypatch.setattr(
+        etp_manual_import, "collect_lots", lambda *a: pytest.fail("provider request attempted")
+    )
+    with pytest.raises(PermissionError, match="cannot prove nationwide ingestion is idle"):
+        etp_manual_import.run_import("m-ets.ru", limit=1, apply=True)
+
+
+def test_manual_write_rechecks_ingestion_before_persisting(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("ETP_OPERATOR_CANARY_IMPORT_ENABLED", "1")
+    monkeypatch.setenv("ETP_CANARY_BACKUP_VERIFIED", "1")
+    states = iter([[], ["new-active-run"]])
+    monkeypatch.setattr(
+        etp_manual_import, "_active_nationwide_ingestion_ids", lambda: next(states)
+    )
+
+    async def verified(source, limit):
+        return [SimpleNamespace(external_id="lot-1", cadastral_number="50:01:0000001:1")]
+
+    monkeypatch.setattr(etp_manual_import, "collect_lots", verified)
+    with pytest.raises(PermissionError, match="nationwide ingestion is active"):
+        etp_manual_import.run_import("m-ets.ru", limit=1, apply=True)
+
+
+
 def test_invalid_manual_source_and_limit_rejected_before_network():
     import asyncio
     with pytest.raises(ValueError):
@@ -26,6 +74,7 @@ def test_invalid_manual_source_and_limit_rejected_before_network():
 def test_manual_import_refuses_empty_verified_batch(monkeypatch):
     monkeypatch.setenv("ETP_OPERATOR_CANARY_IMPORT_ENABLED", "1")
     monkeypatch.setenv("ETP_CANARY_BACKUP_VERIFIED", "1")
+    monkeypatch.setattr(etp_manual_import, "_active_nationwide_ingestion_ids", lambda: [])
     async def empty(source, limit):
         return []
     monkeypatch.setattr(etp_manual_import, "collect_lots", empty)
