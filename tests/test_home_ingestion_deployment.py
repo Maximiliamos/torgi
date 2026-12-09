@@ -159,10 +159,10 @@ def test_home_deploy_clears_only_orphaned_map_lock_after_worker_stop() -> None:
     assert 'if ($spec.Name -eq $env:MAP_WORKER_CONTAINER)' in workflow
 
 
-def test_home_deploy_recovers_runner_before_checkout_and_never_prunes_volumes() -> None:
+def test_home_deploy_preflights_runner_before_checkout_and_never_prunes_volumes() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    recovery = "Emergency runner recovery before checkout"
+    recovery = "Read-only Docker preflight before checkout"
     checkout = "actions/checkout@"
     assert recovery in workflow
     assert workflow.index(recovery) < workflow.index(checkout)
@@ -175,17 +175,21 @@ def test_home_deploy_recovers_runner_before_checkout_and_never_prunes_volumes() 
     assert "less than 4 GB free" in workflow
     assert "@('restart',$env:CONTAINER_NAME)" in workflow
     assert "Invoke-DockerEmergency" in workflow
+    assert "Docker daemon unavailable" in workflow
+    assert "active ingestion/lease cannot be inspected safely" in workflow
 
 
-def test_home_emergency_docker_probe_is_bounded_and_recovers_service() -> None:
+def test_home_docker_probe_is_bounded_and_fails_closed_without_wsl_shutdown() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
     assert "Invoke-DockerEmergency" in workflow
     assert "WaitForExit($TimeoutSeconds * 1000)" in workflow
-    assert "Restart-Service -Name 'com.docker.service' -Force" in workflow
-    assert "Docker daemon remains unavailable after service restart" in workflow
-    assert "wsl.exe --shutdown" in workflow
-    assert "Docker Desktop/WSL backend recovered successfully" in workflow
+    assert "Docker daemon unavailable" in workflow
+    assert "active ingestion/lease cannot be inspected safely" in workflow
+    assert "Restart-Service -Name 'com.docker.service' -Force" not in workflow
+    assert "wsl.exe --shutdown" not in workflow
+    assert "Stop-Process" not in workflow
+    assert "Docker Desktop/WSL backend recovered successfully" not in workflow
 
 
 def test_legacy_tbankrot_cookie_migration_cannot_block_home_deploy() -> None:
