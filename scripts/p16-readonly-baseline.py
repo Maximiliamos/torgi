@@ -18,6 +18,7 @@ from bankrotai.db import (
 )
 from bankrotai.services.ingestion import default_source_specs
 from bankrotai.services.incremental_detail_cache import parse_timestamp
+from bankrotai.services.map_date_repair_queue import read_postdeploy_date_repair_status
 from bankrotai.services.map_auction_dates import (
     MAX_AGE, RECEIPT, VERSION, has_public_offer_period, needs_date_refresh,
     published_map_lot_ids, source_access_error,
@@ -33,6 +34,21 @@ PROPERTY = {
 }
 MOVABLE = ("moped", "motorcycle", "car", "vehicle", "transport", "movable")
 AUTO = {"torgi.gov.ru", "lot-online.ru", "bidexpert.ru", "torgi-russia.ru"}
+
+
+def date_repair_queue_status(session) -> dict | None:
+    """Read the postdeploy marker and Celery result metadata without enqueueing."""
+    def lookup(task_id: str):
+        from bankrotai.tasks import celery_app
+
+        result = celery_app.AsyncResult(task_id)
+        state = result.state
+        return state, result.result if state == "SUCCESS" else None
+
+    try:
+        return read_postdeploy_date_repair_status(session, task_status_lookup=lookup)
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
 
 
 def build_date_report(session, *, now=None) -> dict:
@@ -169,6 +185,7 @@ def build_date_report(session, *, now=None) -> dict:
              "finished_at_utc": run.finished_at.isoformat() if run.finished_at else None}
             for run in runs[:10]
         ],
+        "date_repair_queue": date_repair_queue_status(session),
         "active_ingestion": {
             "id": active.id, "status": active.status, "trigger_type": active.trigger_type,
             "heartbeat_at_utc": active.heartbeat_at.isoformat() if active.heartbeat_at else None,

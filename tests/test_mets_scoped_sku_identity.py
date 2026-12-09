@@ -334,3 +334,111 @@ def test_mets_category_override_requires_verified_property_title_and_cadastre(
         assert lot.category == "car"
     else:
         assert lot.cadastral_number is None
+
+
+def _procedure_page(external_id: str, form: str, items: tuple[tuple[str, str], ...]) -> str:
+    primary = BeautifulSoup(_page(), "html.parser").select_one(".lot-container")
+    trade, lot_number = external_id.split("-")
+    primary.select_one('[itemprop="sku"][content]')["content"] = f"{trade}-МЭТС-{lot_number}"
+    timeline = (
+        '<noindex><div class="lot-info-block info-type_3">'
+        '<div class="lot-info-item"><div class="title">'
+        'Форма проведения торгов и подачи предложений</div><div class="value">'
+        + form + '</div></div>'
+    )
+    for label, value in items:
+        timeline += (
+            '<div class="lot-info-item"><div class="title">'
+            + label + '</div><div class="value">' + value + '</div></div>'
+        )
+    timeline += '</div></noindex>'
+    return '<div class="competitions-block">' + str(primary) + timeline + '</div>'
+
+
+def test_open_auction_uses_price_proposal_start_not_results_time() -> None:
+    page = _procedure_page(
+        "248260-1",
+        "Открытый аукцион с открытой формой представления предложений о цене",
+        (
+            ("Начало предоставления заявок на участие", "25.11.2026 10:00"),
+            ("Окончание предоставления заявок на участие", "29.12.2026 16:00"),
+            ("Начало подачи предложений о цене имущества", "15.01.2027 10:00"),
+            ("Дата и время подведения результатов торгов", "15.01.2027 11:00"),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/248260-1")
+    assert lot.application_start_at.isoformat() == "2026-11-25T10:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-29T16:00:00"
+    assert lot.auction_at.isoformat() == "2027-01-15T10:00:00"
+
+
+def test_open_auction_parses_explicit_primary_procedure_sentence() -> None:
+    page = _procedure_page(
+        "243646-1",
+        "Открытый аукцион с открытой формой представления предложений о цене",
+        (
+            ("Начало предоставления заявок на участие", "03.11.2026 00:00"),
+            ("Окончание предоставления заявок на участие", "09.12.2026 23:59"),
+            (
+                "Порядок, место, срок и время представления заявок на участие в торгах и предложений о цене",
+                "Торги будут проводиться 14.12.2026г. в 12 ч.00мин. по московскому времени.",
+            ),
+            ("Дата и время подведения результатов торгов", "14.12.2026 15:00"),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/243646-1")
+    assert lot.auction_at.isoformat() == "2026-12-14T12:00:00"
+
+
+def test_public_offer_price_period_is_not_promoted_to_auction_date() -> None:
+    page = _procedure_page(
+        "239994-13",
+        "Открытые торги посредством публичного предложения",
+        (
+            ("Начало предоставления заявок на участие", "19.10.2026 00:00"),
+            ("Окончание предоставления заявок на участие", "08.12.2026 00:00"),
+            ("Начало подачи предложений о цене имущества", "09.12.2026 00:00"),
+            (
+                "Порядок, место, срок и время представления заявок на участие в торгах и предложений о цене",
+                "Торги будут проводиться 14.12.2026г. в 12 ч.00мин.",
+            ),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/239994-13")
+    assert lot.application_start_at.isoformat() == "2026-10-19T00:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-08T00:00:00"
+    assert lot.auction_at is None
+
+
+def test_conflicting_primary_auction_start_labels_remain_unresolved() -> None:
+    page = _procedure_page(
+        "248260-1",
+        "Открытый аукцион с открытой формой представления предложений о цене",
+        (
+            ("Дата и время проведения торгов", "15.01.2027 10:00"),
+            ("Начало подачи предложений о цене имущества", "15.01.2027 11:00"),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/248260-1")
+    assert lot.auction_at is None
+
+
+def test_open_auction_parses_primary_torgi_sostoyatsya_clock() -> None:
+    # The public land-property card 247761-МЭТС-1 also states the bidding start
+    # in its exact procedure text as "Торги состоятся 29.12.2026 в 07:00".
+    # Omit the duplicated structured start label here to exercise that fallback.
+    page = _procedure_page(
+        "247761-1",
+        "Открытый аукцион с открытой формой представления предложений о цене",
+        (
+            ("Начало предоставления заявок на участие", "23.11.2026 00:00"),
+            ("Окончание предоставления заявок на участие", "28.12.2026 00:00"),
+            (
+                "Порядок, место, срок и время представления заявок на участие в торгах и предложений о цене",
+                'Торги состоятся 29.12.2026 в 07:00 (МСК) на ЭТП ООО "МЭТС".',
+            ),
+            ("Дата и время подведения результатов торгов", "29.12.2026 11:00"),
+        ),
+    )
+    lot = parse_mets_lot(page, "https://m-ets.ru/247761-1")
+    assert lot.auction_at.isoformat() == "2026-12-29T07:00:00"

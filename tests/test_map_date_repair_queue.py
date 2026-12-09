@@ -1,9 +1,14 @@
+import json
 from types import SimpleNamespace
 
 from sqlalchemy import select
 
 from bankrotai.db import AppSetting
-from bankrotai.services.map_date_repair_queue import REPAIR_KEY, queue_postdeploy_date_repair
+from bankrotai.services.map_date_repair_queue import (
+    REPAIR_KEY,
+    queue_postdeploy_date_repair,
+    read_postdeploy_date_repair_status,
+)
 from test_gis_batch_persistence import sessions
 from test_map_auction_dates import mapped
 
@@ -87,3 +92,55 @@ def test_new_repair_key_allows_one_postdeploy_run_after_previous_release_marker(
     assert calls == [{"kwargs": {"sources": ["m-ets.ru"]}, "countdown": 30}]
     assert queue_postdeploy_date_repair(factory, enqueue=enqueue)["status"] == "already_submitted"
     assert len(calls) == 1
+
+
+def test_read_postdeploy_status_follows_bounded_celery_continuation_chain():
+    factory = sessions()
+    receipt = {
+        "status": "queued",
+        "task_id": "task-1",
+        "candidate_counts": {"m-ets.ru": 100},
+        "blocked": [],
+    }
+    with factory() as session:
+        session.add(AppSetting(key=REPAIR_KEY, value=json.dumps(receipt)))
+        session.commit()
+
+    def lookup(task_id):
+        if task_id == "task-1":
+            return "SUCCESS", {"run_id": "date-run-1", "continuation_task_id": "task-2"}
+        if task_id == "task-2":
+            return "SUCCESS", {"run_id": "date-run-2"}
+        raise AssertionError(f"unexpected task id: {task_id}")
+
+    with factory() as session:
+        status = read_postdeploy_date_repair_status(session, task_status_lookup=lookup)
+
+    assert status["marker_key"] == REPAIR_KEY
+    assert status["receipt"] == receipt
+    assert status["task_chain"] == [
+        {"task_id": "task-1", "state": "SUCCESS", "run_id": "date-run-1"},
+        {"task_id": "task-2", "state": "SUCCESS", "run_id": "date-run-2"},
+    ]
+    with factory() as session:
+        marker = session.scalar(select(AppSetting).where(AppSetting.key == REPAIR_KEY))
+        assert json.loads(marker.value) == receipt
+
+
+def test_read_postdeploy_status_keeps_pending_celery_result_ambiguous():
+    factory = sessions()
+    with factory() as session:
+        session.add(AppSetting(
+            key=REPAIR_KEY,
+            value=json.dumps({"status": "queued", "task_id": "pending-task"}),
+        ))
+        session.commit()
+
+    with factory() as session:
+        status = read_postdeploy_date_repair_status(
+            session,
+            task_status_lookup=lambda task_id: ("PENDING", None),
+        )
+
+    assert status["task_chain"] == [{"task_id": "pending-task", "state": "PENDING"}]
+    assert "ambiguous" in status["task_chain_note"]

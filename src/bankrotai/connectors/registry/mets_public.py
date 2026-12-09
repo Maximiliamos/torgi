@@ -39,6 +39,14 @@ DETAIL_PATH = re.compile(r"^/(\d{4,9})-(\d{1,5})/?$")
 CADASTRE = re.compile(r"(?<!\d)(\d{2}:\d{1,3}:\d{5,9}:\d{1,9})(?!\d)")
 PRICE = re.compile(r"(?<!\w)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,12})(?:[,\.](\d{1,2}))?\s*₽")
 DATE = re.compile(r"(\d{2}\.\d{2}\.\d{4})\s+(\d{2}:\d{2})")
+RUSSIAN_DATE_TIME = re.compile(
+    r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2})\s*ч\.?\s*(\d{2})\s*мин\.?",
+    re.IGNORECASE,
+)
+RUSSIAN_DATE_TIME_COLON = re.compile(
+    r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2}:\d{2})",
+    re.IGNORECASE,
+)
 MAX_HTML_BYTES = 2_000_000
 # Detail pages can legitimately exceed the catalogue cap because one verified
 # M-ETS trade may render many sibling/recommended lot views. Keep a separate
@@ -212,11 +220,27 @@ def _price_before_label(text: str, label: str) -> float | None:
 
 
 def _date_after_label(text: str, label: str) -> datetime | None:
-    found = re.search(re.escape(label) + r"\s*:?\s*" + DATE.pattern, text, flags=re.IGNORECASE)
+    prefix = re.escape(label) + r"\s*:?\s*"
+    found = re.search(prefix + DATE.pattern, text, flags=re.IGNORECASE)
+    if found is not None:
+        try:
+            return datetime.strptime(found.group(1) + " " + found.group(2), "%d.%m.%Y %H:%M")
+        except ValueError:
+            return None
+    found = re.search(prefix + RUSSIAN_DATE_TIME.pattern, text, flags=re.IGNORECASE)
+    if found is not None:
+        try:
+            clock = f"{int(found.group(2)):02d}:{found.group(3)}"
+            return datetime.strptime(found.group(1) + " " + clock, "%d.%m.%Y %H:%M")
+        except ValueError:
+            return None
+    found = re.search(prefix + RUSSIAN_DATE_TIME_COLON.pattern, text, flags=re.IGNORECASE)
     if found is None:
         return None
     try:
-        return datetime.strptime(found.group(1) + " " + found.group(2), "%d.%m.%Y %H:%M")
+        hour, minute = found.group(2).split(":")
+        clock = f"{int(hour):02d}:{minute}"
+        return datetime.strptime(found.group(1) + " " + clock, "%d.%m.%Y %H:%M")
     except ValueError:
         return None
 
@@ -434,9 +458,39 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 return _date_after_label(label + " " + value, label) if value else None
             application_start = clock("начало предоставления заявок на участие") or application_start
             deadline = clock("окончание предоставления заявок на участие") or deadline
-            auction_at = (clock("дата проведения торгов") or clock("дата и время проведения торгов")
-                          or clock("дата и время начала торгов") or auction_at)
             auction_type = fields.get("форма проведения торгов и подачи предложений")
+            auction_candidates = [
+                auction_at,
+                clock("дата торгов"),
+                clock("дата проведения торгов"),
+                clock("дата и время проведения торгов"),
+                clock("дата и время начала торгов"),
+            ]
+            auction_form = " ".join(str(auction_type or "").casefold().replace("ё", "е").split())
+            is_public_offer = bool(re.search(r"публичн\w*\s+предлож", auction_form))
+            is_open_auction = "аукцион" in auction_form and not is_public_offer
+            if is_open_auction:
+                # M-ETS open-auction cards publish the actual bidding start as
+                # "Начало подачи предложений о цене имущества". The later
+                # "Дата и время подведения результатов торгов" is not auction_at.
+                auction_candidates.append(
+                    clock("начало подачи предложений о цене имущества")
+                )
+                # Some primary cards repeat the same start in the official
+                # procedure's long application/price-offer instructions.
+                procedure_values = " ".join(fields.values())
+                auction_candidates.extend((
+                    _date_after_label(procedure_values, "Торги будут проводиться"),
+                    _date_after_label(procedure_values, "Торги состоятся"),
+                ))
+            observed_auction_dates = {
+                value for value in auction_candidates if value is not None
+            }
+            # Conflicting exact-primary date labels remain unresolved.
+            auction_at = (
+                next(iter(observed_auction_dates))
+                if len(observed_auction_dates) == 1 else None
+            )
     category = classify_category(title, (title + " " + description)[:3000] or text[:3000])
     # Retain the source-local safeguard for transport disclosure text. Property
     # inventory acceptance still requires independently scoped cadastral evidence;
