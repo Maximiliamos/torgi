@@ -43,6 +43,7 @@ on:
       - ".github/workflows/cloudflare-edge-deploy.yml"
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -726,8 +727,38 @@ jobs:
           E2E_USERNAME: ${{ vars.AUTH_BOOTSTRAP_USERNAME || 'reader' }}
           E2E_PASSWORD: ${{ secrets.AUTH_BOOTSTRAP_PASSWORD }}
           MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # On push, fail fast when the matching Home deploy has already failed.
+          # Never wait an hour for an origin SHA that the guarded Home workflow
+          # has explicitly refused to stage.
+          if test "$GITHUB_EVENT_NAME" = "push"; then
+            home_result="missing|"
+            for home_attempt in $(seq 1 60); do
+              home_runs_json="$(curl --fail --silent --show-error --max-time 20 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H 'Accept: application/vnd.github+json' \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=100")"
+              home_result="$(printf '%s' "$home_runs_json" | python -c 'import json,sys; d=json.load(sys.stdin); sha=sys.argv[1]; runs=[r for r in d.get("workflow_runs",[]) if r.get("name")=="Deploy home secondary origin" and r.get("head_sha")==sha]; r=max(runs,key=lambda x:(x.get("run_number",0),x.get("id",0)),default=None); print((r or {}).get("status","missing")+"|"+((r or {}).get("conclusion") or ""))' "$GITHUB_SHA")"
+              home_status="$(printf '%s' "$home_result" | cut -d '|' -f1)"
+              home_conclusion="$(printf '%s' "$home_result" | cut -d '|' -f2-)"
+              if test "$home_status" = "completed"; then
+                if test "$home_conclusion" = "success"; then
+                  echo "Exact-SHA Home deployment completed successfully."
+                  break
+                fi
+                echo "Exact-SHA Home deployment completed with conclusion=$home_conclusion; Cloudflare was not changed." >&2
+                exit 1
+              fi
+              printf 'waiting for exact-SHA Home deployment: status=%s attempt=%s/60\n' "$home_status" "$home_attempt"
+              if test "$home_attempt" = 60; then
+                echo "Exact-SHA Home deployment did not complete; Cloudflare was not changed." >&2
+                exit 1
+              fi
+              sleep 5
+            done
+          fi
           for attempt in $(seq 1 720); do
             STAGED_SHA="$(curl --fail --silent --show-error --max-time 20 \
               -H 'Cache-Control: no-cache' \
