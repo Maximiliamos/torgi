@@ -153,8 +153,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     sourceSeverity(a.overall_status) - sourceSeverity(b.overall_status)
     || timestampEpoch(a.last_success_at) - timestampEpoch(b.last_success_at));
   const problems = [
-    ...(integrity?.critical_count ? [{ id: "map", name: "Карта и целостность", message: "Обнаружены несоответствия набора карты", severity: "bad", at: map?.published_at || null }] : []),
-    ...(map && !map.ok && !integrity?.critical_count ? [{ id: "map-delivery", name: "Доставка карты", message: integrity?.checked === false ? "Сверка карты и целостности выполняется" : "Публичная доставка не подтверждена", severity: map.delivery_status === "failed" ? "bad" : "warn", at: map.checked_at || null }] : []),
+    ...(map && !map.ok ? [{ id: "map-delivery", name: "Доставка карты", message: map.delivery_status === "failed" ? "Обнаружена проблема набора или доставки карты" : integrity?.status === "error" ? "Сверка временно недоступна; ожидается повтор" : integrity?.checked === false ? "Сверка карты и целостности выполняется" : "Публичная доставка не подтверждена", severity: map.delivery_status === "failed" ? "bad" : "warn", at: map.checked_at || null }] : []),
     ...(host?.backup_healthy === false ? [{ id: "backup", name: "Резервная копия", message: "Нет подтверждённого успешного восстановления", severity: "bad", at: null }] : []),
     ...((integrity?.active_and_archived || 0) > 0 || (integrity?.date_invariants || 0) > 0 ? [{ id: "invariants", name: "Целостность БД", message: "Нарушены инварианты статусов или дат", severity: "bad", at: null }] : []),
     ...attention.map(s => ({
@@ -193,7 +192,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
       current_error: s.current_error?.slice(0, 300) || null,
     })),
     geo: geo ? { total: geo.total, geocoded: geo.geocoded, percent: geo.percent, actionable: geo.actionable_remaining, deferred_no_match: geo.deferred_no_match, deferred_validation: geo.deferred_validation, network_wait: geo.network_wait } : null,
-    map: map ? { dataset_version: map.dataset_version, point_count: map.point_count, ok: map.ok, published_at: map.published_at, mismatch: { missing: map.missing_from_dataset_count, extra: map.extra_in_dataset_count } } : null,
+    map: map ? { dataset_version: map.dataset_version, point_count: map.point_count, ok: map.ok, published_at: map.published_at, checked_at: map.checked_at, delivery_status: map.delivery_status, db_ok: map.db_ok, dataset_ok: map.dataset_ok, s3_manifest_ok: map.s3_manifest_ok, public_ok: map.public_ok, point_count_matches: map.point_count_matches, tile_count_matches: map.tile_count_matches, mismatch: { missing: map.missing_from_dataset_count, extra: map.extra_in_dataset_count } } : null,
     quality, integrity,
     infrastructure: host ? { disk_free_gb: host.disk?.free_gb, backup_age_hours: host.backup_age_hours, backup_healthy: host.backup_healthy, runner_age_seconds: host.runner_age_seconds, runner_diagnostic_healthy: host.runner_healthy } : null,
     journal: journal.map(item => ({ kind: item.kind, title: item.title, status: item.status, at: item.at })),
