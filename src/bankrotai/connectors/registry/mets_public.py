@@ -43,6 +43,10 @@ RUSSIAN_DATE_TIME = re.compile(
     r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2})\s*ч\.?\s*(\d{2})\s*мин\.?",
     re.IGNORECASE,
 )
+RUSSIAN_DATE_TIME_COLON = re.compile(
+    r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2}:\d{2})",
+    re.IGNORECASE,
+)
 MAX_HTML_BYTES = 2_000_000
 # Detail pages can legitimately exceed the catalogue cap because one verified
 # M-ETS trade may render many sibling/recommended lot views. Keep a separate
@@ -224,10 +228,18 @@ def _date_after_label(text: str, label: str) -> datetime | None:
         except ValueError:
             return None
     found = re.search(prefix + RUSSIAN_DATE_TIME.pattern, text, flags=re.IGNORECASE)
+    if found is not None:
+        try:
+            clock = f"{int(found.group(2)):02d}:{found.group(3)}"
+            return datetime.strptime(found.group(1) + " " + clock, "%d.%m.%Y %H:%M")
+        except ValueError:
+            return None
+    found = re.search(prefix + RUSSIAN_DATE_TIME_COLON.pattern, text, flags=re.IGNORECASE)
     if found is None:
         return None
     try:
-        clock = f"{int(found.group(2)):02d}:{found.group(3)}"
+        hour, minute = found.group(2).split(":")
+        clock = f"{int(hour):02d}:{minute}"
         return datetime.strptime(found.group(1) + " " + clock, "%d.%m.%Y %H:%M")
     except ValueError:
         return None
@@ -467,9 +479,10 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 # Some primary cards repeat the same start in the official
                 # procedure's long application/price-offer instructions.
                 procedure_values = " ".join(fields.values())
-                auction_candidates.append(
-                    _date_after_label(procedure_values, "Торги будут проводиться")
-                )
+                auction_candidates.extend((
+                    _date_after_label(procedure_values, "Торги будут проводиться"),
+                    _date_after_label(procedure_values, "Торги состоятся"),
+                ))
             observed_auction_dates = {
                 value for value in auction_candidates if value is not None
             }
