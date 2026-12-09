@@ -69,7 +69,7 @@ def read_postdeploy_date_repair_status(
     if not isinstance(receipt, dict):
         receipt = {"receipt_parse_error": True}
 
-    chain = []
+    chain: list[dict[str, str]] = []
     current_task_id = str(receipt.get("task_id") or "")
     seen = set()
     while (
