@@ -110,11 +110,14 @@ def test_p2_maintenance_is_bounded_and_fail_closed() -> None:
     assert "Backup refused: D: has only" in backup
     assert "Remove superseded C backup roots after verified D backup" in backup
     assert "restore_verification -eq 'passed'" in backup
-    assert "Emergency runner recovery before checkout" in deploy
+    assert "Read-only Docker preflight before checkout" in deploy
     assert "AUTO_MERGE.lock" in deploy
     assert "Invoke-DockerCleanup" in deploy
-    assert "wsl.exe --shutdown" in deploy
-    assert "Docker Desktop/WSL backend recovered successfully" in deploy
+    assert "Docker daemon unavailable" in deploy
+    assert "active ingestion/lease cannot be inspected safely" in deploy
+    assert "wsl.exe --shutdown" not in deploy
+    assert "Stop-Process" not in deploy
+    assert "Restart-Service -Name 'com.docker.service' -Force" not in deploy
     assert "beforeFreeGb -lt 20" in deploy
     assert "docker system prune" not in deploy
     assert "less than 4 GB free" in deploy
