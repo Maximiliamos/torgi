@@ -533,6 +533,7 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     current_quality = _current_quality(session)
 
     operational_integrity = operational.get("integrity") or {}
+    date_quality = operational.get("source_date_quality") or {}
     integrity = {
         "source_without_processed": int(operational_integrity.get("source_without_processed") or 0),
         "processed_without_source": int(operational_integrity.get("processed_without_source") or 0),
@@ -540,9 +541,15 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
         "tile_count_mismatches": int(operational_integrity.get("tile_count_mismatches") or 0),
         "active_and_archived": int(operational_integrity.get("active_and_archived_source_lots") or 0),
         "date_invariants": sum(
-            int((operational.get("source_date_quality") or {}).get(key) or 0)
+            int(date_quality.get(key) or 0)
             for key in ("first_seen_after_last_seen", "application_start_after_deadline", "archived_before_first_seen")
         ),
+        "date_invariants_breakdown": {
+            key: int(date_quality.get(key) or 0)
+            for key in ("first_seen_after_last_seen", "application_start_after_deadline", "archived_before_first_seen")
+        },
+        "date_invariants_affected_source_lots": date_quality.get("affected_source_lots"),
+        "date_invariants_by_source": date_quality.get("by_source"),
     }
     manifest = map_report.get("manifest") or {}
     manifest_problem = manifest.get("checked") is True and manifest.get("ok") is not True
@@ -567,7 +574,8 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     warning_count = sum(
         value > 0
         for key, value in integrity.items()
-        if key not in {"current_dataset_count"}
+        if key in {"source_without_processed", "processed_without_source", "tile_count_mismatches",
+                   "active_and_archived", "date_invariants"}
     )
 
     reasons: list[str] = []

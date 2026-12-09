@@ -71,6 +71,9 @@ export type ReliabilitySummary = {
     tile_count_mismatches: number;
     active_and_archived?: number;
     date_invariants?: number;
+    date_invariants_breakdown?: Record<string, number>;
+    date_invariants_affected_source_lots?: number | null;
+    date_invariants_by_source?: Record<string, Record<string, number>> | null;
     critical_count: number;
     warning_count: number;
   };
