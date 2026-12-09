@@ -600,6 +600,11 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
+          set -euo pipefail
+          if [[ ! -s "$HOME/.ssh/regru_deploy" || ! -s "$HOME/.ssh/known_hosts.deploy" ]]; then
+            echo "REG.RU diagnostics skipped: deployment stopped before the SSH identity and pinned host key were prepared."
+            exit 0
+          fi
           ssh \
             -i "$HOME/.ssh/regru_deploy" \
             -o BatchMode=yes \
