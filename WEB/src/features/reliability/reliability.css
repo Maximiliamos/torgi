@@ -70,11 +70,14 @@
 .rel-tableRow{border:0;border-top:1px solid #e9edf4;background:#fff;color:var(--rel-ink);width:100%;font-size:11px;text-align:left;min-height:40px}
 .rel-tableRow:hover{background:#f7faff}.rel-tableRow>span{min-width:0}.rel-tableRow>svg{transition:transform .2s;color:#52667e}
 .rel-flip{transform:rotate(180deg)}.rel-sourceName{display:grid;grid-template-columns:22px minmax(0,1fr);gap:1px 5px;align-items:center}
-.rel-sourceName i{grid-row:span 2;height:21px;width:21px;border-radius:6px;background:#e4edff;color:#1760e5;display:grid;place-items:center;font-weight:900;font-style:normal;font-size:12px}
+.rel-sourceName i{grid-row:span 3;height:21px;width:21px;border-radius:6px;background:#e4edff;color:#1760e5;display:grid;place-items:center;font-weight:900;font-style:normal;font-size:12px}
 .rel-sourceName strong,.rel-sourceName small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rel-sourceName small{font-size:9px;color:var(--rel-muted)}
+.rel-sourceName .rel-readiness{color:#365f9d;font-weight:750}
 .rel-mono{font-variant-numeric:tabular-nums}.rel-ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rel-rowDetails{display:flex;flex-wrap:wrap;gap:13px 20px;align-items:center;background:#f8fbff;border-top:1px solid #dbe6f4;padding:13px 16px;font-size:11px}
 .rel-rowDetails>div{display:grid;gap:4px}.rel-rowDetails b{color:#627187}.rel-rowDetails p{width:100%;margin:0;color:#ad3b42;overflow-wrap:anywhere}
+.rel-rowDetails>.rel-rowDetailsWide{flex:1 1 100%;min-width:0}
+.rel-rowDetailsWide span{white-space:normal;overflow-wrap:anywhere;line-height:1.45}
 .rel-footnote{font-size:10px;color:var(--rel-muted);line-height:1.5;margin:12px 0 0}
 .rel-bottomGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .rel-geoNumbers{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:16px 0}
