@@ -723,6 +723,7 @@ def probe_mets_first_middle_last(
             card_count = int(result.get("card_count") or 0)
             if (
                 result.get("canonical_id_count") != card_count
+                or (page == 1 and card_count != page_size)
                 or (page < last_page and card_count != page_size)
                 or (page == last_page and not 1 <= card_count <= page_size)
             ):
