@@ -43,7 +43,7 @@ This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnos
 
 Regression tests assert that both code paths use the conversion helper, persist scalar local/remote address fields, and fail closed when the runner service is not running.
 
-Status: code head `752ee008284867baa657854cc35add3a3eee8ee3` passed CI run #5426. The current PR head is `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; its latest CI run #5429 [48639305447](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) also completed successfully across all nine jobs: PostgreSQL integration, SQLite, Python lint/types, database migrations, WEB typecheck/lint/tests/build, Windows desktop smoke, dependency audit, Docker operator queue smoke and Docker read-only production smoke. PR #1387 remains open and is awaiting owner review/merge. Post-merge production verification is still required. The pre-fix production network snapshot is healthy for endpoint reachability but contains malformed source_address values; scalar IP values and runner_service_healthy have not yet been verified in a post-fix production snapshot.
+Status: code head `752ee008284867baa657854cc35add3a3eee8ee3` passed run #5426; head `bf3c442d` passed run #5429 (9/9). Current PR head `f5c7ba75719de2e48c8e9ccb8396d7b715066584` passed run #5488 [48659916170](https://github.com/Maximiliamos/torgi/actions/runs/48659916170), 9/9 jobs. The Windows desktop smoke job executed a PowerShell AST-based runtime test against the actual `ConvertTo-IpAddressString` function from the diagnostics script, covering CIM-like IPAddress, .NET IPAddress, scalar string and null inputs; it passed. PR #1387 remains open and awaits owner review/merge. Post-merge production verification is still required. The pre-fix production snapshot is healthy for endpoint reachability but contains malformed source_address values; scalar IP values and runner_service_healthy have not yet been verified in a post-fix production snapshot.
 
 ## 3. S3 / map delivery
 
@@ -80,7 +80,7 @@ PR #1386 remains open. Its CI success is not production acceptance. Merge and ex
 
 ## 6. Runner IP serialization correction
 
-PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5426](https://github.com/Maximiliamos/torgi/actions/runs/48638496736) passed the final code changes across all nine jobs. The latest PR head is `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; latest run [#5429](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) also passed all nine jobs. All nine job conclusions are success.
+PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI runs #5426 and #5429 passed all nine jobs on earlier heads. The latest PR head `f5c7ba75719de2e48c8e9ccb8396d7b715066584` passed run [#5488](https://github.com/Maximiliamos/torgi/actions/runs/48659916170), 9/9. The Windows job now runtime-tests the actual PowerShell serializer function for CIM-like, .NET IPAddress, scalar string and null inputs.
 
 Status: `CI GREEN / AWAITING OWNER REVIEW AND MERGE`. After owner-approved merge and a safe deployment, run diagnostics again and verify scalar `source_address`/`remote_address` plus `runner_service_healthy=true` in the persisted production snapshot.
 
