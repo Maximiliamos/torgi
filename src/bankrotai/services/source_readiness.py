@@ -25,8 +25,8 @@ LABELS = {
     "catalogue_verified": "Каталог проверен",
     "detail_verified": "Карточки проверены",
     "parser_tested": "Парсер протестирован",
-    "canary_ready": "Готов к canary",
-    "production_enabled": "В production",
+    "canary_ready": "Готов к пробному запуску",
+    "production_enabled": "В боевой среде",
     "paused": "На паузе",
     "retired": "Выведен из эксплуатации",
 }
@@ -35,8 +35,8 @@ NEXT = {
     "discovered": "Подтвердить каталог, стабильные ID и пагинацию.",
     "catalogue_verified": "Проверить идентичность и ключевые поля карточек.",
     "detail_verified": "Подтвердить регрессионные тесты на реальных примерах.",
-    "parser_tested": "Провести ограниченный read-only canary на точной ревизии.",
-    "canary_ready": "Зафиксировать production acceptance на развёрнутом SHA.",
+    "parser_tested": "Провести ограниченную проверку без записи данных на точной ревизии.",
+    "canary_ready": "Зафиксировать приёмку боевого развёртывания с указанием точного SHA.",
     "production_enabled": "Контролировать свежесть, полноту снимков и причины сбоев.",
     "paused": "Не обращаться к источнику до ручного снятия паузы.",
     "retired": "Сохранить историю; новые загрузки не планировать.",
@@ -216,10 +216,10 @@ def build_source_readiness(
     next_action = NEXT.get(stage or "")
     if configured and not production_verified and not paused_verified and not retired_verified:
         reason = (
-            f"{reason} Источник включён в конфигурацию, но отдельное evidence "
-            "production acceptance отсутствует или не подтверждены предыдущие этапы."
+            f"{reason} Источник включён в конфигурацию, но подтверждение приёмки "
+            "боевого развёртывания отсутствует или не подтверждены предыдущие этапы."
         )
-        next_action = "Завершить этапы detail/parser/canary и зафиксировать acceptance на deployed SHA."
+        next_action = "Завершить проверку карточек, парсера и пробный запуск; зафиксировать приёмку на SHA развёрнутой версии."
 
     stage_key = stage or ""
     return {
