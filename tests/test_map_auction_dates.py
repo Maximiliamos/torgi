@@ -37,6 +37,9 @@ class FreshDetails:
         self.calls.append(external)
         if self.refuse:raise RuntimeError("HTTP 403 provider refused access")
         lot=make_lot(external,self.source)
+        if self.source == "m-ets.ru":
+            lot.lot_url = f"https://m-ets.ru/{external.removeprefix('m-ets.ru:')}"
+            lot.source_url = lot.lot_url
         lot.application_start_at=datetime(2026,12,1,10)
         lot.application_deadline=datetime(2026,12,15,18)
         lot.auction_at=datetime(2026,12,16,12)
