@@ -384,15 +384,17 @@ class LotOnlineClient:
                 if "кадастров" in label:
                     cadastral_numbers.extend(extract_cadastral_numbers(self._detail_text(group)))
         schema_shape = {
-            "product_form": soup.get("name"),
+            # The numeric product ID is identity, not schema. Normalize it so
+            # equal provider templates produce the same fingerprint across lots.
+            "product_form_pattern": re.sub(r"\\d+$", "{product_id}", str(soup.get("name") or "")),
             "field_labels": sorted(labelled),
-            "selector_counts": {
-                "control_groups": len(soup.select(".ty-control-group")),
-                "request_date_rows": len(soup.select(".row-request-date")),
-                "auction_date_rows": len(soup.select(".row-auction-date")),
-                "full_descriptions": len(soup.select(".ty-product__full-description")),
-                "tabs_content": len(soup.select(".ty-tabs-content")),
-            },
+            "selectors_present": [
+                selector for selector in (
+                    ".ty-control-group", ".row-request-date", ".row-auction-date",
+                    ".ty-product__full-description", ".ty-tabs-content",
+                )
+                if soup.select_one(selector) is not None
+            ],
             "has_primary_auction_link": primary_url is not None,
         }
         schema_fingerprint = hashlib.sha256(json.dumps(
