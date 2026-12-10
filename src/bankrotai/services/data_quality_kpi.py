@@ -175,7 +175,8 @@ def _valid_price(value: Any) -> bool:
     if value is None:
         return False
     try:
-        return Decimal(str(value)) > 0
+        number = Decimal(str(value))
+        return number.is_finite() and number > 0
     except (ArithmeticError, TypeError, ValueError):
         return False
 
@@ -352,7 +353,7 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
             legacy_counts["missing_cadastre"] += 1
         if row["start_price"] is None and row["current_price"] is None:
             legacy_counts["missing_price"] += 1
-        if row["auction_status"] is None or str(row["auction_status"]).strip().casefold() == "unknown":
+        if row["auction_status"] is None or row["auction_status"] == "unknown":
             legacy_counts["unknown_status"] += 1
         if not _has_text(row["region_code"]):
             legacy_counts["missing_region"] += 1
