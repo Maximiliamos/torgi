@@ -205,7 +205,7 @@ def _lot_online_url_matches(url: object, external_id: str) -> bool:
         return False
     native_id = ids[0] if len(ids) == 1 else None
     if native_id is None:
-        match = re.fullmatch(r"/lot/(\\d+)/?", parsed.path)
+        match = re.fullmatch(r"/lot/(\d+)/?", parsed.path)
         native_id = match.group(1) if match else None
     return (
         parsed.scheme == "https"
