@@ -52,6 +52,22 @@ $sourceCounts = docker exec $databaseContainer psql -U $pgUser -d $pgDatabase -A
 if ($LASTEXITCODE -ne 0) { throw 'Could not read source row counts before backup' }
 $sourceSchema = docker exec $databaseContainer psql -U $pgUser -d $pgDatabase -Atc $schemaSql
 if ($LASTEXITCODE -ne 0 -or -not $sourceSchema.Trim()) { throw 'Could not read source schema revision before backup' }
+$sourceDatabaseInfoSql = "SELECT concat_ws('|', pg_encoding_to_char(d.encoding), d.datcollate, d.datctype) FROM pg_database d WHERE d.datname = current_database()"
+$sourceDatabaseInfoRaw = docker exec $databaseContainer psql -U $pgUser -d $pgDatabase -Atc $sourceDatabaseInfoSql
+if ($LASTEXITCODE -ne 0 -or -not $sourceDatabaseInfoRaw) {
+    throw 'Could not read source database encoding and locale before backup'
+}
+$sourceDatabaseInfoParts = $sourceDatabaseInfoRaw.Trim().Split('|')
+if ($sourceDatabaseInfoParts.Count -ne 3) {
+    throw "Unexpected source database encoding/locale result: $sourceDatabaseInfoRaw"
+}
+$sourceEncoding = $sourceDatabaseInfoParts[0].Trim()
+$sourceCollate = $sourceDatabaseInfoParts[1].Trim()
+$sourceCtype = $sourceDatabaseInfoParts[2].Trim()
+if (-not $sourceEncoding -or -not $sourceCollate -or -not $sourceCtype) {
+    throw 'Source database encoding and locale must all be present'
+}
+Write-Host "Source PostgreSQL database: encoding=$sourceEncoding collate=$sourceCollate ctype=$sourceCtype"
 $temporaryDump = "/tmp/bankrotai-$stamp.dump"
 $backupStartedAt = Get-Date
 $backupDurationSeconds = $null
@@ -87,12 +103,32 @@ if ($VerifyRestore) {
     $verifyPassword = [guid]::NewGuid().ToString('N')
     try {
         docker run -d --name $verifyContainer --network none `
-            -e "POSTGRES_PASSWORD=$verifyPassword" -e POSTGRES_DB=bankrotai_restore postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675 | Out-Null
+            -e "POSTGRES_PASSWORD=$verifyPassword" -e POSTGRES_DB=postgres postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675 | Out-Null
         for ($attempt = 1; $attempt -le 30; $attempt++) {
-            docker exec $verifyContainer pg_isready -U postgres -d bankrotai_restore *> $null
+            docker exec $verifyContainer pg_isready -U postgres -d postgres *> $null
             if ($LASTEXITCODE -eq 0) { break }
             if ($attempt -eq 30) { throw 'Isolated PostgreSQL restore target did not become ready' }
             Start-Sleep -Seconds 2
+        }
+        # Match the source database encoding and locale. A default UTF8 restore
+        # target cannot faithfully accept SQL_ASCII/non-UTF8 source bytes.
+        docker exec $verifyContainer createdb -U postgres --template=template0 --encoding=$sourceEncoding --lc-collate=$sourceCollate --lc-ctype=$sourceCtype bankrotai_restore
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not create isolated restore database with source encoding/locale: encoding=$sourceEncoding collate=$sourceCollate ctype=$sourceCtype"
+        }
+        $restoreDatabaseInfoRaw = docker exec $verifyContainer psql -U postgres -d bankrotai_restore -Atc $sourceDatabaseInfoSql
+        if ($LASTEXITCODE -ne 0 -or -not $restoreDatabaseInfoRaw) {
+            throw 'Could not read isolated restore database encoding and locale'
+        }
+        $restoreDatabaseInfoParts = $restoreDatabaseInfoRaw.Trim().Split('|')
+        if ($restoreDatabaseInfoParts.Count -ne 3) {
+            throw "Unexpected isolated restore database encoding/locale result: $restoreDatabaseInfoRaw"
+        }
+        $restoredEncoding = $restoreDatabaseInfoParts[0].Trim()
+        $restoredCollate = $restoreDatabaseInfoParts[1].Trim()
+        $restoredCtype = $restoreDatabaseInfoParts[2].Trim()
+        if ($restoredEncoding -ne $sourceEncoding -or $restoredCollate -ne $sourceCollate -or $restoredCtype -ne $sourceCtype) {
+            throw "Isolated restore database locale mismatch: source=$sourceEncoding|$sourceCollate|$sourceCtype target=$restoredEncoding|$restoredCollate|$restoredCtype"
         }
         docker cp $backup "${verifyContainer}:/tmp/restore.dump" | Out-Null
         docker exec $verifyContainer pg_restore -U postgres -d bankrotai_restore --no-owner --no-privileges --jobs=4 /tmp/restore.dump
@@ -127,6 +163,12 @@ $details = [ordered]@{
     created_at = (Get-Date).ToUniversalTime().ToString('o')
     source_container = $databaseContainer
     postgres_version = (docker exec $databaseContainer postgres --version)
+    source_encoding = $sourceEncoding
+    source_collation = $sourceCollate
+    source_ctype = $sourceCtype
+    restored_encoding = if ($VerifyRestore) { $restoredEncoding } else { $null }
+    restored_collation = if ($VerifyRestore) { $restoredCollate } else { $null }
+    restored_ctype = if ($VerifyRestore) { $restoredCtype } else { $null }
     source_schema_revision = $sourceSchema.Trim()
     source_counts_before = $sourceCounts.Trim()
     source_counts_after = $sourceCountsAfter.Trim()

@@ -20,6 +20,12 @@ def test_postgres_restore_drill_checks_critical_application_data() -> None:
         assert table in script
     assert "source_schema_revision" in script
     assert "restored_schema_revision" in script
+    assert "pg_encoding_to_char(d.encoding)" in script
+    assert "source_encoding = $sourceEncoding" in script
+    assert "--encoding=$sourceEncoding" in script
+    assert "--lc-collate=$sourceCollate" in script
+    assert "--lc-ctype=$sourceCtype" in script
+    assert "restored_encoding = if ($VerifyRestore)" in script
     assert "restore_verification = $restoreStatus" in script
     assert "sha256 = $checksum" in script
     assert "postgres:17" in script
