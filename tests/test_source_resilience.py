@@ -450,3 +450,28 @@ def test_successful_source_observation_clears_stale_gate_diagnostic(monkeypatch)
     assert recovered["circuit_state"] == "closed"
     assert recovered["last_gate_block_category"] is None
     assert recovered["last_gate_block_at"] is None
+
+def test_source_health_api_exposes_gate_diagnostic_separately_from_provider_error():
+    from bankrotai.services.quality import list_source_health
+
+    factory = _sessions()
+    with factory() as session:
+        for _ in range(3):
+            record_source_outcome(
+                session,
+                "fedresurs.ru",
+                success=False,
+                error="Fedresurs HTTP 429; retry-after: 7200",
+            )
+        record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error="Fedresurs access_limited: source circuit cooldown",
+        )
+        item = list_source_health(session)[0]
+
+    assert item.last_error_category == "http_429"
+    assert item.last_gate_block_category == "source_circuit_cooldown"
+    assert item.last_gate_block_at is not None
+    assert item.last_gate_block_reason
