@@ -46,12 +46,12 @@ jobs:
               -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Accept: application/vnd.github+json' \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push&per_page=50" \
-              | python -c 'import json,sys; runs=json.load(sys.stdin).get("workflow_runs", []); r=next((x for x in runs if x.get("name")=="Deploy home secondary origin"), None); print("missing" if r is None else "\\t".join(str(r.get(k) or "") for k in ("id","status","conclusion")))')"
+              | python -c 'import json,sys; runs=json.load(sys.stdin).get("workflow_runs", []); r=next((x for x in runs if x.get("name")=="Deploy home secondary origin"), None); print("missing" if r is None else "|".join(str(r.get(k) or "") for k in ("id","status","conclusion")))')"
             if [ "$run_info" = "missing" ]; then
               sleep 15
               continue
             fi
-            IFS=$'\\t' read -r run_id run_status run_conclusion <<< "$run_info"
+            IFS='|' read -r run_id run_status run_conclusion <<< "$run_info"
             state="${run_status}:${run_conclusion}"
             if [ "$state" = "completed:success" ]; then exit 0; fi
             case "$state" in
