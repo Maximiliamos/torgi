@@ -385,7 +385,7 @@ function DataQualityPanel({ model }: { model: ReliabilityModel }) {
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
           {fields ? <>
             <div className="rel-qualityIntro"><span>Общая полнота применимых полей</span><strong>{pct(quality?.completeness_percent)}</strong></div>
-            <div className="rel-kv">{Object.entries(fields).map(([key, item]) => <div key={key}><Dot tone={item.invalid || item.partial_invalid || item.applicable_missing ? "warn" : "neutral"} />{item.label_ru}<b>{n(item.present)} / {n(item.applicable_fields)} <small>{pct(item.completeness_percent)}</small></b></div>)}</div>
+            <div className="rel-kv">{Object.entries(fields).map(([key, item]) => <div key={key}><Dot tone={item.invalid || item.partial_invalid || item.applicable_missing ? "warn" : "neutral"} />{item.label_ru}<b>{n(item.present)} / {n(item.applicable_fields)} <small>полнота {pct(item.completeness_percent)} · дефектность {pct(item.defect_percent)}</small></b></div>)}</div>
             <div className="rel-kv">
               <div>Отсутствуют обязательные значения <b>{n(quality?.totals?.applicable_missing)}</b></div>
               <div>Некорректные поля <b>{n(quality?.totals?.invalid)}</b></div>
