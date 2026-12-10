@@ -21,7 +21,7 @@ def test_preflight_only_after_exact_accepted_main():
     assert '- "Deploy WEB and API to REG.RU"' not in WORKFLOW
     # The verifier still checks all preceding exact-SHA gates.
     assert "Deploy WEB and API to REG.RU" in ACCEPTANCE_SCRIPT
-    assert "Production reliability" in SCRIPT
+    assert "Production reliability" in ACCEPTANCE_SCRIPT
     assert "github.event.workflow_run.head_sha != ''" in WORKFLOW
     assert "github.event.workflow_run.conclusion == 'success'" in WORKFLOW
     assert "github.event.workflow_run.head_branch == 'main'" in WORKFLOW
