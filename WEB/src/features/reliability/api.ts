@@ -15,6 +15,18 @@ export type ReliabilitySource = SourceHealth & {
   last_historical_error: string | null;
   retry_overdue: boolean;
   pilot?: boolean;
+  discovered?: boolean;
+  retired?: boolean;
+  effective_scheduled?: boolean;
+  readiness_stage?: string | null;
+  readiness_stage_ru?: string | null;
+  readiness_reason?: string | null;
+  readiness_next_action?: string | null;
+  readiness_checked_at?: string | null;
+  readiness_evidence?: Record<string, unknown>;
+  last_attempt_status?: string;
+  last_full_snapshot_at?: string | null;
+  snapshot_completeness_status?: string;
 };
 
 export type ReliabilitySourcesResponse = {
@@ -23,6 +35,11 @@ export type ReliabilitySourcesResponse = {
   scheduled_total?: number;
   registered_total: number;
   monitored_total: number;
+  inventory_total?: number;
+  inventory_configured_total?: number;
+  inventory_registered_total?: number;
+  inventory_not_checked?: number;
+  readiness_stage_counts?: Record<string, number>;
   paused_total: number;
   healthy: number;
   degraded: number;
