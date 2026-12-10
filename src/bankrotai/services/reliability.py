@@ -435,35 +435,9 @@ def reliability_sources(session: Session) -> dict[str, Any]:
 
 
 def _current_quality(session: Session) -> dict[str, Any]:
-    live = (
-        ProcessedLot.duplicate_of_id.is_(None)
-        & ProcessedLot.is_archived.is_(False)
-        & or_(ProcessedLot.auction_status.is_(None), ProcessedLot.auction_status.notin_(tuple(ENDED_STATUSES)))
-    )
+    from bankrotai.services.data_quality_kpi import current_data_quality_kpi
 
-    missing = {
-        "missing_address": ProcessedLot.address.is_(None) | (func.trim(ProcessedLot.address) == ""),
-        "missing_cadastre": ProcessedLot.cadastral_number.is_(None) | (func.trim(ProcessedLot.cadastral_number) == ""),
-        "missing_price": ProcessedLot.current_price.is_(None) & ProcessedLot.start_price.is_(None),
-        "unknown_status": or_(ProcessedLot.auction_status.is_(None), ProcessedLot.auction_status == "unknown"),
-        "missing_region": ProcessedLot.region_code.is_(None) | (func.trim(ProcessedLot.region_code) == ""),
-        "missing_url": (ProcessedLot.lot_url.is_(None) | (func.trim(ProcessedLot.lot_url) == ""))
-                       & (ProcessedLot.source_url.is_(None) | (func.trim(ProcessedLot.source_url) == "")),
-        "non_positive_price": (ProcessedLot.current_price.isnot(None) & (ProcessedLot.current_price <= 0))
-                              | (ProcessedLot.start_price.isnot(None) & (ProcessedLot.start_price <= 0)),
-    }
-    row = session.execute(select(
-        func.count().label("population"),
-        *(func.count().filter(condition).label(name) for name, condition in missing.items()),
-    ).select_from(ProcessedLot).where(live)).mappings().one()
-    values: dict[str, Any] = {name: int(value or 0) for name, value in row.items()}
-    total = values["population"]
-    values["percentages"] = {
-        key: round((value / total * 100) if total else 0.0, 1)
-        for key, value in values.items()
-        if key not in {"population", "percentages"}
-    }
-    return values
+    return current_data_quality_kpi(session)
 
 
 def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
