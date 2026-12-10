@@ -372,7 +372,8 @@ def test_detail_rejects_other_main_product_even_if_requested_id_is_recommended(m
     heading = '<h1 class="ty-product-block-title">Участок</h1>' if mode != "missing_main" else ""
     html = f"""<form name="product_form_{native}">{heading}
         <input name="product_data[{native}][product_id]" value="{native}"></form>
-        <form name="product_form_111"><input name="product_data[111][product_id]" value="111"></form>""".encode()
+        <form name="product_form_111"><input name="product_data[111][product_id]" value="111"></form>
+        <p>Описание публикации объекта недвижимости и условий проведения торгов.</p>""".encode()
     final = "https://catalog.lot-online.ru/lot/222" if mode == "redirect" else "https://catalog.lot-online.ru/lot/111"
     from bankrotai.connectors.lot_online import LotOnlineClientError
     with pytest.raises(LotOnlineClientError, match="identity mismatch|main product form"):
