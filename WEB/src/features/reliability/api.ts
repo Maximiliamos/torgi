@@ -1,6 +1,15 @@
 import { requestJson } from "../../lib/api";
 import type { OperationsProgress, SourceHealth } from "../../lib/api";
 
+export type ReadinessEvidence = {
+  verified?: boolean;
+  evidence_present?: boolean;
+  active?: boolean;
+  configured?: boolean;
+  evidence?: string | null;
+  verified_at?: string | null;
+};
+
 export type ReliabilitySource = SourceHealth & {
   canonical_id: string;
   display_name_ru: string;
@@ -23,21 +32,28 @@ export type ReliabilitySource = SourceHealth & {
   readiness_reason?: string | null;
   readiness_next_action?: string | null;
   readiness_checked_at?: string | null;
-  readiness_evidence?: Record<string, unknown>;
+  readiness_evidence?: Record<string, ReadinessEvidence>;
   last_attempt_status?: string;
   last_full_snapshot_at?: string | null;
+  last_full_snapshot_age_seconds?: number | null;
   snapshot_completeness_status?: string;
+  last_gate_block_at?: string | null;
+  last_gate_block_category?: string | null;
+  last_gate_block_reason?: string | null;
 };
 
 export type ReliabilitySourcesResponse = {
   generated_at: string;
   configured_total: number;
   scheduled_total?: number;
+  effective_scheduled_total?: number;
   registered_total: number;
   monitored_total: number;
   inventory_total?: number;
   inventory_configured_total?: number;
   inventory_registered_total?: number;
+  inventory_paused_total?: number;
+  inventory_retired_total?: number;
   inventory_not_checked?: number;
   readiness_stage_counts?: Record<string, number>;
   paused_total: number;
