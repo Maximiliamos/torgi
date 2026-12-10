@@ -475,3 +475,30 @@ def test_source_health_api_exposes_gate_diagnostic_separately_from_provider_erro
     assert item.last_gate_block_category == "source_circuit_cooldown"
     assert item.last_gate_block_at is not None
     assert item.last_gate_block_reason
+
+def test_fedresurs_retry_after_gate_is_not_counted_as_a_second_provider_429(monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, public_access_error
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    factory = _sessions()
+    with factory() as session:
+        first = record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error="Fedresurs HTTP 429; retry-after: 7200",
+        )
+        blocked = public_access_error(session)
+        assert blocked is not None and "retry cooldown" in blocked
+        assert classify_source_error(blocked).category == "retry_cooldown"
+        after = record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error=blocked,
+        )
+
+    assert after["consecutive_operational_failures"] == first["consecutive_operational_failures"] == 1
+    assert after["last_error_category"] == "http_429"
+    assert after["last_gate_block_category"] == "retry_cooldown"
+    assert after["next_retry_at"] == first["next_retry_at"]
