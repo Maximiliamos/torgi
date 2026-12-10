@@ -43,7 +43,7 @@ This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnos
 
 Regression tests assert that both code paths use the conversion helper, persist scalar local/remote address fields, and fail closed when the runner service is not running.
 
-Status: the initial implementation passed CI run #5419 (all nine jobs). A docs-only update triggered run #5420, whose PostgreSQL integration job failed before pytest because the main branch still uses ubuntu-26.04 and its apt refresh did not provide the Ubuntu package index containing `libegl1`. This is the known base-branch issue addressed by PR #1386, which pins the Python/PostgreSQL jobs to ubuntu-24.04 without skipping tests. The final service-health change requires a fresh CI run after PR #1386 is merged/rebased. Post-merge production verification is still required. The production network snapshot itself is already healthy.
+Status: final code head `752ee008284867baa657854cc35add3a3eee8ee3` passed CI run #5426 across all nine jobs. SQLite: 2,693 passed, 12 deselected; PostgreSQL integration: 12 passed; database migrations, Python lint/types, WEB checks/build, Windows desktop smoke, Docker operator smoke, dependency audit and Docker read-only smoke all passed. An intermediate docs-only run #5420 hit a transient Ubuntu 26.04 apt-index failure for `libegl1`; the subsequent full run #5426 succeeded on Ubuntu 26.04. PR #1386 still provides a stability improvement by pinning Python/PostgreSQL jobs to Ubuntu 24.04. PR #1387 is ready for review/merge; post-merge production verification is still required. The production network snapshot itself is already healthy.
 
 ## 3. S3 / map delivery
 
@@ -80,17 +80,18 @@ PR #1386 remains open. Its CI success is not production acceptance. Merge and ex
 
 ## 6. Runner IP serialization correction
 
-PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5419](https://github.com/Maximiliamos/torgi/actions/runs/48637050115) completed successfully across all nine jobs, including the full SQLite suite (2,692 passed), PostgreSQL integration, Python lint/types, WEB checks/build, migrations and both Docker smoke jobs.
+PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5426](https://github.com/Maximiliamos/torgi/actions/runs/48638496736) completed successfully across all nine jobs, including the full SQLite suite (2,693 passed, 12 deselected), PostgreSQL integration (12 passed), Python lint/types, WEB checks/build, migrations, Windows desktop smoke and both Docker smoke jobs.
 
-Status: `CI GREEN / AWAITING MERGE`. After merge and a safe deployment, run the diagnostic workflow again and verify that `source_address` and `remote_address` are scalar IP strings in the persisted snapshot.
+Status: `CI GREEN / AWAITING MERGE`. After merge and a safe deployment, run the diagnostic workflow again and verify that `source_address` and `remote_address` are scalar IP strings and `runner_service_healthy=true` in the persisted snapshot.
 
 ## Remaining Agent 1 work
 
 1. Merge PR #1386 after repository-owner review.
-2. Wait for active nationwide ingestion to complete naturally.
-3. Re-run Home deployment for the exact main SHA; do not bypass the safety guard.
-4. Verify Cloudflare and REG.RU deployment on the same SHA.
-5. Obtain successful Public WEB, Production functional, P11 and S5 evidence on that SHA.
-6. Verify that the S3/DB-API delivery mode is reported correctly in production Reliability.
-7. Re-run runner diagnostics after the scalar-address fix is deployed and inspect persisted IP fields.
-8. Update this report and the central repair execution log with the exact deployed SHA and artifact/run links.
+2. Merge PR #1387 after repository-owner review; its final CI is green.
+3. Wait for active nationwide ingestion to complete naturally.
+4. Re-run Home deployment for the exact main SHA; do not bypass the safety guard.
+5. Verify Cloudflare and REG.RU deployment on the same SHA.
+6. Obtain successful Public WEB, Production functional, P11 and S5 evidence on that SHA.
+7. Verify that the S3/DB-API delivery mode is reported correctly in production Reliability.
+8. Re-run runner diagnostics after the scalar-address fix is deployed and inspect persisted IP fields and runner service health.
+9. Update this report and the central repair execution log with the exact deployed SHA and artifact/run links.
