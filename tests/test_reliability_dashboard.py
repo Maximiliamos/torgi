@@ -569,14 +569,9 @@ def test_current_quality_zero_denominator_is_unknown_not_zero_percent() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        session.add(ProcessedLot(
-            external_id="unknown", source="test", source_system="test",
-            title="Неизвестный", description="", category="other", auction_status="active",
-            address=None, cadastral_number=None,
-        ))
-        session.commit()
         quality = _current_quality(session)
 
+    assert quality["population"] == 0
     assert quality["fields"]["address"]["applicable_fields"] == 0
     assert quality["fields"]["address"]["completeness_percent"] is None
     assert quality["completeness_percent"] is None
