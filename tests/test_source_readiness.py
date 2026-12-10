@@ -150,3 +150,18 @@ def test_manual_pause_and_retirement_require_explicit_setting_evidence():
     assert paused["readiness_evidence"]["paused"]["evidence"] == "source_paused:cdtrf.ru"
     assert retired["readiness_stage"] == "retired"
     assert retired["readiness_evidence"]["retired"]["active"] is True
+
+def test_parser_and_canary_stages_stop_at_the_last_fully_verified_transition():
+    parser = _readiness(
+        metadata_json=_metadata("detail_verified", "parser_tested"),
+        last_complete_success_at=COMPLETE_AT,
+    )
+    canary = _readiness(
+        metadata_json=_metadata("detail_verified", "parser_tested", "canary_ready"),
+        last_complete_success_at=COMPLETE_AT,
+    )
+
+    assert parser["readiness_stage"] == "parser_tested"
+    assert parser["readiness_evidence"]["canary_ready"]["verified"] is False
+    assert canary["readiness_stage"] == "canary_ready"
+    assert canary["readiness_evidence"]["canary_ready"]["verified"] is True
