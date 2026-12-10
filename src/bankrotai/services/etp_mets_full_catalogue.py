@@ -677,12 +677,102 @@ def probe_mets_pages(
     }
 
 
+
+def probe_mets_first_middle_last(
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Read-only structural probe of the first, middle and advertised last pages."""
+    owned_session = session is None
+    active_session = session or requests.Session()
+    try:
+        first_report = probe_mets_pages([1], active_session)
+        first = first_report["results"][0]
+        if first.get("http_status") != 200 or first.get("filter_error") or first.get("total_error"):
+            raise MetsCatalogueScanError("M-ETS first page does not prove the selected catalogue")
+        page_size = int(first.get("card_count") or 0)
+        total = int(first.get("reported_total") or 0)
+        if page_size <= 0 or total <= 0:
+            raise MetsCatalogueScanError("M-ETS first page has no positive page size or advertised total")
+        last_page = math.ceil(total / page_size)
+        if not 1 <= last_page <= MAX_SCAN_PAGES:
+            raise MetsCatalogueScanError("M-ETS advertised last page exceeds the bounded probe limit")
+        middle_page = max(1, (last_page + 1) // 2)
+        pages = list(dict.fromkeys((1, middle_page, last_page)))
+        report = probe_mets_pages(pages, active_session)
+        for result in report["results"]:
+            page = int(result["page"])
+            if (
+                result.get("http_status") != 200
+                or result.get("filter_error")
+                or result.get("total_error")
+                or result.get("reported_total") != total
+            ):
+                raise MetsCatalogueScanError(
+                    f"M-ETS page {page} does not preserve the first-page filter/total evidence"
+                )
+            paginators = result.get("paginators") or []
+            expected_next = [str(page + 1)] if page < last_page else []
+            if not paginators or any(
+                row.get("active_texts") != [str(page)]
+                or row.get("next_pages") != expected_next
+                for row in paginators
+            ):
+                raise MetsCatalogueScanError(
+                    f"M-ETS page {page} active/next paginator evidence is inconsistent"
+                )
+            card_count = int(result.get("card_count") or 0)
+            if (
+                result.get("canonical_id_count") != card_count
+                or (page < last_page and card_count != page_size)
+                or (page == last_page and not 1 <= card_count <= page_size)
+            ):
+                raise MetsCatalogueScanError(
+                    f"M-ETS page {page} card count and canonical identity count differ"
+                )
+        if report["duplicate_count"] or report["duplicate_rate"] != 0.0:
+            raise MetsCatalogueScanError("M-ETS first/middle/last pages contain duplicate lot identities")
+        return {
+            "source": "m-ets.ru",
+            "mode": "first_middle_last_readonly_probe",
+            "observed_at_utc": report["observed_at_utc"],
+            "page_numbers": pages,
+            "first_page": 1,
+            "middle_page": middle_page,
+            "last_page": last_page,
+            "advertised_total": total,
+            "page_size": page_size,
+            "pages_verified": len(report["results"]),
+            "observed_sample_card_count": report["observed_card_count"],
+            "observed_sample_unique_ids": report["observed_unique_ids"],
+            "sample_duplicate_count": report["duplicate_count"],
+            "sample_duplicate_rate": report["duplicate_rate"],
+            "first_middle_last_verified": True,
+            "selected_filters_verified": True,
+            "complete_source_inventory": False,
+            "production_database_writes": 0,
+            "archival_allowed": False,
+            "reconcile_missing": False,
+            "geocoding": False,
+            "map_publication": False,
+            "pages": report["results"],
+        }
+    finally:
+        if owned_session:
+            active_session.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-pages", type=int, default=MAX_SCAN_PAGES)
     parser.add_argument("--delay-seconds", type=float, default=1.0)
     parser.add_argument("--probe-pages")
+    parser.add_argument("--probe-first-middle-last", action="store_true")
     args = parser.parse_args()
+    if args.probe_first_middle_last:
+        print(json.dumps(
+            probe_mets_first_middle_last(), ensure_ascii=False, sort_keys=True,
+        ))
+        return
     if args.probe_pages:
         try:
             pages = [int(value) for value in args.probe_pages.split(",")]
