@@ -54,7 +54,7 @@ Fingerprint нормализует числовой product ID и не вклю�
 
 ## Доказательства и receipts
 
-Receipt привязан к `source_system`, `external_id` и `run_id`. Он содержит время проверки, outcome, перечень фактически наблюдавшихся дат и SHA-256 evidence. Для Lot-online дополнительно сохраняется `schema_fingerprint`.
+Receipt привязан к `source_system`, `external_id`, `source_lot_id`, `processed_lot_id` и `run_id`. Он содержит время проверки, outcome, перечень фактически наблюдавшихся дат, исходный URL, URL фактической detail-страницы, URL запроса, связанный primary auction URL (если он был), и SHA-256 evidence. Для Lot-online дополнительно сохраняется `schema_fingerprint`; он также включён в digest date-evidence. Per-field proofs содержат source identity и исходный URL.
 
 Пустое наблюдение получает `no_date_found` и пустой `observed_fields`. Ошибки сохраняют outcome и тип исключения, но не становятся успешным извлечением.
 
