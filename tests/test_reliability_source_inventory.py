@@ -84,3 +84,21 @@ def test_pause_setting_is_exposed_as_timestamped_readiness_evidence(monkeypatch)
     assert evidence["active"] is True
     assert evidence["evidence"] == "source_paused:cdtrf.ru"
     assert evidence["verified_at"] is not None
+
+def test_retired_historical_source_remains_visible_with_explicit_evidence(monkeypatch):
+    _isolate_source_registry(monkeypatch)
+    factory = _sessions()
+    with factory() as session:
+        session.add(AppSetting(key="source_retired:legacy-etp.example", value="true"))
+        session.commit()
+        result = reliability_sources(session)
+
+    item = next(
+        value for value in result["items"]
+        if value["canonical_id"] == "legacy-etp.example"
+    )
+    assert item["retired"] is True
+    assert item["historical_only"] is True
+    assert item["overall_status"] == "paused"
+    assert item["readiness_stage"] == "retired"
+    assert item["readiness_evidence"]["retired"]["evidence"] == "source_retired:legacy-etp.example"
