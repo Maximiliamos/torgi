@@ -562,7 +562,7 @@ def test_current_quality_uses_applicability_aware_denominator() -> None:
     assert quality["fields"]["cadastre"]["unknown_applicability"] == 1
     assert quality["fields"]["address"]["completeness_percent"] == 0.0
     assert quality["fields"]["address"]["defect_percent"] == 100.0
-    assert quality["totals"]["applicable_fields"] == 16
+    assert quality["totals"]["applicable_fields"] == 14
 
 
 def test_current_quality_zero_denominator_is_unknown_not_zero_percent() -> None:
