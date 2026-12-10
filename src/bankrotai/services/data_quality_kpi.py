@@ -18,8 +18,8 @@ from bankrotai.services.map_payload import ENDED_STATUSES
 
 POLICY_VERSION = "2026-12-11.1"
 
-# These are the categories emitted by services.asset_category.classify_category
-# and connectors.etp_sources.asset_classification.classify_etp_category.
+# Property categories mirror services.asset_category._property outputs. The movable
+# set includes explicit classifier outputs plus conservative transport aliases.
 _PROPERTY_CATEGORIES = frozenset(
     {
         "apartment",
