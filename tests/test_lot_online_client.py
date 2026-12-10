@@ -401,3 +401,39 @@ def test_date_period_does_not_fabricate_a_missing_bound(rows, start, end):
     assert fields["application_start_at"] == start
     assert fields["application_deadline"] == end
     assert fields["auction_at"] is None
+
+
+def test_lot_online_empty_detail_is_not_misreported_as_schema_mismatch():
+    from bankrotai.connectors.lot_online import LotOnlineClientError
+
+    with pytest.raises(LotOnlineClientError, match="detail page is empty or script-only"):
+        LotOnlineClient().parse_detail_fields(
+            b"<html><body><script>window.__NEXT_DATA__ = {}</script></body></html>",
+            "https://catalog.lot-online.ru/lot/111",
+            expected_external_id="lot-online:111",
+        )
+
+
+def test_lot_online_detail_schema_fingerprint_is_structural_not_value_based():
+    url = "https://catalog.lot-online.ru/lot/111"
+    html = b"""<form name="product_form_111">
+      <h1 class="ty-product-block-title">Квартира</h1>
+      <input name="product_data[111][product_id]" value="111">
+      <dl><div class="row-auction-date"><dt>Дата торгов</dt><dd>20.12.2026 10:00</dd></div></dl>
+    </form>"""
+    changed_value = html.replace(b"20.12.2026", b"21.12.2026")
+    changed_schema = html.replace(
+        b"</dl>",
+        b"<div><dt>Адрес</dt><dd>г. Ярославль</dd></div></dl>",
+    )
+
+    client = LotOnlineClient()
+    first = client.parse_detail_fields(html, url, expected_external_id="lot-online:111")
+    second = client.parse_detail_fields(changed_value, url, expected_external_id="lot-online:111")
+    third = client.parse_detail_fields(changed_schema, url, expected_external_id="lot-online:111")
+
+    fingerprint = first["detail_schema_fingerprint"]
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+    assert second["detail_schema_fingerprint"] == fingerprint
+    assert third["detail_schema_fingerprint"] != fingerprint
+    assert first["requested_url"] == url
