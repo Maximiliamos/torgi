@@ -135,7 +135,6 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
     status_present = (
         ProcessedLot.auction_status.isnot(None)
         & (status_text != "")
-        & (status_text != "unknown")
     )
     status_invalid = status_text == "unknown"
     region_present = (
