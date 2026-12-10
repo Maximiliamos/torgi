@@ -429,3 +429,24 @@ def test_probe_gate_does_not_overwrite_provider_failure_or_circuit_deadline(monk
     assert after["circuit_open_until"] == before["circuit_open_until"]
     assert after["last_error_category"] == "http_429"
     assert after["last_gate_block_category"] == "source_circuit_cooldown"
+
+def test_successful_source_observation_clears_stale_gate_diagnostic(monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, public_access_error
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    factory = _sessions()
+    with factory() as session:
+        for _ in range(3):
+            record_source_outcome(
+                session,
+                "fedresurs.ru",
+                success=False,
+                error="Fedresurs HTTP 429; retry-after: 7200",
+            )
+        blocked = public_access_error(session)
+        record_source_outcome(session, "fedresurs.ru", success=False, error=blocked)
+        recovered = record_source_outcome(session, "fedresurs.ru", success=True)
+
+    assert recovered["circuit_state"] == "closed"
+    assert recovered["last_gate_block_category"] is None
+    assert recovered["last_gate_block_at"] is None
