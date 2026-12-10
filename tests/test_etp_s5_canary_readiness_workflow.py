@@ -83,3 +83,10 @@ def test_canary_acceptance_refuses_active_or_unreadable_nationwide_ingestion():
     assert "cannot prove nationwide ingestion is idle" in ACCEPTANCE_SCRIPT
     assert "never clear a lease" in ACCEPTANCE_SCRIPT
 
+
+def test_s5_retries_after_exact_sha_production_reliability_gate_finishes() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    trigger_block = workflow.split("  workflow_run:", 1)[1].split("  types:", 1)[0]
+    assert '"Production reliability"' in trigger_block
+    assert '"Production functional reliability"' in trigger_block
+    assert '"P11 production acceptance"' in trigger_block
