@@ -26,6 +26,21 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
+          function ConvertTo-IpAddressString {
+            param([AllowNull()][object]$Address)
+
+            if ($null -eq $Address) { return $null }
+
+            # Test-NetConnection may return SourceAddress as an
+            # MSFT_NetIPAddress CIM instance, not a scalar IP string.
+            $ipAddressProperty = $Address.PSObject.Properties['IPAddress']
+            if ($ipAddressProperty -and $ipAddressProperty.Value) {
+              return [string]$ipAddressProperty.Value
+            }
+
+            return [string]$Address
+          }
+
           $hosts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
           @(
             'github.com',
@@ -79,7 +94,8 @@ jobs:
               dns_ok = $dnsOk
               tcp_443_ok = [bool]$tcp.TcpTestSucceeded
               interface_alias = $tcp.InterfaceAlias
-              source_address = [string]$tcp.SourceAddress
+              source_address = ConvertTo-IpAddressString -Address $tcp.SourceAddress
+              remote_address = ConvertTo-IpAddressString -Address $tcp.RemoteAddress
               https_ok = $httpsOk
               https_error = $httpsError
             }
