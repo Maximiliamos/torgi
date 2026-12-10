@@ -159,6 +159,11 @@ def test_full_selected_catalogue_walk_proves_incomplete_terminal_page() -> None:
     assert session.calls == [APARTMENTS_URL, f"{APARTMENTS_URL}&page=2"]
     assert report["reported_total"] == 3
     assert report["unique_lot_ids"] == 3
+    assert report["observed_card_count"] == 3
+    assert report["advertised_observed_delta"] == 0
+    assert report["observed_to_advertised_ratio"] == 1.0
+    assert report["cross_page_duplicate_count"] == 0
+    assert report["cross_page_duplicate_rate"] == 0.0
     assert report["last_page"] == 2
     assert report["last_page_proven"] is True
     assert report["computed_next_after_pages"] == []
@@ -422,3 +427,27 @@ def test_user_eight_category_filter_includes_land_but_excludes_transport() -> No
     assert SELECTED_STATUS_IDS == ("0", "1")
     assert "40" in OMITTED_PROPERTY_CATEGORY_IDS
     assert not ({"1", "3", "4", "5", "6", "8", "15", "16", "17"} & set(SELECTED_CATEGORY_IDS))
+
+
+def test_first_middle_last_page_probe_reports_observed_count_and_duplicate_rate():
+    pages = [
+        _html(1, ["244381-1", "244360-1"], total=5, next_page=2),
+        _html(3, ["244381-1", "244363-1"], total=5, next_page=4),
+        _html(5, ["244364-1"], total=5, next_page=None),
+    ]
+    report = probe_mets_pages([1, 3, 5], _Session(pages))
+
+    assert report["requested_pages"] == [1, 3, 5]
+    assert [item["page"] for item in report["results"]] == [1, 3, 5]
+    assert [item["http_status"] for item in report["results"]] == [200, 200, 200]
+    assert [item["reported_total"] for item in report["results"]] == [5, 5, 5]
+    assert [item["canonical_id_count"] for item in report["results"]] == [2, 2, 1]
+    assert [item["paginators"][0]["active_texts"] for item in report["results"]] == [
+        ["1"], ["3"], ["5"],
+    ]
+    assert report["observed_card_count"] == 5
+    assert report["observed_unique_ids"] == 4
+    assert report["duplicate_count"] == 1
+    assert report["duplicate_rate"] == 0.2
+    assert report["production_database_writes"] == 0
+    assert report["archival_allowed"] is False
