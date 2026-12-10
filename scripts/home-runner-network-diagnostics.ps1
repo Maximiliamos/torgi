@@ -23,6 +23,23 @@ function Get-RouteSummary {
     })
 }
 
+function ConvertTo-IpAddressString {
+    param([AllowNull()][object]$Address)
+
+    if ($null -eq $Address) { return $null }
+
+    # Test-NetConnection can expose SourceAddress as an MSFT_NetIPAddress
+    # CIM instance. Casting the instance itself to string produces a WMI
+    # descriptor instead of the actual address.
+    $ipAddressProperty = $Address.PSObject.Properties['IPAddress']
+    if ($ipAddressProperty -and $ipAddressProperty.Value) {
+        return [string]$ipAddressProperty.Value
+    }
+
+    # RemoteAddress is commonly already a string/.NET IPAddress.
+    return [string]$Address
+}
+
 function Test-Endpoint {
     param([Parameter(Mandatory=$true)][string]$HostName)
 
@@ -65,8 +82,8 @@ function Test-Endpoint {
         addresses = $addresses
         tcp_443_ok = [bool]($tcp -and $tcp.TcpTestSucceeded)
         interface_alias = if ($tcp) { $tcp.InterfaceAlias } else { $null }
-        source_address = if ($tcp) { [string]$tcp.SourceAddress } else { $null }
-        remote_address = if ($tcp) { [string]$tcp.RemoteAddress } else { $null }
+        source_address = if ($tcp) { ConvertTo-IpAddressString -Address $tcp.SourceAddress } else { $null }
+        remote_address = if ($tcp) { ConvertTo-IpAddressString -Address $tcp.RemoteAddress } else { $null }
         https_ok = $httpsOk
         https_status = $httpsStatus
         https_elapsed_ms = [int]$watch.ElapsedMilliseconds
@@ -99,6 +116,7 @@ if ($latestLog) {
 $service = Get-Service -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like 'actions.runner*' -or $_.DisplayName -like '*GitHub Actions*' } |
     Select-Object -First 1
+$runnerServiceHealthy = [bool]($service -and $service.Status -eq 'Running')
 $listener = Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select-Object -First 1
 $worker = Get-Process Runner.Worker -ErrorAction SilentlyContinue | Select-Object -First 1
 
@@ -118,7 +136,8 @@ $vpnHints = @(
 
 $result = [ordered]@{
     checked_at = (Get-Date).ToUniversalTime().ToString('o')
-    healthy = $failed.Count -eq 0
+    healthy = $failed.Count -eq 0 -and $runnerServiceHealthy
+    runner_service_healthy = $runnerServiceHealthy
     runner = [ordered]@{
         service_name = if ($service) { $service.Name } else { $null }
         service_status = if ($service) { [string]$service.Status } else { 'missing' }
@@ -162,4 +181,4 @@ if ($persistExitCode -ne 0) {
 }
 $global:LASTEXITCODE = 0
 
-if ($failed.Count -gt 0) { exit 2 }
+if ($failed.Count -gt 0 -or -not $runnerServiceHealthy) { exit 2 }

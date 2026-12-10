@@ -66,6 +66,15 @@ class SourceFailureClassification:
         return asdict(self)
 
 
+_GATE_BLOCK_CATEGORIES = frozenset({
+    "manual_pause",
+    "global_circuit_cooldown",
+    "source_circuit_cooldown",
+    "retry_cooldown",
+    "access_guard_unavailable",
+})
+
+
 def _error_text(error: BaseException | str | None) -> str:
     if error is None:
         return ""
@@ -95,6 +104,22 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    if (
+        "automatic bulk access not approved" in message
+        or "provider refused access; renewed operator approval required" in message
+    ):
+        return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
+    # Access-gate decisions are not fresh observations of provider health.
+    if "source_access_guard_unavailable" in message or "access guard unavailable" in message:
+        return SourceFailureClassification("access_guard_unavailable", False, False, raw[:1000], status)
+    if "global source network circuit" in message or "global circuit cooldown" in message:
+        return SourceFailureClassification("global_circuit_cooldown", False, False, raw[:1000], status)
+    if "provider circuit cooldown" in message or "source circuit cooldown" in message:
+        return SourceFailureClassification("source_circuit_cooldown", False, False, raw[:1000], status)
+    if "provider retry delay" in message or "retry cooldown" in message:
+        return SourceFailureClassification("retry_cooldown", False, False, raw[:1000], status)
+    if "source paused" in message or "manual pause" in message or "manual_pause" in message:
+        return SourceFailureClassification("manual_pause", False, False, raw[:1000], status)
     if status == 451:
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
 
@@ -112,6 +137,10 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         return SourceFailureClassification("coverage_guard", False, True, raw[:1000], status)
     if "access_limited" in message or "access limited" in message:
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
+    if any(marker in message for marker in ("schema mismatch", "schema_mismatch", "schema changed", "selector missing", "unexpected markup")):
+        return SourceFailureClassification("schema_mismatch", False, True, raw[:1000], status)
+    if any(marker in message for marker in ("data disagreement", "source data conflict", "conflicting source values", "detail lot identity mismatch", "identity mismatch", "price mismatch", "status mismatch")):
+        return SourceFailureClassification("data_disagreement", False, False, raw[:1000], status)
     # These are deterministic parser/data-contract failures. Classify them
     # before the generic word "forbidden" can be mistaken for HTTP auth.
     if "systemic detail verification failure" in message:
@@ -180,7 +209,18 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
             "remote end closed",
         )
     ):
-        return SourceFailureClassification("unknown_upstream", True, True, raw[:1000], status)
+        return SourceFailureClassification("network_failure", True, True, raw[:1000], status)
+    if any(
+        marker in message
+        for marker in (
+            "traceback (most recent call last)",
+            "attributeerror",
+            "typeerror",
+            "keyerror",
+            "assertionerror",
+        )
+    ):
+        return SourceFailureClassification("internal_error", False, False, raw[:1000], status)
     if any(
         marker in message
         for marker in (
@@ -213,18 +253,23 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         # operational outage used to open a circuit that M-ETS could not
         # automatically recover from after the parser itself was repaired.
         return SourceFailureClassification("parser_contract", False, True, raw[:1000], status)
-    if any(
+    return SourceFailureClassification("unknown_upstream", True, True, raw[:1000], status)
+
+
+def _is_gate_block(
+    classification: SourceFailureClassification,
+    error: BaseException | str | None,
+) -> bool:
+    if classification.category in _GATE_BLOCK_CATEGORIES:
+        return True
+    message = _error_text(error).casefold()
+    return classification.category == "access_limited" and any(
         marker in message
         for marker in (
-            "traceback (most recent call last)",
-            "attributeerror",
-            "typeerror",
-            "keyerror",
-            "assertionerror",
+            "automatic bulk access not approved",
+            "provider refused access; renewed operator approval required",
         )
-    ):
-        return SourceFailureClassification("internal_error", False, False, raw[:1000], status)
-    return SourceFailureClassification("unknown_upstream", True, True, raw[:1000], status)
+    )
 
 
 def source_network_fingerprint() -> dict[str, Any]:
@@ -294,6 +339,9 @@ def source_resilience_status(
         "circuit_open_until": open_until,
         "next_retry_at": _parse_timestamp(metadata.get("next_retry_at")),
         "last_error_category": metadata.get("last_error_category"),
+        "last_gate_block_at": _parse_timestamp(metadata.get("last_gate_block_at")),
+        "last_gate_block_category": metadata.get("last_gate_block_category"),
+        "last_gate_block_reason": metadata.get("last_gate_block_reason"),
         "retryable": bool(metadata.get("retryable", False)),
         "operational_failure": bool(metadata.get("operational_failure", False)),
         "consecutive_operational_failures": int(metadata.get("consecutive_operational_failures") or 0),
@@ -316,7 +364,7 @@ def source_circuit_blocks(
 def _retry_delay(classification: SourceFailureClassification, consecutive_failures: int) -> int | None:
     if not classification.retryable:
         return None
-    if classification.category in {"coverage_guard", "parser_contract", "validation"}:
+    if classification.category in {"coverage_guard", "parser_contract", "schema_mismatch", "validation"}:
         return 30 * 60
     if classification.category == "http_429":
         return classification.retry_after_seconds or 5 * 60
@@ -354,6 +402,8 @@ def record_source_outcome(
     metadata = dict(state.metadata_json or {})
 
     if success:
+        for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+            metadata.pop(key, None)
         metadata.update(
             {
                 "circuit_state": "closed",
@@ -377,35 +427,65 @@ def record_source_outcome(
         return source_resilience_status(session, source_system, now=now)
 
     classification = classify_source_error(error)
-    # A blocked scheduled attempt is not a new upstream observation; preserve
-    # the existing cooldown/refusal instead of reopening the circuit by mistake.
-    if source_system == "fedresurs.ru" and classification.category == "access_limited" and "source circuit cooldown" in str(error):
-        until = _parse_timestamp(metadata.get("circuit_open_until"))
-        if metadata.get("circuit_state") == "open" and until is not None and until > now:
-            return source_resilience_status(session, source_system, now=now)
     if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
         metadata["fedresurs_access_refused_at"] = now.isoformat()
+
+    # A gate refusal is not a provider observation. In particular, a cooldown
+    # response must not overwrite the 429 that opened the circuit or reset its
+    # failure counter and retry deadline.
+    if _is_gate_block(classification, error):
+        metadata.update(
+            {
+                "last_gate_block_at": now.isoformat(),
+                "last_gate_block_category": classification.category,
+                "last_gate_block_reason": classification.category,
+            }
+        )
+        state.metadata_json = metadata
+        state.updated_at = now
+        session.flush()
+        return source_resilience_status(session, source_system, now=now)
+
+    for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+        metadata.pop(key, None)
+    existing_open_until = _parse_timestamp(metadata.get("circuit_open_until"))
+    existing_circuit_open = (
+        metadata.get("circuit_state") == "open"
+        and existing_open_until is not None
+        and existing_open_until > now
+    )
     consecutive = int(metadata.get("consecutive_operational_failures") or 0)
     if classification.operational:
         consecutive += 1
         metadata["last_operational_failure_at"] = now.isoformat()
-    else:
+    elif not existing_circuit_open:
         consecutive = 0
+
     delay = source_retry_delay_seconds(
         classification,
         consecutive,
         jitter_key=source_system,
     )
-    circuit_open = (
-        classification.operational
-        and consecutive >= SOURCE_CIRCUIT_FAILURE_THRESHOLD
-    )
-    open_until = (
-        now + timedelta(seconds=max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, delay or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS)
-        if circuit_open
+    should_open = classification.operational and consecutive >= SOURCE_CIRCUIT_FAILURE_THRESHOLD
+    candidate_open_until = (
+        now + timedelta(
+            seconds=(
+                max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, delay or 0)
+                if source_system == "fedresurs.ru"
+                else SOURCE_CIRCUIT_COOLDOWN_SECONDS
+            )
+        )
+        if should_open
         else None
     )
+    open_until: datetime | None
+    if existing_circuit_open and existing_open_until is not None:
+        open_until = max(existing_open_until, candidate_open_until or existing_open_until)
+    else:
+        open_until = candidate_open_until
+    circuit_open = open_until is not None and open_until > now
     next_retry = open_until or (now + timedelta(seconds=delay) if delay is not None else None)
+
     metadata.update(
         {
             "circuit_state": "open" if circuit_open else "closed",
@@ -425,7 +505,6 @@ def record_source_outcome(
     state.updated_at = now
     session.flush()
     return source_resilience_status(session, source_system, now=now)
-
 
 def source_retry_decision(
     session: Session,
@@ -447,6 +526,14 @@ def source_retry_decision(
         }
 
     classification = classify_source_error(error) if error is not None else None
+    if classification is not None and _is_gate_block(classification, error):
+        return {
+            "schedule": False,
+            "reason": "access_gate_blocked",
+            "countdown_seconds": None,
+            "gate_block_category": classification.category,
+            **status,
+        }
     if classification is not None and not status.get("last_error_category"):
         status["last_error_category"] = classification.category
         status["retryable"] = classification.retryable
@@ -484,7 +571,6 @@ def source_retry_decision(
         "countdown_seconds": delay,
         **status,
     }
-
 
 def source_global_network_state(
     session: Session,
@@ -615,9 +701,25 @@ def record_source_probe(
     now = utc_now().replace(tzinfo=None)
     state = _state(session, source_system)
     metadata = dict(state.metadata_json or {})
+
+    classification = classify_source_error(error) if not success else None
+    if classification is not None and _is_gate_block(classification, error):
+        metadata.update(
+            {
+                "last_gate_block_at": now.isoformat(),
+                "last_gate_block_category": classification.category,
+                "last_gate_block_reason": classification.category,
+            }
+        )
+        state.metadata_json = metadata
+        state.updated_at = now
+        session.flush()
+        return source_resilience_status(session, source_system, now=now)
+
+    for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+        metadata.pop(key, None)
     metadata["last_probe_at"] = now.isoformat()
     metadata["network_fingerprint"] = source_network_fingerprint()
-
     if success:
         metadata.update(
             {
@@ -630,7 +732,7 @@ def record_source_probe(
             }
         )
     else:
-        classification = classify_source_error(error)
+        assert classification is not None
         if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
             metadata["fedresurs_access_refused_at"] = now.isoformat()
         metadata.update(
@@ -641,8 +743,15 @@ def record_source_probe(
             }
         )
         if classification.operational:
-            cooldown = max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, classification.retry_after_seconds or 0) if source_system == "fedresurs.ru" else SOURCE_CIRCUIT_COOLDOWN_SECONDS
+            cooldown = (
+                max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, classification.retry_after_seconds or 0)
+                if source_system == "fedresurs.ru"
+                else SOURCE_CIRCUIT_COOLDOWN_SECONDS
+            )
             open_until = now + timedelta(seconds=cooldown)
+            existing_open_until = _parse_timestamp(metadata.get("circuit_open_until"))
+            if metadata.get("circuit_state") == "open" and existing_open_until is not None:
+                open_until = max(open_until, existing_open_until)
             metadata["circuit_state"] = "open"
             metadata["circuit_open_until"] = open_until.isoformat()
             metadata["next_retry_at"] = open_until.isoformat()
@@ -651,3 +760,4 @@ def record_source_probe(
     state.updated_at = now
     session.flush()
     return source_resilience_status(session, source_system, now=now)
+

@@ -25,8 +25,6 @@ concurrency:
 
 jobs:
   wait-home-deploy:
-    # TEMPORARY QA MODE: automatically triggered 30-minute P11 jobs are skipped.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -110,54 +108,52 @@ jobs:
           if (-not $meta.sha256 -or -not $meta.source_schema_revision) { throw 'Backup metadata lacks checksum/schema evidence' }
           $meta | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$env:RUNNER_TEMP\p11-backup.json" -Encoding utf8
 
-      - name: Verify DB MapDataset and public REG.RU S3 manifest
+      - name: Verify DB MapDataset and configured public map delivery
         shell: powershell
         run: |
           $script = @'
           import json
-          from sqlalchemy import select
           from bankrotai.core import get_settings
-          from bankrotai.db import SessionLocal, MapDataset, ProcessedLot, LotGeoSnapshot
-          from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION
-          from bankrotai.services.map_object_store import _verify_public_manifest
+          from bankrotai.db import SessionLocal, ProcessedLot, LotGeoSnapshot
+          from bankrotai.services.quality import map_delivery_reconciliation_report
 
+          settings = get_settings()
           session = SessionLocal()
           try:
-              current = session.scalar(
-                  select(MapDataset)
-                  .where(MapDataset.is_current.is_(True), MapDataset.status == "ready")
-                  .order_by(MapDataset.id.desc())
-                  .limit(1)
-              )
-              assert current is not None, "no current ready MapDataset"
-              manifest = _verify_public_manifest(get_settings(), current.version)
-              assert manifest.get("version") == current.version
-              assert manifest.get("pipeline_revision") == MAP_DATASET_REVISION
-              assert int(manifest.get("point_count", -1)) == int(current.point_count)
-              assert int(manifest.get("tile_count", -1)) == int(current.tile_count)
-              active = session.scalar(
-                  select(__import__("sqlalchemy").func.count(ProcessedLot.id))
-                  .where(
-                      ProcessedLot.duplicate_of_id.is_(None),
-                      ProcessedLot.is_archived.is_(False),
-                      ProcessedLot.auction_status.in_(("active", "scheduled")),
-                  )
-              ) or 0
-              snapshots = session.scalar(select(__import__("sqlalchemy").func.count(LotGeoSnapshot.id))) or 0
+              report = map_delivery_reconciliation_report(session, verify_public_manifest=True)
+              assert report.get("ok") is True, {
+                  "reason": "DB ↔ MapDataset reconciliation failed",
+                  "report": report,
+              }
+              manifest = report.get("manifest") or {}
+              if settings.map_object_store_enabled:
+                  assert manifest.get("checked") is True and manifest.get("ok") is True, manifest
+                  delivery_mode = "public_object_store"
+              else:
+                  assert manifest.get("not_applicable") is True
+                  assert manifest.get("mode") == "database_api"
+                  delivery_mode = "database_api"
+              active = session.query(ProcessedLot).filter(
+                  ProcessedLot.duplicate_of_id.is_(None),
+                  ProcessedLot.is_archived.is_(False),
+                  ProcessedLot.auction_status.in_(("active", "scheduled")),
+              ).count()
+              snapshots = session.query(LotGeoSnapshot).count()
               print(json.dumps({
-                  "version": current.version,
-                  "point_count": int(current.point_count or 0),
-                  "tile_count": int(current.tile_count or 0),
-                  "pipeline_revision": MAP_DATASET_REVISION,
+                  "delivery_mode": delivery_mode,
+                  "dataset": report.get("dataset"),
+                  "point_count_matches": report.get("point_count_matches"),
+                  "tile_count_matches": report.get("tile_count_matches"),
                   "active_lots": int(active),
                   "geo_snapshots": int(snapshots),
-                  "public_manifest_verified": True,
+                  "map_reconciliation_ok": True,
+                  "public_manifest_verified": bool(settings.map_object_store_enabled),
               }, default=str))
           finally:
               session.close()
           '@
           $json = $script | docker exec -i bankrotai-home-map-worker python -
-          if ($LASTEXITCODE -ne 0 -or -not $json) { throw 'DB ↔ MapDataset ↔ S3 verification failed' }
+          if ($LASTEXITCODE -ne 0 -or -not $json) { throw 'DB ↔ MapDataset ↔ configured public map delivery verification failed' }
           ($json | Select-Object -Last 1) | Set-Content -LiteralPath "$env:RUNNER_TEMP\p11-map.json" -Encoding utf8
 
       - name: Verify source and GEO resilience state

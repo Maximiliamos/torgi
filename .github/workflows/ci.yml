@@ -76,38 +76,16 @@ jobs:
 
   sqlite-tests:
     name: Python tests (SQLite)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with: { python-version: "3.11", cache: pip }
-      - name: Install EGL dependency with bounded apt retries
+      - name: Install EGL dependency
         run: |
           set -euo pipefail
-          # These public Ubuntu mirrors also serve HTTPS. Avoid blocked HTTP
-          # paths and IPv6 fallback stalls without skipping dependency checks.
-          sudo sed -i -E 's#http://(([[:alnum:]-]+\.)?archive\.ubuntu\.com|security\.ubuntu\.com)/ubuntu#https://\1/ubuntu#g' /etc/apt/sources.list.d/ubuntu.sources
-          # Ubuntu 26.04 runners use mirror+file:/etc/apt/apt-mirrors.txt;
-          # rewrite that indirection too, or apt still selects blocked HTTP mirrors.
-          if test -f /etc/apt/apt-mirrors.txt; then
-            sudo sed -i -E 's#http://#https://#g' /etc/apt/apt-mirrors.txt
-          fi
-          echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99-bankrotai-ci-ipv4 >/dev/null
-          for attempt in 1 2 3; do
-            # Refresh package indexes on every retry. apt-get update may exit 0
-            # while an Ubuntu mirror index is absent; retrying install alone
-            # cannot recover that missing package metadata.
-            if sudo timeout 180 apt-get update &&
-               apt-cache show libegl1 >/dev/null 2>&1 &&
-               sudo timeout 180 apt-get install -y libegl1; then
-              exit 0
-            fi
-            if test "$attempt" -eq 3; then
-              echo "Ubuntu package index did not provide libegl1 after three refresh attempts" >&2
-              exit 1
-            fi
-            sleep "$((attempt * 10))"
-          done
+          sudo apt-get update
+          sudo apt-get install -y libegl1
       - run: pip install -r requirements-dev.lock && pip install --no-deps -e .
       - name: Targeted offline performance benchmark tests
         run: pytest tests/test_performance_baseline_benchmark.py
@@ -126,7 +104,7 @@ jobs:
 
   postgres-tests:
     name: PostgreSQL integration tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16@sha256:f1c3376c26f2609ab9f29f71f824103fe2fcd8ee0346485cb6122a4f93df6f94
@@ -144,33 +122,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with: { python-version: "3.11", cache: pip }
-      - name: Install EGL dependency with bounded apt retries
+      - name: Install EGL dependency
         run: |
           set -euo pipefail
-          # These public Ubuntu mirrors also serve HTTPS. Avoid blocked HTTP
-          # paths and IPv6 fallback stalls without skipping dependency checks.
-          sudo sed -i -E 's#http://(([[:alnum:]-]+\.)?archive\.ubuntu\.com|security\.ubuntu\.com)/ubuntu#https://\1/ubuntu#g' /etc/apt/sources.list.d/ubuntu.sources
-          # Ubuntu 26.04 runners use mirror+file:/etc/apt/apt-mirrors.txt;
-          # rewrite that indirection too, or apt still selects blocked HTTP mirrors.
-          if test -f /etc/apt/apt-mirrors.txt; then
-            sudo sed -i -E 's#http://#https://#g' /etc/apt/apt-mirrors.txt
-          fi
-          echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99-bankrotai-ci-ipv4 >/dev/null
-          for attempt in 1 2 3; do
-            # Refresh package indexes on every retry. apt-get update may exit 0
-            # while an Ubuntu mirror index is absent; retrying install alone
-            # cannot recover that missing package metadata.
-            if sudo timeout 180 apt-get update &&
-               apt-cache show libegl1 >/dev/null 2>&1 &&
-               sudo timeout 180 apt-get install -y libegl1; then
-              exit 0
-            fi
-            if test "$attempt" -eq 3; then
-              echo "Ubuntu package index did not provide libegl1 after three refresh attempts" >&2
-              exit 1
-            fi
-            sleep "$((attempt * 10))"
-          done
+          sudo apt-get update
+          sudo apt-get install -y libegl1
       - run: pip install -r requirements-dev.lock && pip install --no-deps -e .
       - run: pytest -m postgres
 

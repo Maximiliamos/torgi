@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from bankrotai.db import Base, CanonicalLot, LotSyncRun, ProcessedLot, SourceLot
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import persist_lot
+from bankrotai.services.source_verification_metadata import source_field_value_sha256
 from bankrotai.services.verified_source_repair import repair_verified_source_lots
 
 
@@ -123,6 +124,16 @@ def test_fresh_nonreported_source_repair_preserves_review_and_unobserved_fields(
     assert source.application_deadline == datetime(2030, 1, 1)
     assert source.organizer_contact == "Preserve existing contact"
     assert source.raw_data["repair_evidence_sha256"] == "a" * 64
+    address_proof = source.raw_data["verified_source_fields"]["address"]
+    assert address_proof["proof_version"] == 3
+    assert address_proof["field"] == "address"
+    assert address_proof["source_system"] == source.source_system
+    assert address_proof["external_id"] == source.external_id
+    assert address_proof["source_url"] == source.source_url
+    assert address_proof["value"] == source.address
+    assert address_proof["value_sha256"] == source_field_value_sha256(source.address)
+    assert len(address_proof["field_evidence_sha256"]) == 64
+    assert address_proof["evidence_sha256"] == source.raw_data["repair_evidence_sha256"]
     assert record.review_status == "approved"
 
 

@@ -85,6 +85,11 @@ def test_full_mets_crawler_reaches_reported_terminal_without_archival(monkeypatc
     assert second.metadata["complete_selected_filter_inventory"] is True
     assert second.metadata["safe_for_archival"] is False
     assert second.metadata["reconcile_missing"] is False
+    assert second.metadata["observed_unique_ids"] == 3
+    assert second.metadata["observed_card_count"] == 3
+    assert second.metadata["advertised_observed_delta"] == 0
+    assert second.metadata["observed_to_advertised_ratio"] == 1.0
+    assert second.metadata["cross_page_duplicate_rate"] == 0.0
     assert all(
         lot.raw_data["source_scope"] == "full_selected_catalogue_nonreconciling"
         for lot in first.items + second.items
@@ -133,6 +138,13 @@ def test_full_mets_crawler_allows_bounded_live_total_change(monkeypatch) -> None
     assert second.metadata["cross_page_overlap"] == 1
     assert second.metadata["live_total_minimum"] == 3
     assert second.metadata["live_total_maximum"] == 4
+    assert second.metadata["observed_unique_ids"] == 3
+    assert second.metadata["observed_card_count"] == 4
+    assert second.metadata["advertised_total_initial"] == 3
+    assert second.metadata["advertised_total_maximum"] == 4
+    assert second.metadata["advertised_observed_delta"] == 1
+    assert second.metadata["observed_to_advertised_ratio"] == 0.75
+    assert second.metadata["cross_page_duplicate_rate"] == 0.25
 
 
 def test_full_mets_crawler_rejects_repeated_complete_page(monkeypatch) -> None:

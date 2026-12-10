@@ -37,6 +37,9 @@ class FreshDetails:
         self.calls.append(external)
         if self.refuse:raise RuntimeError("HTTP 403 provider refused access")
         lot=make_lot(external,self.source)
+        if self.source == "m-ets.ru":
+            lot.lot_url = f"https://m-ets.ru/{external.removeprefix('m-ets.ru:')}"
+            lot.source_url = lot.lot_url
         lot.application_start_at=datetime(2026,12,1,10)
         lot.application_deadline=datetime(2026,12,15,18)
         lot.auction_at=datetime(2026,12,16,12)
@@ -75,6 +78,10 @@ def test_provider_denial_stops_source_after_one_request_and_survives_next_wave()
     run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
     result=asyncio.run(service.run(run,specs))
     assert len(connector.calls)==1
+    source = result["sources"][0]
+    assert source["outcomes"]["submitted"] == 1
+    assert source["outcomes"]["accepted"] == 0
+    assert source["outcomes"]["source_access_error"] == 1
     assert result["failed_sources"]==["bidexpert.ru"] and not result["more_sources"]
     service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,interval=0)
     run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
@@ -129,16 +136,21 @@ def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
         row=s.scalar(select(SourceLot));p=s.get(ProcessedLot,row.processed_lot_id)
         p.current_geo_lat,p.current_geo_lon=55.5,37.5
         row.auction_at=datetime(2026,12,16,12)
+        row.auction_type = "Аукцион"
         row.raw_data={**row.raw_data,"ingestion_observed_at":"2026-12-01T00:00:00+00:00"}
         before=row.last_seen_at;s.commit()
         detail=make_lot(row.external_id,row.source_system)
         detail.application_deadline=datetime(2026,12,15,15)
+        detail.auction_type = "Публичное предложение"
+        detail.raw_data = {"detail_schema_fingerprint": "a" * 64}
         detail.start_price=1;detail.address="Different address"
         changes=apply_dates(s,source_id=row.id,detail=detail,fetched_at=now)
         s.commit();s.expire_all();row=s.get(SourceLot,row.id);p=s.get(ProcessedLot,p.id)
         assert set(changes)=={"application_deadline"}
         assert row.auction_at==datetime(2026,12,16,12)
         assert row.last_seen_at==before
+        assert row.auction_type == "Аукцион"
+        assert row.raw_data[RECEIPT]["schema_fingerprint"] == "a" * 64
         assert row.raw_data["ingestion_observed_at"]=="2026-12-01T00:00:00+00:00"
         assert float(row.start_price)==500000
         assert (p.current_geo_lat,p.current_geo_lon)==(55.5,37.5)
@@ -176,7 +188,12 @@ def test_mets_prefixed_publication_fetches_exact_native_id():
     from bankrotai.services.map_auction_dates import fetch_dates
 
     connector = FreshDetails(source="m-ets.ru")
-    row = SourceLot(source_system="m-ets.ru", external_id="m-ets.ru:215033-93")
+    row = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-93",
+        lot_url="https://m-ets.ru/215033-93",
+        source_url="https://m-ets.ru/215033-93",
+    )
     detail = asyncio.run(fetch_dates(connector, row))
     assert connector.calls == ["215033-93"]
     assert detail.external_id == row.external_id
@@ -222,6 +239,11 @@ def test_date_refresh_respects_source_pause():
     run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
     result = asyncio.run(service.run(run, specs))
     assert not connector.calls
+    source = result["sources"][0]
+    assert source["outcomes"]["submitted"] == 0
+    assert source["outcomes"]["accepted"] == 0
+    assert source["outcomes"]["source_access_error"] == 1
+    assert source["outcomes"]["not_attempted"] == 3
     assert result["failed_sources"] == ["bidexpert.ru"]
 
 
@@ -318,4 +340,262 @@ def test_pause_activated_during_wave_stops_before_next_request():
     assert len(connector.calls) == 1
     assert result["status"] == "partial"
     assert result["sources"][0]["items_seen"] == 1
+    assert result["sources"][0]["outcomes"]["submitted"] == 1
+    assert result["sources"][0]["outcomes"]["accepted"] == 1
+    assert result["sources"][0]["outcomes"]["completed"] == 1
+    assert result["sources"][0]["outcomes"]["source_access_error"] == 1
+    assert result["sources"][0]["outcomes"]["not_attempted"] == 2
     assert not result["more_sources"]
+
+
+def test_date_refresh_reports_all_nine_machine_readable_outcomes():
+    from bankrotai.services.map_auction_dates import DATE_REFRESH_OUTCOMES, _date_refresh_error_outcome
+    from bankrotai.services.source_resilience import classify_source_error
+
+    assert DATE_REFRESH_OUTCOMES == (
+        "submitted", "accepted", "completed", "no_date_found", "source_access_error",
+        "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+    )
+    assert _date_refresh_error_outcome(
+        RuntimeError("HTTP 403 provider refused access"),
+        classify_source_error("HTTP 403 provider refused access"),
+    ) == "source_access_error"
+    denied_response = requests.Response()
+    denied_response.status_code = 403
+    denied = requests.HTTPError("provider refused access", response=denied_response)
+    assert _date_refresh_error_outcome(denied, classify_source_error(denied)) == "source_access_error"
+    empty_failure = classify_source_error("M-ETS detail placeholder/interstitial")
+    assert empty_failure.operational is True  # Empty provider HTML is not a network outage.
+    assert _date_refresh_error_outcome(
+        RuntimeError("M-ETS detail placeholder/interstitial"),
+        empty_failure,
+    ) == "detail_empty"
+    from bankrotai.connectors.lot_online import LotOnlineClientError
+    empty_lot_online = LotOnlineClientError("ЛОТ-ОНЛАЙН: detail page is empty or script-only")
+    assert _date_refresh_error_outcome(
+        empty_lot_online, classify_source_error(empty_lot_online),
+    ) == "detail_empty"
+    assert _date_refresh_error_outcome(
+        ValueError("requested detail identity mismatch"),
+        classify_source_error("requested detail identity mismatch"),
+    ) == "schema_mismatch"
+    assert _date_refresh_error_outcome(
+        ValueError("unrecognised date token"),
+        classify_source_error("unrecognised date token"),
+    ) == "parser_error"
+
+
+def test_date_refresh_partial_wave_is_not_reported_as_success():
+    factory = sessions()
+    mapped(factory, count=2)
+    connector = FreshDetails()
+    service = MapAuctionDateRefresh(
+        factory, connector_factory=lambda _: connector, limit_per_source=1, interval=0,
+    )
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+
+    assert result["status"] == "partial"
+    assert result["more_sources"] == ["bidexpert.ru"]
+    source = result["sources"][0]
+    assert source["status"] == "partial"
+    assert source["outcomes"]["submitted"] == 1
+    assert source["outcomes"]["accepted"] == 1
+    assert source["outcomes"]["completed"] == 1
+    assert source["outcomes"]["not_attempted"] == 1
+
+
+def test_empty_date_observation_is_explicitly_not_a_parser_success():
+    factory = sessions()
+    mapped(factory, count=1)
+
+    class NoDates(FreshDetails):
+        async def fetch_lot(self, external):
+            self.calls.append(external)
+            return make_lot(external, self.source)
+
+    connector = NoDates()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+
+    assert result["sources"][0]["outcomes"]["submitted"] == 1
+    assert result["sources"][0]["outcomes"]["accepted"] == 1
+    assert result["sources"][0]["outcomes"]["no_date_found"] == 1
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        assert row.raw_data[RECEIPT]["status"] == "no_date_found"
+        assert row.raw_data[RECEIPT]["observed_fields"] == []
+
+
+def test_fetch_dates_marks_exactly_one_submission_after_identity_preflight():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    connector = FreshDetails(source="m-ets.ru")
+    row = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-93",
+        lot_url="https://m-ets.ru/215033-93",
+        source_url="https://m-ets.ru/215033-93",
+    )
+    submitted = []
+    detail = asyncio.run(fetch_dates(connector, row, on_submit=lambda: submitted.append(row.external_id)))
+
+    assert submitted == [row.external_id]
+    assert connector.calls == ["215033-93"]
+    assert detail.external_id == row.external_id
+
+    bad = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-093",
+        raw_data={"primary_provider_external_id": "215033-94", "stored_id_spelling_verified": True},
+    )
+    submitted.clear()
+    with pytest.raises(ValueError, match="conflicts"):
+        asyncio.run(fetch_dates(connector, bad, on_submit=lambda: submitted.append(bad.external_id)))
+    assert submitted == []
+    assert connector.calls == ["215033-93"]
+
+    wrong_url = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-93",
+        lot_url="https://m-ets.ru/215033-94",
+        source_url="https://m-ets.ru/215033-94",
+    )
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(connector, wrong_url, on_submit=lambda: submitted.append(wrong_url.external_id)))
+    assert submitted == []
+
+
+@pytest.mark.parametrize(
+    ("raw_update", "error"),
+    [
+        ({"detail_identity_verified": False}, "identity evidence mismatch"),
+        ({"requested_url": "https://catalog.lot-online.ru/lot/222"}, "identity evidence mismatch"),
+        ({"detail_schema_fingerprint": None}, "schema fingerprint"),
+    ],
+)
+def test_lot_online_date_fetch_requires_exact_url_identity_and_schema(raw_update, error):
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://catalog.lot-online.ru/lot/111"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "lot-online:111",
+        "requested_url": url,
+        "url": url,
+        "detail_schema_fingerprint": "a" * 64,
+    }
+    raw.update(raw_update)
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.auction_at = datetime(2026, 12, 16, 12)
+            return lot
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url=url,
+        source_url=url,
+    )
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(fetch_dates(Enricher(), row))
+
+
+def test_lot_online_date_fetch_accepts_only_fingerprinted_exact_primary_detail():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=111"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "lot-online:111",
+        "requested_url": url,
+        "url": "https://catalog.lot-online.ru/lot/111",
+        "detail_schema_fingerprint": "b" * 64,
+    }
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.application_deadline = datetime(2026, 12, 15, 18)
+            return lot
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url=url,
+        source_url=url,
+    )
+    detail = asyncio.run(fetch_dates(Enricher(), row))
+    assert detail.raw_data["detail_schema_fingerprint"] == "b" * 64
+    assert detail.application_deadline == datetime(2026, 12, 15, 18)
+
+
+def test_torgi_russia_date_fetch_requires_exact_primary_url_before_submission():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://xn----etbpba5admdlad.xn--p1ai/lot/123456"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "torgi-russia:123456",
+        "torgi_russia_url": url,
+    }
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.auction_at = datetime(2026, 12, 16, 12)
+            return lot
+
+    row = SourceLot(
+        source_system="torgi-russia.ru",
+        external_id="torgi-russia:123456",
+        lot_url=url,
+        source_url=url,
+    )
+    submitted = []
+    detail = asyncio.run(fetch_dates(Enricher(), row, on_submit=lambda: submitted.append(row.external_id)))
+    assert detail.raw_data["detail_identity_verified"] is True
+    assert submitted == [row.external_id]
+
+    invalid = SourceLot(
+        source_system="torgi-russia.ru",
+        external_id="torgi-russia:123456",
+        lot_url="https://xn----etbpba5admdlad.xn--p1ai/lot/123457",
+        source_url="https://xn----etbpba5admdlad.xn--p1ai/lot/123457",
+    )
+    submitted.clear()
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(Enricher(), invalid, on_submit=lambda: submitted.append(invalid.external_id)))
+    assert submitted == []
+
+
+def test_lot_online_invalid_stored_url_is_rejected_before_request_submission():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            raise AssertionError("invalid stored URL must be rejected before detail fetch")
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url="https://catalog.lot-online.ru/lot/222",
+        source_url="https://catalog.lot-online.ru/lot/222",
+    )
+    submitted = []
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(Enricher(), row, on_submit=lambda: submitted.append(row.external_id)))
+    assert submitted == []

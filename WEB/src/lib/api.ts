@@ -225,6 +225,9 @@ export type SourceHealth = {
   last_failure_at: string | null;
   last_error: string | null;
   last_error_category: string | null;
+  last_gate_block_at?: string | null;
+  last_gate_block_category?: string | null;
+  last_gate_block_reason?: string | null;
   circuit_state?: "closed" | "open" | "half_open" | string;
   circuit_open_until?: string | null;
   next_retry_at?: string | null;

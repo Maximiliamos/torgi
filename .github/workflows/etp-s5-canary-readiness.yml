@@ -7,6 +7,7 @@ on:
     workflows:
       - "P11 production acceptance"
       - "Production functional reliability"
+      - "Production reliability"
     types: [completed]
 
 permissions:

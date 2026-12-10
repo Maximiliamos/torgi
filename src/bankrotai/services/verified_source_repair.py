@@ -10,7 +10,11 @@ from bankrotai.db import LotSyncRun, SourceLot
 from bankrotai.services.asset_category import classify_category, explicit_nonproperty_category
 from bankrotai.services.reported_lot_repair import SOURCE_FIELDS, _repair_exact_lots
 from bankrotai.services.source_lot_exclusions import SourceLotExcludedError, excluded_ids
-from bankrotai.services.source_verification_metadata import verification_value
+from bankrotai.services.source_verification_metadata import (
+    source_field_evidence_sha256,
+    source_field_value_sha256,
+    verification_value,
+)
 
 
 # Logical connector IDs can differ from their current public host. Keep aliases
@@ -134,11 +138,34 @@ def repair_verified_source_lots(
             ))
             if source_row is not None:
                 verified = dict(previous_verifications[item["lot_id"]])
-                verified.update({name: {"sha256": proof["sha256"], "checked_at_utc": proof["checked_at_utc"]}
-                                 for name in lot["raw_data"]["repair_observed_fields"]})
                 for name in lot["raw_data"]["repair_observed_fields"]:
                     field = "source_status" if name == "auction_status" else name
-                    if hasattr(source_row, field):
-                        verified[name]["value"] = verification_value(getattr(source_row, field))
-                source_row.raw_data = {**source_row.raw_data, "verified_source_fields": verified}
+                    if not hasattr(source_row, field):
+                        continue
+                    value = verification_value(getattr(source_row, field))
+                    value_sha = source_field_value_sha256(value)
+                    field_proof = {
+                        "proof_version": 3,
+                        "field": name,
+                        "sha256": proof["sha256"],
+                        "evidence_sha256": proof["sha256"],
+                        "checked_at_utc": proof["checked_at_utc"],
+                        "source_system": source_row.source_system,
+                        "external_id": source_row.external_id,
+                        "source_url": proof["source_url"],
+                        "value": value,
+                        "value_sha256": value_sha,
+                    }
+                    field_proof["field_evidence_sha256"] = source_field_evidence_sha256(
+                        field=name,
+                        source_system=source_row.source_system,
+                        external_id=source_row.external_id,
+                        source_url=proof["source_url"],
+                        checked_at_utc=proof["checked_at_utc"],
+                        evidence_sha256=proof["sha256"],
+                        value=value,
+                    )
+                    verified[name] = field_proof
+                previous_raw = source_row.raw_data if isinstance(source_row.raw_data, dict) else {}
+                source_row.raw_data = {**previous_raw, "verified_source_fields": verified}
     return result
