@@ -37,13 +37,13 @@ The post-deployment diagnostics workflow completed successfully in run [#3](http
 - likely route interference: false;
 - snapshot persistence: successful.
 
-The diagnostic output exposed a representation defect: `Test-NetConnection.SourceAddress` can be a `MSFT_NetIPAddress` CIM object. Casting the object itself to string persisted a CIM/WMI descriptor instead of the actual IP address.
+The diagnostic output exposed two reporting defects. First, `Test-NetConnection.SourceAddress` can be a `MSFT_NetIPAddress` CIM object. Casting the object itself to string persisted a CIM/WMI descriptor instead of the actual IP address. Second, the health boolean depended only on endpoint reachability; it could remain true if the Actions runner service was missing or not running.
 
-This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnostics script and the workflow's inline probe. It reads the CIM object's `IPAddress` property when present and retains a string fallback for scalar/.NET address values. The workflow now records both local and remote address values. This changes diagnostic serialization only; it does not alter routing, VPN, firewall or runner configuration.
+This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnostics script and the workflow's inline probe. It reads the CIM object's `IPAddress` property when present and retains a string fallback for scalar/.NET address values. Both code paths now record local and remote address values. The health result also requires the Actions runner service to be present and in `Running` state; the new `runner_service_healthy` field makes that condition explicit. The diagnostic exits non-zero if endpoint checks fail or the runner service is unhealthy. These changes do not alter routing, VPN, firewall or runner configuration.
 
-Regression tests assert that both code paths use the conversion helper and persist scalar local/remote address fields.
+Regression tests assert that both code paths use the conversion helper, persist scalar local/remote address fields, and fail closed when the runner service is not running.
 
-Status: PR #1387 CI run #5419 completed successfully across all nine jobs. Code fix is ready for review/merge; post-merge production verification is still required. The production network snapshot itself is already healthy.
+Status: the initial implementation passed CI run #5419 (all nine jobs). A docs-only update triggered run #5420, whose PostgreSQL integration job failed before pytest because the main branch still uses ubuntu-26.04 and its apt refresh did not provide the Ubuntu package index containing `libegl1`. This is the known base-branch issue addressed by PR #1386, which pins the Python/PostgreSQL jobs to ubuntu-24.04 without skipping tests. The final service-health change requires a fresh CI run after PR #1386 is merged/rebased. Post-merge production verification is still required. The production network snapshot itself is already healthy.
 
 ## 3. S3 / map delivery
 
