@@ -197,7 +197,7 @@ def _template(row: SourceLot) -> NormalizedLot:
 
 
 def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
-    match = re.fullmatch(r"torgi-russia:(\\d+)", external_id)
+    match = re.fullmatch(r"torgi-russia:(\d+)", external_id)
     if match is None or not isinstance(url, str) or not url:
         return False
     try:
