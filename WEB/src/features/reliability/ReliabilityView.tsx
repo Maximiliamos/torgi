@@ -152,10 +152,23 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
   const attention = sources.filter(sourceNeedsAttention).sort((a, b) =>
     sourceSeverity(a.overall_status) - sourceSeverity(b.overall_status)
     || timestampEpoch(a.last_success_at) - timestampEpoch(b.last_success_at));
+  const dateSourceRows = Object.entries(integrity?.date_invariants_by_source || {})
+    .sort(([, a], [, b]) => (b.affected_source_lots || 0) - (a.affected_source_lots || 0));
+  const dateSourceSummary = dateSourceRows.slice(0, 3)
+    .map(([source, row]) => source + ": " + n(row.affected_source_lots)).join(", ");
+  const dateAffectedCount = integrity?.date_invariants_affected_source_lots;
+  const invariantMessage = [
+    (integrity?.active_and_archived || 0) > 0 ? "Активные и архивные одновременно: " + n(integrity?.active_and_archived) : "",
+    (integrity?.date_invariants || 0) > 0
+      ? "Нарушений дат: " + n(integrity?.date_invariants)
+        + (typeof dateAffectedCount === "number" ? "; затронуто лотов: " + n(dateAffectedCount) : "")
+        + (dateSourceSummary ? "; источники: " + dateSourceSummary : "")
+      : "",
+  ].filter(Boolean).join("; ") || "Нарушены инварианты статусов или дат";
   const problems = [
     ...(map && !map.ok ? [{ id: "map-delivery", name: "Доставка карты", message: map.delivery_status === "failed" ? "Обнаружена проблема набора или доставки карты" : integrity?.status === "error" ? "Сверка временно недоступна; ожидается повтор" : integrity?.checked === false ? "Сверка карты и целостности выполняется" : "Публичная доставка не подтверждена", severity: map.delivery_status === "failed" ? "bad" : "warn", at: map.checked_at || null }] : []),
     ...(host?.backup_healthy === false ? [{ id: "backup", name: "Резервная копия", message: "Нет подтверждённого успешного восстановления", severity: "bad", at: null }] : []),
-    ...((integrity?.active_and_archived || 0) > 0 || (integrity?.date_invariants || 0) > 0 ? [{ id: "invariants", name: "Целостность БД", message: "Нарушены инварианты статусов или дат", severity: "bad", at: null }] : []),
+    ...((integrity?.active_and_archived || 0) > 0 || (integrity?.date_invariants || 0) > 0 ? [{ id: "invariants", name: "Целостность БД", message: invariantMessage, severity: "bad", at: null }] : []),
     ...attention.map(s => ({
       id: s.canonical_id, name: s.display_name_ru, message: sourceProblemMessage(s) || ("Полный снимок: " + statusLabel(s.coverage_status) + "; данные: " + statusLabel(s.freshness_status)),
       severity: s.overall_status === "failed" ? "bad" : "warn",
