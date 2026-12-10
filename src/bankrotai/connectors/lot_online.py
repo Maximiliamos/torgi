@@ -395,7 +395,6 @@ class LotOnlineClient:
                 )
                 if soup.select_one(selector) is not None
             ],
-            "has_primary_auction_link": primary_url is not None,
         }
         schema_fingerprint = hashlib.sha256(json.dumps(
             schema_shape, ensure_ascii=False, sort_keys=True, separators=(",", ":")
