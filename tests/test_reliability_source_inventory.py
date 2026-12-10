@@ -66,7 +66,7 @@ def test_connector_registration_and_configuration_do_not_fake_readiness(monkeypa
     assert item["pilot"] is False
     assert item["readiness_stage"] == "discovered"
     assert item["readiness_evidence"]["production_enabled"]["verified"] is False
-    assert "acceptance" in item["readiness_reason"]
+    assert "приёмки" in item["readiness_reason"]
 
 
 def test_pause_setting_is_exposed_as_timestamped_readiness_evidence(monkeypatch):
