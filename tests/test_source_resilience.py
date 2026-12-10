@@ -46,6 +46,7 @@ def _sessions():
         ("ConnectTimeout: connection timed out", "connect_timeout", True, True),
         ("ReadTimeout: read timed out", "read_timeout", True, True),
         ("SSLError: TLS handshake failed", "tls", True, True),
+        ("ConnectionResetError: connection reset by peer", "network_failure", True, True),
         ("HTTP 429 too many requests", "http_429", True, True),
         ("HTTP 503 upstream unavailable", "http_5xx", True, True),
         ("HTTP 403 forbidden", "authentication", False, False),
@@ -333,3 +334,98 @@ def test_schema_mismatch_and_data_disagreement_are_distinct():
     assert conflict.category == "data_disagreement"
     assert conflict.operational is False
     assert conflict.retryable is False
+
+def test_fedresurs_source_circuit_cooldown_preserves_the_original_429_circuit(monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, public_access_error
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    factory = _sessions()
+    with factory() as session:
+        for _ in range(3):
+            record_source_outcome(
+                session,
+                "fedresurs.ru",
+                success=False,
+                error="Fedresurs HTTP 429; retry-after: 7200",
+            )
+        before = source_resilience_status(session, "fedresurs.ru")
+        blocked = public_access_error(session)
+        assert blocked == "Fedresurs access_limited: source circuit cooldown"
+
+        after = record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error=blocked,
+        )
+
+    assert before["circuit_state"] == "open"
+    assert after["circuit_state"] == "open"
+    assert after["circuit_open_until"] == before["circuit_open_until"]
+    assert after["next_retry_at"] == before["next_retry_at"]
+    assert after["consecutive_operational_failures"] == 3
+    assert after["last_error_category"] == "http_429"
+    assert after["last_gate_block_category"] == "source_circuit_cooldown"
+
+
+def test_fedresurs_access_approval_gate_does_not_count_as_a_provider_failure():
+    factory = _sessions()
+    with factory() as session:
+        before = record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error="HTTP 503 upstream unavailable",
+        )
+        after = record_source_outcome(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error="Fedresurs access_limited: automatic bulk access not approved",
+        )
+
+    assert after["consecutive_operational_failures"] == before["consecutive_operational_failures"]
+    assert after["last_error_category"] == "http_5xx"
+    assert after["last_gate_block_category"] == "access_limited"
+
+
+def test_retry_decision_blocks_manual_pause_without_scheduling_a_request():
+    factory = _sessions()
+    with factory() as session:
+        decision = source_retry_decision(
+            session,
+            "bidexpert.ru",
+            error="Source paused; automatic date refresh deferred",
+        )
+
+    assert decision["schedule"] is False
+    assert decision["reason"] == "access_gate_blocked"
+    assert decision["gate_block_category"] == "manual_pause"
+
+
+def test_probe_gate_does_not_overwrite_provider_failure_or_circuit_deadline(monkeypatch):
+    from bankrotai.services.fedresurs_access import APPROVAL_ENV, public_access_error
+
+    monkeypatch.setenv(APPROVAL_ENV, "2026-01-01T00:00:00+00:00")
+    factory = _sessions()
+    with factory() as session:
+        for _ in range(3):
+            record_source_outcome(
+                session,
+                "fedresurs.ru",
+                success=False,
+                error="Fedresurs HTTP 429; retry-after: 7200",
+            )
+        before = source_resilience_status(session, "fedresurs.ru")
+        blocked = public_access_error(session)
+        after = record_source_probe(
+            session,
+            "fedresurs.ru",
+            success=False,
+            error=blocked,
+        )
+
+    assert after["circuit_state"] == "open"
+    assert after["circuit_open_until"] == before["circuit_open_until"]
+    assert after["last_error_category"] == "http_429"
+    assert after["last_gate_block_category"] == "source_circuit_cooldown"
