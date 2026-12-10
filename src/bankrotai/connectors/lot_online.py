@@ -386,7 +386,7 @@ class LotOnlineClient:
         schema_shape = {
             # The numeric product ID is identity, not schema. Normalize it so
             # equal provider templates produce the same fingerprint across lots.
-            "product_form_pattern": re.sub(r"\\d+$", "{product_id}", str(soup.get("name") or "")),
+            "product_form_pattern": re.sub(r"\d+$", "{product_id}", str(soup.get("name") or "")),
             "field_labels": sorted(labelled),
             "selectors_present": [
                 selector for selector in (
