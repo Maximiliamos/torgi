@@ -42,6 +42,7 @@ _MOVABLE_OR_RIGHT_CATEGORIES = frozenset(
         "receivables",
         "movable",
         "movable_property",
+        "transport",
     }
 )
 _UNCERTAIN_CATEGORIES = frozenset({"other", "complex", "commodity"})
