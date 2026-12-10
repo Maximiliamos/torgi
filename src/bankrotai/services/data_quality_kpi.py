@@ -375,7 +375,14 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
         )
         fields[field] = {
             "label_ru": label,
-            **item,
+            "applicable_fields": item["applicable_fields"],
+            "present": item["present"],
+            "applicable_missing": item["applicable_missing"],
+            "not_applicable": item["not_applicable"],
+            "unknown_applicability": item["unknown_applicability"],
+            "invalid": item["invalid"],
+            "invalid_values": item["invalid_values"],
+            "partial_invalid": item["partial_invalid"],
             "completeness_percent": _percent(item["present"], denominator),
             "defect_percent": _percent(defect_count, denominator),
         }
