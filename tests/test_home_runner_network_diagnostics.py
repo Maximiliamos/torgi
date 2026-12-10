@@ -19,7 +19,15 @@ def test_runner_diagnostics_persist_both_local_and_remote_ip_addresses() -> None
     script = SCRIPT.read_text(encoding="utf-8")
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    assert "source_address = if ($tcp) { ConvertTo-IpAddressString -Address $tcp.SourceAddress } else { $null }" in script
-    assert "remote_address = if ($tcp) { ConvertTo-IpAddressString -Address $tcp.RemoteAddress } else { $null }" in script
+    script_source = (
+        "source_address = if ($tcp) { "
+        "ConvertTo-IpAddressString -Address $tcp.SourceAddress } else { $null }"
+    )
+    script_remote = (
+        "remote_address = if ($tcp) { "
+        "ConvertTo-IpAddressString -Address $tcp.RemoteAddress } else { $null }"
+    )
+    assert script_source in script
+    assert script_remote in script
     assert "source_address = ConvertTo-IpAddressString -Address $tcp.SourceAddress" in workflow
     assert "remote_address = ConvertTo-IpAddressString -Address $tcp.RemoteAddress" in workflow
