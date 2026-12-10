@@ -95,6 +95,17 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    # Access-gate decisions are not fresh observations of provider health.
+    if "source_access_guard_unavailable" in message:
+        return SourceFailureClassification("access_guard_unavailable", False, False, raw[:1000], status)
+    if "global source network circuit" in message or "global circuit cooldown" in message:
+        return SourceFailureClassification("global_circuit_cooldown", False, False, raw[:1000], status)
+    if "provider circuit cooldown" in message or "source circuit cooldown" in message:
+        return SourceFailureClassification("source_circuit_cooldown", False, False, raw[:1000], status)
+    if "provider retry delay" in message or "retry cooldown" in message:
+        return SourceFailureClassification("retry_cooldown", False, False, raw[:1000], status)
+    if "source paused" in message or "manual pause" in message or "manual_pause" in message:
+        return SourceFailureClassification("manual_pause", False, False, raw[:1000], status)
     if status == 451:
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
 
@@ -112,6 +123,10 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         return SourceFailureClassification("coverage_guard", False, True, raw[:1000], status)
     if "access_limited" in message or "access limited" in message:
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
+    if any(marker in message for marker in ("schema mismatch", "schema_mismatch", "schema changed", "selector missing", "unexpected markup")):
+        return SourceFailureClassification("schema_mismatch", False, True, raw[:1000], status)
+    if any(marker in message for marker in ("data disagreement", "source data conflict", "conflicting source values", "detail lot identity mismatch", "identity mismatch", "price mismatch", "status mismatch")):
+        return SourceFailureClassification("data_disagreement", False, False, raw[:1000], status)
     # These are deterministic parser/data-contract failures. Classify them
     # before the generic word "forbidden" can be mistaken for HTTP auth.
     if "systemic detail verification failure" in message:
