@@ -418,15 +418,15 @@ def test_lot_online_empty_detail_is_not_misreported_as_schema_mismatch():
 
 def test_lot_online_detail_schema_fingerprint_is_structural_not_value_based():
     url = "https://catalog.lot-online.ru/lot/111"
-    html = b"""<form name="product_form_111">
+    html = """<form name="product_form_111">
       <h1 class="ty-product-block-title">Квартира</h1>
       <input name="product_data[111][product_id]" value="111">
       <dl><div class="row-auction-date"><dt>Дата торгов</dt><dd>20.12.2026 10:00</dd></div></dl>
-    </form>"""
+    </form>""".encode("utf-8")
     changed_value = html.replace(b"20.12.2026", b"21.12.2026")
     changed_schema = html.replace(
         b"</dl>",
-        b"<div><dt>Адрес</dt><dd>г. Ярославль</dd></div></dl>",
+        "<div><dt>Адрес</dt><dd>г. Ярославль</dd></div></dl>".encode("utf-8"),
     )
 
     client = LotOnlineClient()
