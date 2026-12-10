@@ -5,6 +5,10 @@ on:
   schedule:
     # Runner snapshot expires after one hour. Stagger checks from top-of-hour jobs.
     - cron: '13,43 * * * *'
+  workflow_run:
+    workflows:
+      - Deploy home secondary origin
+    types: [completed]
 
 concurrency:
   group: home-runner-network-diagnostics
