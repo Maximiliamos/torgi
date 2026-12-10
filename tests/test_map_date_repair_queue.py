@@ -78,7 +78,7 @@ def test_new_repair_key_allows_one_postdeploy_run_after_previous_release_marker(
     mapped(factory, count=2, source="m-ets.ru")
     with factory() as session:
         session.add(AppSetting(
-            key="map_dates_repair_20261207_v2", value='{"status":"queued","task_id":"old-task"}'
+            key="map_dates_repair_20261208_v3", value='{"status":"queued","task_id":"old-task"}'
         ))
         session.commit()
     calls = []

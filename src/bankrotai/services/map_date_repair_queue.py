@@ -8,7 +8,7 @@ from sqlalchemy import select
 from bankrotai.db import AppSetting, LotSyncRun
 from bankrotai.services.map_auction_dates import candidates, published_map_lot_ids, source_access_error
 
-REPAIR_KEY = "map_dates_repair_20261208_v3"
+REPAIR_KEY = "map_dates_repair_20261210_v4"
 # Only the three existing, explicitly scoped parsers changed in this release.
 REPAIR_SOURCES = ("lot-online.ru", "m-ets.ru", "torgi-russia.ru")
 
