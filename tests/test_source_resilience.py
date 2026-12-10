@@ -305,3 +305,31 @@ def test_approved_etp_sources_have_recovery_probe_urls():
         assert source in source_resilience._SOURCE_PROBE_URLS
         assert source_resilience._SOURCE_PROBE_URLS[source].startswith("https://")
 
+
+
+@pytest.mark.parametrize(
+    ("message", "category"),
+    [
+        ("Source paused; automatic date refresh deferred", "manual_pause"),
+        ("Global source network circuit; date refresh deferred", "global_circuit_cooldown"),
+        ("Provider circuit cooldown; date refresh deferred", "source_circuit_cooldown"),
+        ("Provider retry delay; date refresh deferred", "retry_cooldown"),
+        ("source_access_guard_unavailable", "access_guard_unavailable"),
+    ],
+)
+def test_access_gate_and_cooldown_are_not_provider_outages(message, category):
+    value = classify_source_error(message)
+    assert value.category == category
+    assert value.operational is False
+    assert value.retryable is False
+
+
+def test_schema_mismatch_and_data_disagreement_are_distinct():
+    schema = classify_source_error("source schema mismatch: expected lot table")
+    conflict = classify_source_error("detail lot identity mismatch between catalogue and detail")
+    assert schema.category == "schema_mismatch"
+    assert schema.operational is False
+    assert schema.retryable is True
+    assert conflict.category == "data_disagreement"
+    assert conflict.operational is False
+    assert conflict.retryable is False
