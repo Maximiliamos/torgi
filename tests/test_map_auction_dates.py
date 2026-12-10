@@ -434,7 +434,12 @@ def test_fetch_dates_marks_exactly_one_submission_after_identity_preflight():
     from bankrotai.services.map_auction_dates import fetch_dates
 
     connector = FreshDetails(source="m-ets.ru")
-    row = SourceLot(source_system="m-ets.ru", external_id="m-ets.ru:215033-93")
+    row = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-93",
+        lot_url="https://m-ets.ru/215033-93",
+        source_url="https://m-ets.ru/215033-93",
+    )
     submitted = []
     detail = asyncio.run(fetch_dates(connector, row, on_submit=lambda: submitted.append(row.external_id)))
 
