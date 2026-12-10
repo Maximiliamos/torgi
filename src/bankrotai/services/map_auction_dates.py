@@ -10,7 +10,7 @@ import asyncio
 import hashlib
 import json
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -36,6 +36,33 @@ from bankrotai.services.source_resilience import (
 VERSION = 1
 RECEIPT = "map_auction_dates_refresh"
 MAX_AGE = timedelta(hours=12)
+DATE_REFRESH_OUTCOMES = (
+    "accepted", "completed", "no_date_found", "source_access_error",
+    "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+)
+
+
+def _date_refresh_error_outcome(exc: BaseException, failure) -> str:
+    """Classify a detail attempt without conflating provider and parser failures."""
+    if (
+        failure.operational
+        or failure.http_status in {401, 403, 429, 451}
+        or failure.category in {"authentication", "access_limited", "http_429"}
+    ):
+        return "source_access_error"
+    message = str(exc).casefold()
+    if any(marker in message for marker in (
+        "placeholder", "empty or script-only", "detail page is empty",
+        "empty detail", "blank detail", "no detail content",
+    )):
+        return "detail_empty"
+    if any(marker in message for marker in (
+        "identity", "sku", "schema", "main product form",
+        "outside the exact source", "requested detail", "primary detail",
+        "redirect changed source",
+    )):
+        return "schema_mismatch"
+    return "parser_error"
 
 
 def published_map_lot_ids(session) -> list[int]:
@@ -217,7 +244,9 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         proofs[field] = {"sha256": digest, "checked_at_utc": fetched_at.isoformat(),
                          "value": value.isoformat(), "evidence_kind": "parsed_exact_source_dates"}
     raw["verified_source_fields"] = proofs
+    outcome = "completed" if observed else "no_date_found"
     raw[RECEIPT] = {"version": VERSION, "checked_at_utc": fetched_at.isoformat(),
+                    "status": outcome, "outcome": outcome, "outcome_version": 1,
                     "observed_fields": sorted(observed), "sha256": digest,
                     "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
     row.raw_data = raw
@@ -245,6 +274,13 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.published_ids: list[int] = []
         self.more_sources: set[str] = set()
         self.field_counts: Counter = Counter()
+        self.outcome_counts: dict[str, Counter] = defaultdict(Counter)
+
+    def _result_payload(self, result: SourceSyncResult) -> dict:
+        payload = super()._result_payload(result)
+        counts = self.outcome_counts.get(result.source_system, Counter())
+        payload["outcomes"] = {name: counts.get(name, 0) for name in DATE_REFRESH_OUTCOMES}
+        return payload
 
     async def _run_active(self, run_id, specs):
         self.deadline = time.monotonic() + self.max_seconds
@@ -252,11 +288,13 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             self.published_ids = published_map_lot_ids(session)
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
             sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
-        failed = [r.source_system for r in results if r.status != "success"]
-        return {"status": "partial" if failed else "success", "scope": "published_map_auction_dates",
+        failed = [r.source_system for r in results if r.status == "failed" or r.items_failed]
+        incomplete = [r.source_system for r in results if r.status == "partial"]
+        return {"status": "partial" if failed or incomplete or self.more_sources else "success",
+            "scope": "published_map_auction_dates",
             "sources": [self._result_payload(r) for r in results], "expired_after_auction": 0,
             "profile": {}, "more_sources": sorted(self.more_sources), "failed_sources": failed,
-            "date_fields_updated": dict(self.field_counts)}
+            "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts)}
 
     async def _refresh_source(self, run_id, spec):
         result = SourceSyncResult(source_system=spec.source_id, source_scope="published_map_auction_dates")
@@ -266,7 +304,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             ids = candidates(session, self.published_ids, spec.source_id)
             error = source_access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
+        outcomes = self.outcome_counts[spec.source_id]
         if error:
+            outcomes["source_access_error"] += 1
+            outcomes["not_attempted"] += len(ids)
             result.status, result.error, result.phase = "failed", error, "access_deferred"
             self._upsert_source_run(run_id, result, finished_at=utc_now())
             return result
@@ -281,6 +322,11 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             with self.session_factory() as session:
                 row = session.get(SourceLot, source_id)
             if row is None:
+                outcomes["not_attempted"] += 1
+                result.items_seen += 1
+                result.progress_current = result.items_seen
+                result.resume_cursor = str(source_id)
+                self._upsert_source_run(run_id, result)
                 continue
             wait = self.interval - (time.monotonic() - last_request)
             if wait > 0:
@@ -297,9 +343,15 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 fetched_at = datetime.now(timezone.utc)
                 last_request = time.monotonic()
                 detail = await self._await_with_lease_heartbeat(run_id, fetch_dates(connector, row))
+                outcomes["accepted"] += 1
+                observed_fields = [
+                    field for field in AUCTION_DATE_FIELDS
+                    if to_moscow_datetime(getattr(detail, field)) is not None
+                ]
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     session.commit()
+                outcomes["completed" if observed_fields else "no_date_found"] += 1
                 result.items_updated += bool(changes)
                 result.items_unchanged += not changes
                 self.field_counts.update(changes.keys())
@@ -309,15 +361,20 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 result.error = str(exc)[:500]
                 failures += 1
                 failure = classify_source_error(exc)
-                # Persist the attempted scope even on failure. A repeated
-                # background wave must not hammer the same broken publication.
+                outcome = _date_refresh_error_outcome(exc, failure)
+                outcomes[outcome] += 1
+                # Persist the exact attempted publication and its classified
+                # outcome. A later wave can distinguish access, schema and parser
+                # failures without treating any of them as a successful parse.
                 with self.session_factory() as session:
                     failed_row = session.get(SourceLot, source_id)
                     if failed_row is not None:
                         failed_row.raw_data = {**(failed_row.raw_data or {}), RECEIPT: {
                             "version": VERSION, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
-                            "status": "error", "category": failure.category,
-                            "source_system": failed_row.source_system, "external_id": failed_row.external_id, "run_id": run_id}}
+                            "status": "error", "outcome": outcome, "outcome_version": 1,
+                            "category": failure.category, "error_type": type(exc).__name__,
+                            "source_system": failed_row.source_system, "external_id": failed_row.external_id,
+                            "run_id": run_id}}
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
                 if refused or failure.operational:
@@ -343,12 +400,18 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 result.progress_current = result.items_seen
                 result.resume_cursor = str(source_id)
                 self._upsert_source_run(run_id, result)
-        result.status = ("partial" if result.items_seen else "failed") if stopped else (
-            "partial" if result.items_failed else "success"
-        )
-        if not stopped and len(ids) > result.items_seen:
-            self.more_sources.add(spec.source_id)
-            result.phase = "wave_complete"
+        remaining = max(0, len(ids) - result.items_seen)
+        if remaining:
+            outcomes["not_attempted"] += remaining
+            if not stopped:
+                self.more_sources.add(spec.source_id)
+                result.phase = "wave_complete"
+        if stopped and result.items_seen == 0:
+            result.status = "failed"
+        elif stopped or result.items_failed or remaining:
+            result.status = "partial"
+        else:
+            result.status = "success"
         self._upsert_source_run(run_id, result, finished_at=utc_now())
         return result
 
