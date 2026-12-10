@@ -58,8 +58,8 @@ def _date_refresh_error_outcome(exc: BaseException, failure) -> str:
         if isinstance(status, int):
             explicit_statuses.add(status)
         match = re.search(
-            r"\\bHTTP(?:\\s+status(?:\\s+code)?)?\\s*(401|403|429|451)\\b"
-            r"|\\b(401|403|429|451)\\s+(?:client error|too many requests)\\b",
+            r"\bHTTP(?:\s+status(?:\s+code)?)?\s*(401|403|429|451)\b"
+            r"|\b(401|403|429|451)\s+(?:client error|too many requests)\b",
             str(current),
             flags=re.IGNORECASE,
         )
