@@ -56,14 +56,6 @@ _FIELD_LABELS_RU = {
     "region": "Регион",
     "url": "Ссылка на первоисточник",
 }
-_LEGACY_FIELD_KEYS = {
-    "missing_address": "address",
-    "missing_cadastre": "cadastre",
-    "missing_price": "price",
-    "unknown_status": "status",
-    "missing_region": "region",
-    "missing_url": "url",
-}
 _VALID_STATUSES = ENDED_STATUSES | frozenset({"active", "scheduled", "paused"})
 _ADDRESS_PLACEHOLDERS = frozenset(
     {
