@@ -199,6 +199,11 @@ class LotOnlineClient:
                 or final_id is not None and final_id != expected):
             raise LotOnlineClientError("ЛОТ-ОНЛАЙН: requested detail identity mismatch")
         document = BeautifulSoup(content, "lxml")
+        for element in document(["script", "style", "noscript"]):
+            element.decompose()
+        visible_text = self._detail_text(document)
+        if len(visible_text) < 20:
+            raise LotOnlineClientError("ЛОТ-ОНЛАЙН: detail page is empty or script-only")
         forms = [form for form in document.select("form") if form.select_one("h1.ty-product-block-title") is not None]
         if len(forms) != 1:
             raise LotOnlineClientError("ЛОТ-ОНЛАЙН: exact main product form is missing or ambiguous")
@@ -378,6 +383,21 @@ class LotOnlineClient:
                 label = self._detail_text(group.select_one(".ty-control-group__label")).casefold()
                 if "кадастров" in label:
                     cadastral_numbers.extend(extract_cadastral_numbers(self._detail_text(group)))
+        schema_shape = {
+            "product_form": soup.get("name"),
+            "field_labels": sorted(labelled),
+            "selector_counts": {
+                "control_groups": len(soup.select(".ty-control-group")),
+                "request_date_rows": len(soup.select(".row-request-date")),
+                "auction_date_rows": len(soup.select(".row-auction-date")),
+                "full_descriptions": len(soup.select(".ty-product__full-description")),
+                "tabs_content": len(soup.select(".ty-tabs-content")),
+            },
+            "has_primary_auction_link": primary_url is not None,
+        }
+        schema_fingerprint = hashlib.sha256(json.dumps(
+            schema_shape, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
         return {
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
@@ -388,8 +408,10 @@ class LotOnlineClient:
             "primary_auction_url": primary_url,
             "auction_type": labelled_value("вид процедуры"),
             "url": page_url,
+            "requested_url": requested_url or page_url,
             "detail_identity_verified": True,
             "detail_external_id": f"lot-online:{expected}",
+            "detail_schema_fingerprint": schema_fingerprint,
         }
 
     def search_lots(self, filters: LotOnlineSearchFilters) -> tuple[list[NormalizedLot], dict[str, Any]]:
