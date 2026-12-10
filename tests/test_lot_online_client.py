@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
