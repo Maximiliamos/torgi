@@ -37,7 +37,7 @@ VERSION = 1
 RECEIPT = "map_auction_dates_refresh"
 MAX_AGE = timedelta(hours=12)
 DATE_REFRESH_OUTCOMES = (
-    "accepted", "completed", "no_date_found", "source_access_error",
+    "submitted", "accepted", "completed", "no_date_found", "source_access_error",
     "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
 )
 
