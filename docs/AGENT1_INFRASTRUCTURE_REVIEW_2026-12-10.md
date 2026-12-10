@@ -74,7 +74,7 @@ PR [#1386](https://github.com/Maximiliamos/torgi/pull/1386) consolidates the for
 - trigger S5 after exact-SHA Production reliability as well as P11 and Production functional gates;
 - pin SQLite/PostgreSQL test jobs to Ubuntu 24.04 and keep EGL installation/tests enabled.
 
-The latest PR CI run [#5413](https://github.com/Maximiliamos/torgi/actions/runs/48632061198) completed successfully. All reported jobs passed, including PostgreSQL integration, SQLite, Python lint/types, database migrations, WEB checks/build, Docker smoke and Windows desktop smoke.
+The latest PR CI run [#5418](https://github.com/Maximiliamos/torgi/actions/runs/48632061198) completed successfully. All reported jobs passed, including PostgreSQL integration, SQLite, Python lint/types, database migrations, WEB checks/build, Docker smoke and Windows desktop smoke.
 
 PR #1386 remains open. Its CI success is not production acceptance. Merge and exact-SHA production evidence are still required.
 
