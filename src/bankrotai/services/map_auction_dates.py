@@ -309,8 +309,22 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     # This digest binds the parsed, exact-source date observation, not an
     # unrelated whole-page response or another publication of the same asset.
     schema_fingerprint = (detail.raw_data or {}).get("detail_schema_fingerprint")
-    evidence = {"source_system": row.source_system, "external_id": row.external_id,
-                "observed": {k: v.isoformat() for k, v in observed.items()}}
+    detail_raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
+    source_url = row.source_url or row.lot_url
+    detail_url = detail_raw.get("url") or detail.source_url or detail.lot_url
+    requested_url = detail_raw.get("requested_url") or source_url
+    primary_auction_url = detail_raw.get("primary_auction_url")
+    evidence = {
+        "source_system": row.source_system,
+        "external_id": row.external_id,
+        "source_lot_id": row.id,
+        "processed_lot_id": row.processed_lot_id,
+        "source_url": source_url,
+        "detail_url": detail_url,
+        "requested_url": requested_url,
+        "primary_auction_url": primary_auction_url,
+        "observed": {k: v.isoformat() for k, v in observed.items()},
+    }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
@@ -329,10 +343,16 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
                          "value": value.isoformat(), "evidence_kind": "parsed_exact_source_dates"}
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
-    raw[RECEIPT] = {"version": VERSION, "checked_at_utc": fetched_at.isoformat(),
-                    "status": outcome, "outcome": outcome, "outcome_version": 1,
-                    "observed_fields": sorted(observed), "sha256": digest,
-                    "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
+    raw[RECEIPT] = {
+        "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
+        "status": outcome, "outcome": outcome, "outcome_version": 1,
+        "observed_fields": sorted(observed), "sha256": digest,
+        "source_system": row.source_system, "external_id": row.external_id,
+        "source_lot_id": row.id, "processed_lot_id": row.processed_lot_id,
+        "source_url": source_url, "detail_url": detail_url,
+        "requested_url": requested_url, "primary_auction_url": primary_auction_url,
+        "run_id": run_id,
+    }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         raw[RECEIPT]["schema_fingerprint"] = schema_fingerprint
     row.raw_data = raw
@@ -461,6 +481,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                             "status": "error", "outcome": outcome, "outcome_version": 1,
                             "category": failure.category, "error_type": type(exc).__name__,
                             "source_system": failed_row.source_system, "external_id": failed_row.external_id,
+                            "source_lot_id": failed_row.id, "processed_lot_id": failed_row.processed_lot_id,
+                            "source_url": failed_row.source_url or failed_row.lot_url,
                             "run_id": run_id}}
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
