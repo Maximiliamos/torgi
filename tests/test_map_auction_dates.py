@@ -319,3 +319,72 @@ def test_pause_activated_during_wave_stops_before_next_request():
     assert result["status"] == "partial"
     assert result["sources"][0]["items_seen"] == 1
     assert not result["more_sources"]
+
+
+def test_date_refresh_reports_all_nine_machine_readable_outcomes():
+    from bankrotai.services.map_auction_dates import DATE_REFRESH_OUTCOMES, _date_refresh_error_outcome
+    from bankrotai.services.source_resilience import classify_source_error
+
+    assert DATE_REFRESH_OUTCOMES == (
+        "accepted", "completed", "no_date_found", "source_access_error",
+        "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+    )
+    assert _date_refresh_error_outcome(
+        RuntimeError("HTTP 403 provider refused access"),
+        classify_source_error("HTTP 403 provider refused access"),
+    ) == "source_access_error"
+    assert _date_refresh_error_outcome(
+        RuntimeError("M-ETS detail placeholder/interstitial"),
+        classify_source_error("M-ETS detail placeholder/interstitial"),
+    ) == "detail_empty"
+    assert _date_refresh_error_outcome(
+        ValueError("requested detail identity mismatch"),
+        classify_source_error("requested detail identity mismatch"),
+    ) == "schema_mismatch"
+    assert _date_refresh_error_outcome(
+        ValueError("unrecognised date token"),
+        classify_source_error("unrecognised date token"),
+    ) == "parser_error"
+
+
+def test_date_refresh_partial_wave_is_not_reported_as_success():
+    factory = sessions()
+    mapped(factory, count=2)
+    connector = FreshDetails()
+    service = MapAuctionDateRefresh(
+        factory, connector_factory=lambda _: connector, limit_per_source=1, interval=0,
+    )
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+
+    assert result["status"] == "partial"
+    assert result["more_sources"] == ["bidexpert.ru"]
+    source = result["sources"][0]
+    assert source["status"] == "partial"
+    assert source["outcomes"]["accepted"] == 1
+    assert source["outcomes"]["completed"] == 1
+    assert source["outcomes"]["not_attempted"] == 1
+
+
+def test_empty_date_observation_is_explicitly_not_a_parser_success():
+    factory = sessions()
+    mapped(factory, count=1)
+
+    class NoDates(FreshDetails):
+        async def fetch_lot(self, external):
+            self.calls.append(external)
+            return make_lot(external, self.source)
+
+    connector = NoDates()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+
+    assert result["sources"][0]["outcomes"]["accepted"] == 1
+    assert result["sources"][0]["outcomes"]["no_date_found"] == 1
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        assert row.raw_data[RECEIPT]["status"] == "no_date_found"
+        assert row.raw_data[RECEIPT]["observed_fields"] == []
