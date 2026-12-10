@@ -21,7 +21,7 @@ Each lot/field pair is classified as one of:
 Address and cadastral number applicability follows the category values emitted by the existing asset classifiers:
 
 - Property: apartment, living, commercial_room, commercial_building, commercial_building_with_land, house, land, parking, real_estate, unfinished.
-- Movable assets/rights: car, vehicle, equipment, receivable, receivables (and explicit movable aliases).
+- Movable assets/rights: car, vehicle, transport, equipment, receivable, receivables (and explicit movable aliases).
 - other, complex, commodity and unrecognized categories remain unknown unless property_type supplies positive property evidence.
 - A non-empty property_type that conflicts with a movable/right category results in unknown applicability.
 
