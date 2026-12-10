@@ -1,5 +1,63 @@
 # Журнал выполнения плана исправлений — 10.12.2026
 
+
+
+## Статусная сверка на 11.12.2026 — агент №1 / координация
+
+Этот блок является актуальной сверкой на 11 декабря и имеет приоритет над более ранними снимками статусов ниже. Проверка GitHub выполнена по фактическим refs и Actions; `skipped` и `cancelled` не считаются успешными проверками.
+
+### Текущий baseline
+- Текущий `main` на момент сверки: `d9b52adcaffff96f24af932f07d89a36feefd15d`.
+- PR #1386 и #1387 открыты, не объединены, оба основаны на текущем main и имеют зелёный полный CI.
+- PR #1388, #1389 и #1391 остаются с незакрытыми ошибками CI; PR #1390 обновлён агентом №2, его новый CI #5433 выполняется на момент этой сверки.
+- Ни один из PR #1386–#1391 не объединён в main. Production deployment на изменениях этих PR не подтверждён.
+
+### ERR-20261210-001 — Backup / Restore: подтверждено
+- Run #101: [48626594120](https://github.com/Maximiliamos/torgi/actions/runs/48626594120), conclusion `success`.
+- Job `backup` завершился success; шаги backup, isolated restore, проверка checksum и удаление superseded C: roots после верификации прошли.
+- Custom-format dump: 1,186,150,250 bytes; source/restored schema `4ef5a6b7c8d9`; encoding `UTF8`; collation/ctype `en_US.utf8`; `restore_verification=passed`.
+- SHA-256: `6656be05551ae2b62cf3fe878e36d3303359b1fbe04f4914fba83bb80d9a7131`.
+- В GitHub Actions загружен metadata artifact `phase3-backup-48626594120` размером 714 bytes; сам dump не загружен как GitHub artifact, он был записан на self-hosted runner в `D:\BankrotAI\dr-backups\bankrotai-20261210-222117.dump`. Наличие и SHA проверялись в backup job после restore. Повторная независимая проверка файла на диске после завершения job не выполнялась.
+- Статус: `PROD_VERIFIED_AT_RUN_TIME` для backup/restore drill #101. Не трактовать это как гарантию сохранности файла после будущей очистки/замены runner.
+
+### ERR-20261210-002 — Runner diagnostics: триггер подтверждён, serialization fix ожидает production
+- Run #3: [48630867978](https://github.com/Maximiliamos/torgi/actions/runs/48630867978), conclusion `success`: service `Running`, DNS/TCP 443/HTTPS успешны, failed endpoints 0, snapshot persistence без warning.
+- Снимок до исправления сохранял `source_address` как `MSFT_NetIPAddress (...)` вместо scalar IP. Это фактический дефект данных, обнаруженный в логе run #3.
+- PR #1387 исправляет преобразование CIM `IPAddress` в строку, сохраняет source/remote IP и делает overall health зависимым от состояния Runner service.
+- Текущий PR #1387 head: `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; run #5429 [48639305447](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) — 9/9 jobs success.
+- Статус: `CI_GREEN_AWAITING_MERGE_AND_POST_DEPLOY_SNAPSHOT`. Новое production значение IP после фикса пока не подтверждено, поскольку PR не объединён и повторного deployment не было.
+
+### ERR-20261210-003 / 018 / 019 — Acceptance и CI
+- PR #1386 head `647f5ac30c7d43193e0ced95554ae339feee1012`; run #5418 [48632061198](https://github.com/Maximiliamos/torgi/actions/runs/48632061198) — все 9 jobs success.
+- PR #1386 восстанавливает push P11 exact-SHA gate, учитывает DB/API vs configured S3 map delivery, добавляет Production reliability как триггер S5 и закрепляет SQLite/PostgreSQL jobs на Ubuntu 24.04 без отключения EGL/test coverage.
+- Статус: `CI_GREEN_AWAITING_OWNER_REVIEW_AND_MERGE`. Production acceptance не подтверждена.
+
+### Production deployment: последний известный статус
+- Последний проверенный Home deploy для main SHA `d9b52adcaffff96f24af932f07d89a36feefd15d`: run #529 [48629820133](https://github.com/Maximiliamos/torgi/actions/runs/48629820133) остановлен fail-closed guard `Refuse production redeploy while nationwide ingestion is active`. На момент этого запуска durable ingestion имел активный heartbeat и неистёкший lease.
+- Cloudflare [48629820106](https://github.com/Maximiliamos/torgi/actions/runs/48629820106) и REG.RU [48629820173](https://github.com/Maximiliamos/torgi/actions/runs/48629820173) не завершили rollout; Public WEB #1155 [48630880147](https://github.com/Maximiliamos/torgi/actions/runs/48630880147), Production functional #847 [48630897608](https://github.com/Maximiliamos/torgi/actions/runs/48630897608), P11 #250 [48629820720](https://github.com/Maximiliamos/torgi/actions/runs/48629820720) и S5 #798 [48630935616](https://github.com/Maximiliamos/torgi/actions/runs/48630935616) были `skipped`.
+- Нового deployment run для main после этого запуска в проверенной Actions-истории не обнаружено. Текущее состояние ingestion lease не подтверждено повторной проверкой; не писать, что импорт до сих пор активен.
+- Статус: `DEPLOYMENT_NOT_VERIFIED / SAFETY_RECHECK_REQUIRED`. Не обходить guard, не останавливать ingestion и не выполнять deployment без отдельного разрешения владельца.
+
+### Межагентная координация — последний снимок
+| Агент | PR | Последний проверенный результат | Следующий блокер |
+|---|---|---|---|
+| №1 | #1386, #1387 | CI 9/9 на обоих PR | owner review/merge; затем safe deployment и acceptance |
+| №2 | #1390 | head `fa067ecfdf4314354ccaf60708c56c9d505e4748`; CI #5433 in progress | дождаться CI и подтвердить date-only scope / source receipts |
+| №3 | #1391 | CI #5430 failed | Fedresurs cooldown regression, MyPy, Frontend readiness |
+| №4 | #1389 | CI #5427 failed; Draft | provenance/hash verification, identity mismatch, scale, MyPy |
+| №5 | #1388 | CI #5422 failed | MyPy, Invalid validation, rerun after CI base fix |
+
+Агент №1 не изменял чужие ветки, не объединял PR и не выполнял production deployment. Межагентные дефекты зафиксированы в комментариях соответствующих PR; merge остаётся за владельцем проекта.
+
+### Следующие действия агента №1
+1. Держать #1386 и #1387 готовыми к owner review; не merge самостоятельно.
+2. Следить за CI и прогрессом #1388–#1391, проверять, что исправления не нарушают общие контракты.
+3. После owner merge получить точный новый main SHA.
+4. Только после отдельного разрешения и повторной проверки ingestion guard выполнить exact-SHA deployment.
+5. На одном SHA получить Home, Cloudflare, REG.RU, Public WEB, Production functional, P11 и S5 evidence.
+6. После rollout повторно проверить Runner scalar IP и `runner_service_healthy`, DB/API map delivery, backup/restore и интеграционные артефакты.
+
+
 Этот документ фиксирует фактические изменения и доказательства. Статус `OPEN` означает, что пункт не закрыт; `CI_GREEN` не означает production-приёмку. Запуски со статусом `skipped` не считаются успешными.
 
 ## Текущий baseline
