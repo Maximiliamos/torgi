@@ -196,6 +196,18 @@ def _template(row: SourceLot) -> NormalizedLot:
         detail_level="search", raw_data={})
 
 
+def _mets_url_matches(url: object, native_identity: str) -> bool:
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    path_id = parsed.path.strip("/")
+    observed = mets_native_identity("m-ets.ru", path_id)
+    return parsed.scheme == "https" and parsed.hostname == "m-ets.ru" and observed == native_identity
+
+
 def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
     match = re.fullmatch(r"torgi-russia:(\d+)", external_id)
     if match is None or not isinstance(url, str) or not url:
@@ -241,6 +253,7 @@ async def fetch_dates(
         if on_submit is not None:
             on_submit()
 
+    expected_mets_native: str | None = None
     if row.source_system == "cdtrf.ru":
         from bankrotai.services.etp_cdtrf_canary import fetch_verified_cdtrf_lot
         raw = row.raw_data or {}
@@ -271,6 +284,9 @@ async def fetch_dates(
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
         if native is None:
             raise ValueError("M-ETS publication lacks an exact native trade/lot identity")
+        expected_mets_native = native
+        if not _mets_url_matches(row.source_url or row.lot_url, native):
+            raise ValueError("M-ETS stored publication URL does not match its trade/lot identity")
         requested = native
         fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
         mark_submitted()
@@ -297,6 +313,10 @@ async def fetch_dates(
         lot = await connector.fetch_lot(row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
+    if row.source_system == "m-ets.ru":
+        detail_url = lot.lot_url or lot.source_url
+        if expected_mets_native is None or not _mets_url_matches(detail_url, expected_mets_native):
+            raise ValueError("M-ETS detail URL does not match the exact trade/lot identity")
     if row.source_system == "torgi-russia.ru":
         raw = lot.raw_data or {}
         expected_url = row.source_url or row.lot_url
