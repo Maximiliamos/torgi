@@ -97,7 +97,12 @@ export type ReliabilitySummary = {
     missing_region: number;
     missing_url: number;
     non_positive_price: number;
-    percentages: Record<string, number>;
+    percentages: Record<string, number | null>;
+    policy_version?: string;
+    completeness_percent?: number | null;
+    policy_description_ru?: string;
+    fields?: Record<string, { label_ru: string; applicable_fields: number; present: number; applicable_missing: number; not_applicable: number; unknown_applicability: number; invalid: number; completeness_percent: number | null; defect_percent: number | null }>;
+    totals?: { applicable_fields: number; present: number; applicable_missing: number; not_applicable: number; unknown_applicability: number; invalid: number; completeness_percent: number | null; defect_percent: number | null };
   };
 };
 
