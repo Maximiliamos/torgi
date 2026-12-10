@@ -307,3 +307,36 @@ def test_legacy_non_positive_price_counts_lot_even_when_alternate_price_is_valid
     assert quality["fields"]["price"]["present"] == 1
     assert quality["fields"]["price"]["invalid"] == 0
     assert quality["fields"]["price"]["partial_invalid"] == 1
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "123",
+        "???",
+        "https://torgi.gov.ru/lot/123",
+        "www.example.com",
+        "не указан адрес",
+    ],
+)
+def test_malformed_address_values_are_invalid(address: str) -> None:
+    quality = _quality(_lot("bad-address", address=address))
+    assert quality["fields"]["address"]["invalid"] == 1
+    assert quality["fields"]["address"]["invalid_values"] == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://torgi.gov.ru/lot/123",
+        "https:///missing-host",
+        "https://bad host/lot",
+        "https://bad..host/lot",
+        "https://bad_host/lot",
+        "https://%zz/lot",
+    ],
+)
+def test_malformed_url_values_are_invalid(url: str) -> None:
+    quality = _quality(_lot("bad-url", lot_url=url))
+    assert quality["fields"]["url"]["invalid"] == 1
+    assert quality["fields"]["url"]["invalid_values"] == 1
