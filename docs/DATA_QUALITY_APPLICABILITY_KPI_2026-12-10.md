@@ -25,7 +25,7 @@ Address and cadastral number applicability follows the category values emitted b
 - other, complex, commodity and unrecognized categories remain unknown unless property_type supplies positive property evidence.
 - A non-empty property_type that conflicts with a movable/right category results in unknown applicability.
 
-Price, status, region and source URL remain applicable to all current lots. The schema has no verified procedure-level flag that safely proves a current lot is a no-price procedure; the KPI therefore does not invent a price exemption.
+Price, status, region and source URL remain applicable to all current lots. ProcessedLot does not carry a canonical procedure type. SourceLot has an auction_type field, but there is no validated mapping from its values to a no-price procedure; the KPI therefore does not invent a price exemption.
 
 ## Formula
 
