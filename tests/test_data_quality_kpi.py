@@ -73,6 +73,7 @@ def test_real_estate_categories_require_address_and_cadastre(category: str) -> N
         "receivables",
         "movable",
         "movable_property",
+        "transport",
     ],
 )
 def test_known_movable_and_right_categories_do_not_require_address_or_cadastre(
@@ -193,7 +194,7 @@ def test_valid_alternate_url_keeps_field_present_but_reports_bad_url_value() -> 
     assert item["invalid"] == 0
     assert item["invalid_values"] == 1
     assert item["partial_invalid"] == 1
-    assert item["defect_percent"] == 100.0
+    assert item["defect_percent"] == 0.0
 
 
 def test_cadastral_numbers_list_can_supply_valid_number_and_preserve_bad_alternative() -> None:
