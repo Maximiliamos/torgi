@@ -282,8 +282,6 @@ async def fetch_dates(
             native = mets_native_identity(row.source_system, proven)
             stored = row.external_id.removeprefix("m-ets.ru:")
             if native is not None:
-                import re
-
                 if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
         if native is None:
