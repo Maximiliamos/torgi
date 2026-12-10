@@ -371,7 +371,7 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
         item = counts[field]
         denominator = item["applicable_fields"]
         defect_count = (
-            item["applicable_missing"] + item["invalid"] + item["partial_invalid"]
+            item["applicable_missing"] + item["invalid"]
         )
         fields[field] = {
             "label_ru": label,
@@ -393,7 +393,7 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
         "defect_percent": None,
     }
     total_defects = (
-        totals["applicable_missing"] + totals["invalid"] + totals["partial_invalid"]
+        totals["applicable_missing"] + totals["invalid"]
     )
     totals["completeness_percent"] = _percent(
         totals["present"],
