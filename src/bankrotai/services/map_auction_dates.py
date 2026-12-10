@@ -551,7 +551,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                             "run_id": run_id}}
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
-                if refused or failure.operational:
+                # Account for the final detail outcome, not the generic exception class.
+                # Empty/schema-invalid detail pages are not transport outages.
+                if outcome == "source_access_error":
                     response = getattr(exc, "response", None)
                     headers = getattr(response, "headers", {})
                     delay = retry_after_seconds(headers.get("Retry-After"), reference_date=headers.get("Date"))

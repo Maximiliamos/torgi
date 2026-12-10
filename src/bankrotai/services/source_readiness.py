@@ -97,6 +97,7 @@ def build_source_readiness(
     paused_setting_updated_at: datetime | str | None = None,
     retired_setting_key: str | None = None,
     retired_setting_updated_at: datetime | str | None = None,
+    deployed_sha: str | None = None,
 ) -> dict[str, Any]:
     """Build readiness only from evidence; config and registration are attributes."""
     catalogue_at = _iso(last_complete_success_at)
@@ -110,12 +111,22 @@ def build_source_readiness(
         )
     }
 
-    catalogue_verified = catalogue_at is not None
+    catalogue_verified = discovered and catalogue_at is not None
     detail_verified = catalogue_verified and explicit["detail_verified"] is not None
     parser_tested = detail_verified and explicit["parser_tested"] is not None
     canary_ready = parser_tested and explicit["canary_ready"] is not None
     production_record = explicit["production_enabled"]
-    production_verified = canary_ready and configured and production_record is not None
+    current_sha = str(deployed_sha or "").strip().lower()
+    exact_deploy = bool(
+        re.fullmatch(r"[0-9a-f]{40}", current_sha)
+        and production_record is not None
+        and production_record["verified_sha"] == current_sha
+    )
+    canary_record = explicit["canary_ready"]
+    exact_canary = canary_record is not None and canary_record["verified_sha"] == current_sha
+    production_verified = (
+        canary_ready and registered and configured and exact_deploy and exact_canary
+    )
 
     paused_verified = paused and bool(paused_setting_key)
     retired_verified = retired and bool(retired_setting_key)
@@ -155,6 +166,9 @@ def build_source_readiness(
         "production_enabled": {
             "verified": production_verified,
             "configured": bool(configured),
+            "registered": bool(registered),
+            "deployment_sha_matches": exact_deploy,
+            "canary_sha_matches": exact_canary,
             "evidence_present": production_record is not None,
             "evidence": production_record["evidence"] if production_verified and production_record else None,
             "verified_at": production_record["verified_at"] if production_verified and production_record else None,

@@ -131,3 +131,6 @@ Fedresurs access approval and cooldown gates remain in force.
 
 No production source was enabled, no production database was changed and no
 production deployment was performed as part of this audit.
+
+## Integration correction
+Catalogue readiness requires membership in the 22-profile registry. Production readiness requires a registered and configured connector, all prior evidence, and both canary and production evidence tied to the exact current `BANKROTAI_DEPLOY_SHA`. A missing or mismatched deployed SHA is not accepted. Evidence references are persisted metadata; they are not independently fetched by the dashboard.

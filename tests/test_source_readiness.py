@@ -30,11 +30,15 @@ def _readiness(
     retired: bool = False,
     paused_setting_key: str | None = None,
     retired_setting_key: str | None = None,
+    discovered: bool = True,
+    registered: bool = True,
+    deployed_sha: str | None = "a" * 40,
 ):
     return build_source_readiness(
-        discovered=True,
+        discovered=discovered,
         configured=configured,
-        registered=True,
+        registered=registered,
+        deployed_sha=deployed_sha,
         paused=paused,
         retired=retired,
         last_complete_success_at=last_complete_success_at,
@@ -186,3 +190,32 @@ def test_timestamped_evidence_without_a_full_commit_sha_is_not_accepted():
     assert result["readiness_stage"] == "catalogue_verified"
     assert result["readiness_evidence"]["detail_verified"]["evidence_present"] is False
     assert result["readiness_evidence"]["detail_verified"]["verified"] is False
+
+def test_out_of_inventory_source_cannot_advance_catalogue_or_production():
+    result = _readiness(
+        discovered=False, configured=True, last_complete_success_at=COMPLETE_AT,
+        metadata_json=_metadata("detail_verified", "parser_tested", "canary_ready", "production_enabled"),
+    )
+    assert result["readiness_stage"] is None
+    assert not result["readiness_evidence"]["catalogue_verified"]["verified"]
+    assert not result["readiness_evidence"]["production_enabled"]["verified"]
+
+
+def test_production_requires_registered_connector_and_current_exact_sha():
+    metadata = _metadata("detail_verified", "parser_tested", "canary_ready", "production_enabled")
+    for registered, deployed_sha in ((False, "a" * 40), (True, "b" * 40), (True, None)):
+        result = _readiness(
+            registered=registered, deployed_sha=deployed_sha, configured=True,
+            last_complete_success_at=COMPLETE_AT, metadata_json=metadata,
+        )
+        assert result["readiness_stage"] != "production_enabled"
+        assert not result["readiness_evidence"]["production_enabled"]["verified"]
+
+
+def test_production_cannot_reuse_canary_for_another_revision():
+    metadata = _metadata("detail_verified", "parser_tested", "canary_ready", "production_enabled")
+    metadata["readiness_evidence"]["canary_ready"]["verified_sha"] = "b" * 40
+    result = _readiness(
+        configured=True, last_complete_success_at=COMPLETE_AT, metadata_json=metadata,
+    )
+    assert not result["readiness_evidence"]["production_enabled"]["verified"]

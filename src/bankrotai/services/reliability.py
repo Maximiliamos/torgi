@@ -580,6 +580,7 @@ def reliability_sources(session: Session) -> dict[str, Any]:
                 paused_setting_updated_at=paused_setting.updated_at if paused_setting else None,
                 retired_setting_key=retired_setting.key if retired_setting else None,
                 retired_setting_updated_at=retired_setting.updated_at if retired_setting else None,
+                deployed_sha=os.environ.get("BANKROTAI_DEPLOY_SHA"),
             )
         )
 

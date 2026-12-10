@@ -599,3 +599,24 @@ def test_lot_online_invalid_stored_url_is_rejected_before_request_submission():
     with pytest.raises(ValueError, match="stored publication URL"):
         asyncio.run(fetch_dates(Enricher(), row, on_submit=lambda: submitted.append(row.external_id)))
     assert submitted == []
+
+def test_empty_detail_does_not_increment_provider_circuit_failures():
+    factory = sessions()
+    mapped(factory, count=3)
+
+    class EmptyDetails(FreshDetails):
+        async def fetch_lot(self, external):
+            self.calls.append(external)
+            raise RuntimeError("M-ETS detail placeholder/interstitial")
+
+    connector = EmptyDetails()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert result["sources"][0]["outcomes"]["detail_empty"] == 3
+    assert result["sources"][0]["outcomes"]["source_access_error"] == 0
+    with factory() as session:
+        assert not list(session.scalars(select(SourceHealthState)))
+        for row in session.scalars(select(SourceLot)):
+            assert row.raw_data[RECEIPT]["outcome"] == "detail_empty"

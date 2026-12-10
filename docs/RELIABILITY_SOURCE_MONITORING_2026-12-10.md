@@ -59,3 +59,6 @@ The Reliability source row shows the readiness stage in Russian. Expanded detail
 ## Production evidence caveat
 
 A skipped workflow is not a pass. A CI pass is not a production probe. The current PR still requires CI on its latest exact SHA and a subsequent exact-SHA deployment/acceptance sequence. No production source was enabled, no production database was changed and no deployment was performed by this PR.
+
+## Integration correction
+Catalogue readiness requires membership in the 22-profile registry. Production readiness requires a registered and configured connector, all prior evidence, and both canary and production evidence tied to the exact current `BANKROTAI_DEPLOY_SHA`. A missing or mismatched deployed SHA is not accepted. Evidence references are persisted metadata; they are not independently fetched by the dashboard.
