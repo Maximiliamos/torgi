@@ -5,8 +5,8 @@ proof that its catalogue, detail parser, canary or production acceptance works.
 """
 from __future__ import annotations
 
-from datetime import datetime
 import re
+from datetime import datetime
 from typing import Any
 
 STAGES = (
