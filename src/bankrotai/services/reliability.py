@@ -482,7 +482,7 @@ def reliability_sources(session: Session) -> dict[str, Any]:
         if previous is None or state.updated_at >= previous.updated_at:
             states[source_id] = state
 
-    for source_id in sorted(inventory | set(rows)):
+    for source_id in sorted(inventory | set(rows) | paused | retired):
         row = rows.get(source_id)
         state = states.get(source_id)
         metadata = dict(state.metadata_json or {}) if state is not None else {}
