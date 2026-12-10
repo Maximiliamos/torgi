@@ -554,7 +554,11 @@ def audit_data_integrity(
 
     return {
         "report": "data_integrity_audit",
-        "version": 2,
+        "version": 3,
+        "geo_provenance_semantics": {
+            "lineage_confirmed": "Persisted v3 source/field and GEO input hashes agree; original source bytes are not independently verified.",
+            "confirmed": "Reserved for independent primary-source evidence verification; not emitted by this audit.",
+        },
         "generated_at_utc": now_utc.isoformat(),
         "read_only": True,
         "database_writes": 0,

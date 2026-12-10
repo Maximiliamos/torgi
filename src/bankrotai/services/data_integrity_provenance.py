@@ -447,6 +447,8 @@ def _geo_status(
         return "conflict", hard_conflicts + reasons
     if reasons:
         return "partially_confirmed", reasons
-    return "confirmed", []
+    # V3 binds persisted fields and the evidence digest pointer, not the original bytes.
+    # Never present local lineage consistency as independent primary-source verification.
+    return "lineage_confirmed", ["Цепочка сохранённых данных проверена; содержимое первоисточника независимо не проверено"]
 
 

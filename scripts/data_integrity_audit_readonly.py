@@ -15,16 +15,18 @@ from sqlalchemy import text
 
 from bankrotai.db import SessionLocal
 from bankrotai.services.data_integrity_audit import audit_data_integrity
+from bankrotai.services.data_quality_kpi import current_data_quality_kpi
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch-size", type=int, default=250)
     parser.add_argument("--sample-limit", type=int, default=100)
+    parser.add_argument("--include-quality", action="store_true")
     return parser.parse_args()
 
 
-def run(*, batch_size: int = 250, sample_limit: int = 100) -> dict[str, Any]:
+def run(*, batch_size: int = 250, sample_limit: int = 100, include_quality: bool = False) -> dict[str, Any]:
     with SessionLocal() as session:
         dialect = session.get_bind().dialect.name
         sqlite_guard = False
@@ -42,6 +44,8 @@ def run(*, batch_size: int = 250, sample_limit: int = 100) -> dict[str, Any]:
                 batch_size=batch_size,
                 sample_limit=sample_limit,
             )
+            if include_quality:
+                report["data_quality"] = current_data_quality_kpi(session)
             session.rollback()
             return report
         finally:
@@ -55,7 +59,7 @@ if __name__ == "__main__":
     try:
         args = parse_args()
         print(json.dumps(
-            run(batch_size=args.batch_size, sample_limit=args.sample_limit),
+            run(batch_size=args.batch_size, sample_limit=args.sample_limit, include_quality=args.include_quality),
             ensure_ascii=False,
             separators=(",", ":"),
         ))

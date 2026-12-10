@@ -110,3 +110,6 @@ CI evidence must be checked against the exact PR head SHA. Do not report a test 
 No production data has been read or changed by this branch. The audit is read-only and does not repair, delete, backfill, reset circuit breakers, or access external providers.
 
 Before any production execution, Agent 1 must confirm a restorable backup and restore rehearsal. Any repair requires a separate reviewed dry-run plan, state digest, bounded exact cohort, approval and rollback plan. Deployment and PR merge are not performed by Agent 4.
+
+## Integration: provenance report version 3
+`geo_provenance_lineage_confirmed` means the complete persisted v3 lineage is internally consistent. The raw first-party response was not stored, so independent verification of its digest is unavailable. The audit never promotes that result to `geo_provenance_confirmed` (reserved for independently rehashed primary-source evidence). Missing or inconsistent persisted evidence remains partially confirmed, unconfirmed or conflicting. No source body or personal data is copied into audit artifacts.

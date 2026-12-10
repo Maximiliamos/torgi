@@ -234,7 +234,8 @@ def test_exact_v3_provenance_confirms_identity_input_hash_and_geo_validation():
     with Session(engine) as session:
         _seed_confirmed_geo(session)
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
-        assert report["issue_counts"]["geo_provenance_confirmed"] == 1
+        assert report["issue_counts"]["geo_provenance_lineage_confirmed"] == 1
+        assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
         assert report["issue_counts"].get("geo_provenance_partially_confirmed", 0) == 0
         assert report["issue_counts"].get("geo_provenance_conflict", 0) == 0
     engine.dispose()
@@ -321,7 +322,8 @@ def test_property_scoped_title_evidence_can_outweigh_generic_source_address():
         session.flush()
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
-        assert report["issue_counts"]["geo_provenance_confirmed"] == 1
+        assert report["issue_counts"]["geo_provenance_lineage_confirmed"] == 1
+        assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
     engine.dispose()
 
 
@@ -395,7 +397,8 @@ def test_explicit_source_coordinates_are_bound_to_source_address_and_snapshot():
         session.flush()
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
-        assert report["issue_counts"]["geo_provenance_confirmed"] == 1
+        assert report["issue_counts"]["geo_provenance_lineage_confirmed"] == 1
+        assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
     engine.dispose()
 
 
@@ -411,7 +414,8 @@ def test_expected_geocoder_address_projection_does_not_invalidate_input_provenan
         session.flush()
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
-        assert report["issue_counts"]["geo_provenance_confirmed"] == 1
+        assert report["issue_counts"]["geo_provenance_lineage_confirmed"] == 1
+        assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
     engine.dispose()
 
 
@@ -424,6 +428,7 @@ def test_changed_asset_description_invalidates_the_historical_geo_input_fingerpr
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
         assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
+        assert report["issue_counts"].get("geo_provenance_lineage_confirmed", 0) == 0
         assert report["issue_counts"]["geo_provenance_partially_confirmed"] == 1
         reasons = report["issues"]["geo_provenance_partially_confirmed"][0]["reasons"]
         assert any("title" in reason for reason in reasons)
@@ -445,6 +450,7 @@ def test_legacy_v2_source_proof_is_not_promoted_to_confirmed_v3():
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
         assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
+        assert report["issue_counts"].get("geo_provenance_lineage_confirmed", 0) == 0
         assert report["issue_counts"]["geo_provenance_partially_confirmed"] == 1
         reasons = report["issues"]["geo_provenance_partially_confirmed"][0]["reasons"]
         assert any("legacy_or_unknown_proof_version" in reason for reason in reasons)
@@ -466,6 +472,7 @@ def test_forged_64_character_digest_does_not_confirm_source_field():
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
         assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
+        assert report["issue_counts"].get("geo_provenance_lineage_confirmed", 0) == 0
         assert report["issue_counts"]["geo_provenance_partially_confirmed"] == 1
         reasons = report["issues"]["geo_provenance_partially_confirmed"][0]["reasons"]
         assert any("field_value_hash_mismatch" in reason for reason in reasons)
@@ -487,6 +494,7 @@ def test_forged_field_evidence_digest_is_recomputed_and_rejected():
 
         report = audit_data_integrity(session, now=datetime(2026, 12, 11, tzinfo=timezone.utc))
         assert report["issue_counts"].get("geo_provenance_confirmed", 0) == 0
+        assert report["issue_counts"].get("geo_provenance_lineage_confirmed", 0) == 0
         assert report["issue_counts"]["geo_provenance_partially_confirmed"] == 1
         reasons = report["issues"]["geo_provenance_partially_confirmed"][0]["reasons"]
         assert any("field_evidence_hash_mismatch" in reason for reason in reasons)
@@ -496,7 +504,7 @@ def test_forged_field_evidence_digest_is_recomputed_and_rejected():
 @pytest.mark.parametrize(
     ("query", "expected_state"),
     [
-        ("Ярославская область, г. Ярославль, ул. Свободы, д. 1", "confirmed"),
+        ("Ярославская область, г. Ярославль, ул. Свободы, д. 1", "lineage_confirmed"),
         ("Ярославль", "partially_confirmed"),
     ],
 )
