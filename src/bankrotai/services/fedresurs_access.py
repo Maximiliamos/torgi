@@ -29,7 +29,7 @@ def public_access_error(session: Session) -> str | None:
         return "Fedresurs access_limited: source circuit cooldown"
     retry_at = parse_timestamp(metadata.get("next_retry_at"))
     if metadata.get("last_error_category") == "http_429" and retry_at and retry_at > now:
-        return f"Fedresurs HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
+        return f"Fedresurs retry cooldown: HTTP 429; retry-after: {max(1, int((retry_at-now).total_seconds()))}"
     return None
 
 
