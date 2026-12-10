@@ -14,7 +14,7 @@ on:
         default: "https://api.sterdez.online"
         type: string
   workflow_run:
-    workflows: [Deploy Cloudflare edge proxy]
+    workflows: [Public WEB smoke]
     types: [completed]
   schedule:
     - cron: "23 2 * * *"
@@ -25,14 +25,14 @@ permissions:
   issues: write
 
 concurrency:
-  # Keep exact-SHA post-deploy proofs distinct from scheduled/manual audits.
-  # A second Cloudflare completion must never cancel the first proof.
+  # REG.RU completes only after the canonical Cloudflare SHA is live.
+  # Run the deep functional audit after both origins have converged.
   group: production-functional-reliability-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
 
 jobs:
   production-functional:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
     # Keep Playwright 1.55.1 on a supported Ubuntu image.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
