@@ -205,7 +205,11 @@ def _mets_url_matches(url: object, native_identity: str) -> bool:
         return False
     path_id = parsed.path.strip("/")
     observed = mets_native_identity("m-ets.ru", path_id)
-    return parsed.scheme == "https" and parsed.hostname == "m-ets.ru" and observed == native_identity
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in {"m-ets.ru", "meetings.m-ets.ru"}
+        and observed == native_identity
+    )
 
 
 def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
