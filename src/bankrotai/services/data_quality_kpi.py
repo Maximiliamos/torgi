@@ -1,31 +1,33 @@
-"""Applicability-aware data-quality KPIs for the current auction population.
-
-The policy is deliberately conservative: only explicit, known asset categories can
-make address/cadastral fields not applicable. Unknown or mixed categories remain
-visible as unknown rather than being silently treated as not applicable.
-"""
+"""Applicability-aware, read-only data-quality KPIs for current auction lots."""
 from __future__ import annotations
 
-from typing import Any
+import re
+from decimal import Decimal
+from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import ProcessedLot
+from bankrotai.regions import normalize_region_code
+from bankrotai.services.geo_cadastral_properties import CADASTRAL_RE
 from bankrotai.services.map_payload import ENDED_STATUSES
 
 
-POLICY_VERSION = "2026-12-10.1"
+POLICY_VERSION = "2026-12-11.1"
 
+# These are the categories emitted by services.asset_category.classify_category
+# and connectors.etp_sources.asset_classification.classify_etp_category.
 _PROPERTY_CATEGORIES = frozenset(
     {
-        "land",
         "apartment",
         "living",
         "commercial_room",
         "commercial_building",
         "commercial_building_with_land",
         "house",
+        "land",
         "parking",
         "real_estate",
         "unfinished",
@@ -38,6 +40,8 @@ _MOVABLE_OR_RIGHT_CATEGORIES = frozenset(
         "equipment",
         "receivable",
         "receivables",
+        "movable",
+        "movable_property",
     }
 )
 _UNCERTAIN_CATEGORIES = frozenset({"other", "complex", "commodity"})
@@ -50,7 +54,6 @@ _FIELD_LABELS_RU = {
     "region": "Регион",
     "url": "Ссылка на первоисточник",
 }
-
 _LEGACY_FIELD_KEYS = {
     "missing_address": "address",
     "missing_cadastre": "cadastre",
@@ -59,6 +62,44 @@ _LEGACY_FIELD_KEYS = {
     "missing_region": "region",
     "missing_url": "url",
 }
+_VALID_STATUSES = ENDED_STATUSES | frozenset({"active", "scheduled", "paused"})
+_ADDRESS_PLACEHOLDERS = frozenset(
+    {
+        "-", "—", "0", "нет", "нет адреса", "адрес отсутствует",
+        "адрес не указан", "не указан", "не указана", "не указано",
+        "неизвестно", "отсутствует", "unknown", "n/a", "na", "null", "none",
+    }
+)
+
+
+class FieldCounts(TypedDict):
+    applicable_fields: int
+    present: int
+    applicable_missing: int
+    not_applicable: int
+    unknown_applicability: int
+    invalid: int
+    invalid_values: int
+    partial_invalid: int
+
+
+class FieldSummary(FieldCounts):
+    label_ru: str
+    completeness_percent: float | None
+    defect_percent: float | None
+
+
+class QualityTotals(TypedDict):
+    applicable_fields: int
+    present: int
+    applicable_missing: int
+    not_applicable: int
+    unknown_applicability: int
+    invalid: int
+    invalid_values: int
+    partial_invalid: int
+    completeness_percent: float | None
+    defect_percent: float | None
 
 
 def _normalize_category(value: Any) -> str:
@@ -70,12 +111,7 @@ def field_applicability(
     property_type: Any,
     field: str,
 ) -> bool | None:
-    """Return True (required), False (not applicable), or None (unknown).
-
-    The current schema has no procedure-type field that could prove a no-price
-    auction. Price, region, URL and status are therefore required for every
-    current lot. Address and cadastral number are object-specific.
-    """
+    """Return True (required), False (not applicable), or None (unknown)."""
     if field not in _FIELD_LABELS_RU:
         raise ValueError(f"Unsupported quality field: {field}")
 
@@ -88,8 +124,7 @@ def field_applicability(
     if category_key in _PROPERTY_CATEGORIES:
         return True
     if category_key in _MOVABLE_OR_RIGHT_CATEGORIES:
-        # A property-type hint contradicts a movable/right category. Do not
-        # silently choose either side; surface the applicability as unknown.
+        # Conflicting property evidence is surfaced as unknown, not hidden.
         return None if has_property_type else False
     if category_key in _UNCERTAIN_CATEGORIES:
         return True if has_property_type else None
@@ -104,161 +139,270 @@ def _percent(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator * 100.0, 1)
 
 
+def _has_text(value: Any) -> bool:
+    return value is not None and bool(str(value).strip())
+
+
+def _address_state(value: Any) -> tuple[str, int]:
+    if not _has_text(value):
+        return "missing", 0
+    normalized = re.sub(r"\s+", " ", str(value)).strip().casefold().replace("ё", "е")
+    if normalized in _ADDRESS_PLACEHOLDERS:
+        return "invalid", 1
+    return "present", 0
+
+
+def _cadastre_state(single: Any, multiple: Any) -> tuple[str, int, int]:
+    raw_values: list[str] = []
+    if _has_text(single):
+        raw_values.append(str(single))
+    if isinstance(multiple, list):
+        raw_values.extend(str(value) for value in multiple if _has_text(value))
+
+    # The same number may be mirrored in the scalar and list columns.
+    normalized_values = list(dict.fromkeys(re.sub(r"\s+", "", value) for value in raw_values))
+    if not normalized_values:
+        return "missing", 0, 0
+
+    valid_count = sum(1 for value in normalized_values if CADASTRAL_RE.fullmatch(value))
+    invalid_count = len(normalized_values) - valid_count
+    if valid_count:
+        return "present", invalid_count, 1 if invalid_count else 0
+    return "invalid", invalid_count, 0
+
+
+def _valid_price(value: Any) -> bool:
+    if value is None:
+        return False
+    try:
+        return Decimal(str(value)) > 0
+    except (ArithmeticError, TypeError, ValueError):
+        return False
+
+
+def _price_state(start_price: Any, current_price: Any) -> tuple[str, int, int]:
+    raw_values = [value for value in (start_price, current_price) if value is not None]
+    if not raw_values:
+        return "missing", 0, 0
+
+    valid_count = sum(1 for value in raw_values if _valid_price(value))
+    invalid_count = len(raw_values) - valid_count
+    if valid_count:
+        return "present", invalid_count, 1 if invalid_count else 0
+    return "invalid", invalid_count, 0
+
+
+def _status_state(value: Any) -> tuple[str, int]:
+    if not _has_text(value):
+        return "missing", 0
+    normalized = str(value).strip().casefold()
+    if normalized in _VALID_STATUSES:
+        return "present", 0
+    return "invalid", 1
+
+
+def _region_state(value: Any) -> tuple[str, int]:
+    if not _has_text(value):
+        return "missing", 0
+    if normalize_region_code(str(value)) is not None:
+        return "present", 0
+    return "invalid", 1
+
+
+def _valid_http_url(value: Any) -> bool:
+    if not _has_text(value):
+        return False
+    candidate = str(value).strip()
+    if re.search(r"\s", candidate):
+        return False
+    try:
+        parsed = urlsplit(candidate)
+        # Accessing .port also validates malformed port syntax.
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.casefold() in {"http", "https"}
+        and bool(parsed.hostname)
+        and bool(parsed.netloc)
+    )
+
+
+def _url_state(lot_url: Any, source_url: Any) -> tuple[str, int, int]:
+    raw_values = [value for value in (lot_url, source_url) if _has_text(value)]
+    if not raw_values:
+        return "missing", 0, 0
+
+    valid_count = sum(1 for value in raw_values if _valid_http_url(value))
+    invalid_count = len(raw_values) - valid_count
+    if valid_count:
+        return "present", invalid_count, 1 if invalid_count else 0
+    return "invalid", invalid_count, 0
+
+
+def _empty_counts() -> FieldCounts:
+    return {
+        "applicable_fields": 0,
+        "present": 0,
+        "applicable_missing": 0,
+        "not_applicable": 0,
+        "unknown_applicability": 0,
+        "invalid": 0,
+        "invalid_values": 0,
+        "partial_invalid": 0,
+    }
+
+
 def current_data_quality_kpi(session: Session) -> dict[str, Any]:
-    """Aggregate current-lot quality without penalizing inapplicable fields."""
+    """Aggregate current-lot quality with bounded-memory row streaming."""
     live = (
         ProcessedLot.duplicate_of_id.is_(None)
         & ProcessedLot.is_archived.is_(False)
-        & or_(
-            ProcessedLot.auction_status.is_(None),
-            ProcessedLot.auction_status.notin_(tuple(ENDED_STATUSES)),
+        & (
+            ProcessedLot.auction_status.is_(None)
+            | ProcessedLot.auction_status.notin_(tuple(ENDED_STATUSES))
         )
     )
-
-    address_present = (
-        ProcessedLot.address.isnot(None)
-        & (func.trim(ProcessedLot.address) != "")
-    )
-    cadastre_present = (
-        ProcessedLot.cadastral_number.isnot(None)
-        & (func.trim(ProcessedLot.cadastral_number) != "")
-    )
-    price_present = (
-        ProcessedLot.current_price.isnot(None)
-        | ProcessedLot.start_price.isnot(None)
-    )
-    price_invalid = (
-        (ProcessedLot.current_price.isnot(None) & (ProcessedLot.current_price <= 0))
-        | (ProcessedLot.start_price.isnot(None) & (ProcessedLot.start_price <= 0))
-    )
-    status_text = func.lower(func.trim(ProcessedLot.auction_status))
-    status_present = (
-        ProcessedLot.auction_status.isnot(None)
-        & (status_text != "")
-    )
-    status_invalid = status_text == "unknown"
-    region_present = (
-        ProcessedLot.region_code.isnot(None)
-        & (func.trim(ProcessedLot.region_code) != "")
-    )
-    url_present = (
-        (ProcessedLot.lot_url.isnot(None) & (func.trim(ProcessedLot.lot_url) != ""))
-        | (ProcessedLot.source_url.isnot(None) & (func.trim(ProcessedLot.source_url) != ""))
-    )
-
-    rows = session.execute(
+    statement = (
         select(
-            ProcessedLot.category.label("category"),
-            ProcessedLot.property_type.label("property_type"),
-            func.count().label("population"),
-            func.count().filter(address_present).label("address_present"),
-            func.count().filter(cadastre_present).label("cadastre_present"),
-            func.count().filter(price_present).label("price_present"),
-            func.count().filter(price_invalid).label("price_invalid"),
-            func.count().filter(status_present).label("status_present"),
-            func.count().filter(status_invalid).label("status_invalid"),
-            func.count().filter(region_present).label("region_present"),
-            func.count().filter(url_present).label("url_present"),
+            ProcessedLot.category,
+            ProcessedLot.property_type,
+            ProcessedLot.address,
+            ProcessedLot.cadastral_number,
+            ProcessedLot.cadastral_numbers,
+            ProcessedLot.start_price,
+            ProcessedLot.current_price,
+            ProcessedLot.auction_status,
+            ProcessedLot.region_code,
+            ProcessedLot.lot_url,
+            ProcessedLot.source_url,
         )
         .select_from(ProcessedLot)
         .where(live)
-        .group_by(ProcessedLot.category, ProcessedLot.property_type)
-    ).mappings().all()
+    )
 
-    counts = {
-        field: {
-            "applicable_fields": 0,
-            "present": 0,
-            "applicable_missing": 0,
-            "not_applicable": 0,
-            "unknown_applicability": 0,
-            "invalid": 0,
-        }
-        for field in _FIELD_LABELS_RU
+    counts: dict[str, FieldCounts] = {
+        field: _empty_counts() for field in _FIELD_LABELS_RU
+    }
+    legacy_counts = {
+        "missing_address": 0,
+        "missing_cadastre": 0,
+        "missing_price": 0,
+        "unknown_status": 0,
+        "missing_region": 0,
+        "missing_url": 0,
+        "non_positive_price": 0,
     }
     population = 0
 
+    rows = session.execute(statement).mappings().yield_per(1000)
     for row in rows:
-        group_size = int(row["population"] or 0)
-        population += group_size
+        population += 1
+        category = row["category"]
+        property_type = row["property_type"]
+
+        states: dict[str, tuple[str, int, int]] = {}
+        address_state, address_invalid_values = _address_state(row["address"])
+        cadastre_state, cadastre_invalid_values, cadastre_partial = _cadastre_state(
+            row["cadastral_number"],
+            row["cadastral_numbers"],
+        )
+        price_state, price_invalid_values, price_partial = _price_state(
+            row["start_price"],
+            row["current_price"],
+        )
+        status_state, status_invalid_values = _status_state(row["auction_status"])
+        region_state, region_invalid_values = _region_state(row["region_code"])
+        url_state, url_invalid_values, url_partial = _url_state(
+            row["lot_url"],
+            row["source_url"],
+        )
+        states["address"] = (address_state, address_invalid_values, 0)
+        states["cadastre"] = (cadastre_state, cadastre_invalid_values, cadastre_partial)
+        states["price"] = (price_state, price_invalid_values, price_partial)
+        states["status"] = (status_state, status_invalid_values, 0)
+        states["region"] = (region_state, region_invalid_values, 0)
+        states["url"] = (url_state, url_invalid_values, url_partial)
+
         for field in _FIELD_LABELS_RU:
-            applicable = field_applicability(
-                row["category"],
-                row["property_type"],
-                field,
-            )
+            applicable = field_applicability(category, property_type, field)
             target = counts[field]
             if applicable is False:
-                target["not_applicable"] += group_size
+                target["not_applicable"] += 1
                 continue
             if applicable is None:
-                target["unknown_applicability"] += group_size
+                target["unknown_applicability"] += 1
                 continue
 
-            target["applicable_fields"] += group_size
-            present_count = int(row[f"{field}_present"] or 0)
-            invalid_count = int(row.get(f"{field}_invalid") or 0)
-            # Invalid takes precedence over present: a value exists, but it
-            # must not improve completeness.
-            invalid_count = min(invalid_count, present_count)
-            valid_present = max(0, present_count - invalid_count)
-            target["present"] += valid_present
-            target["invalid"] += invalid_count
-            target["applicable_missing"] += max(
-                0,
-                group_size - present_count,
-            )
+            target["applicable_fields"] += 1
+            state, invalid_values, partial_invalid = states[field]
+            target["invalid_values"] += invalid_values
+            target["partial_invalid"] += partial_invalid
+            if state == "present":
+                target["present"] += 1
+            elif state == "missing":
+                target["applicable_missing"] += 1
+            else:
+                target["invalid"] += 1
 
-    fields: dict[str, dict[str, Any]] = {}
+        # Preserve the legacy API's original per-lot counters and denominator.
+        if not _has_text(row["address"]):
+            legacy_counts["missing_address"] += 1
+        if not _has_text(row["cadastral_number"]):
+            legacy_counts["missing_cadastre"] += 1
+        if row["start_price"] is None and row["current_price"] is None:
+            legacy_counts["missing_price"] += 1
+        if row["auction_status"] is None or str(row["auction_status"]).strip().casefold() == "unknown":
+            legacy_counts["unknown_status"] += 1
+        if not _has_text(row["region_code"]):
+            legacy_counts["missing_region"] += 1
+        if not _has_text(row["lot_url"]) and not _has_text(row["source_url"]):
+            legacy_counts["missing_url"] += 1
+        if any(
+            value is not None and not _valid_price(value)
+            for value in (row["start_price"], row["current_price"])
+        ):
+            legacy_counts["non_positive_price"] += 1
+
+    fields: dict[str, FieldSummary] = {}
     for field, label in _FIELD_LABELS_RU.items():
         item = counts[field]
         denominator = item["applicable_fields"]
+        defect_count = (
+            item["applicable_missing"] + item["invalid"] + item["partial_invalid"]
+        )
         fields[field] = {
             "label_ru": label,
             **item,
             "completeness_percent": _percent(item["present"], denominator),
-            "defect_percent": _percent(
-                item["applicable_missing"] + item["invalid"],
-                denominator,
-            ),
+            "defect_percent": _percent(defect_count, denominator),
         }
 
-    totals = {
-        key: sum(item[key] for item in counts.values())
-        for key in (
-            "applicable_fields",
-            "present",
-            "applicable_missing",
-            "not_applicable",
-            "unknown_applicability",
-            "invalid",
-        )
+    totals: QualityTotals = {
+        "applicable_fields": sum(item["applicable_fields"] for item in counts.values()),
+        "present": sum(item["present"] for item in counts.values()),
+        "applicable_missing": sum(item["applicable_missing"] for item in counts.values()),
+        "not_applicable": sum(item["not_applicable"] for item in counts.values()),
+        "unknown_applicability": sum(item["unknown_applicability"] for item in counts.values()),
+        "invalid": sum(item["invalid"] for item in counts.values()),
+        "invalid_values": sum(item["invalid_values"] for item in counts.values()),
+        "partial_invalid": sum(item["partial_invalid"] for item in counts.values()),
+        "completeness_percent": None,
+        "defect_percent": None,
     }
+    total_defects = (
+        totals["applicable_missing"] + totals["invalid"] + totals["partial_invalid"]
+    )
     totals["completeness_percent"] = _percent(
         totals["present"],
         totals["applicable_fields"],
     )
-    totals["defect_percent"] = _percent(
-        totals["applicable_missing"] + totals["invalid"],
-        totals["applicable_fields"],
-    )
+    totals["defect_percent"] = _percent(total_defects, totals["applicable_fields"])
 
-    legacy = {
-        key: fields[field]["applicable_missing"]
-        for key, field in _LEGACY_FIELD_KEYS.items()
+    legacy_percentages = {
+        key: round(value / population * 100.0, 1) if population else 0.0
+        for key, value in legacy_counts.items()
     }
-    legacy["unknown_status"] = (
-        fields["status"]["applicable_missing"] + fields["status"]["invalid"]
-    )
-    legacy["non_positive_price"] = fields["price"]["invalid"]
-    percentages = {
-        key: fields[field]["defect_percent"]
-        for key, field in _LEGACY_FIELD_KEYS.items()
-    }
-    percentages["non_positive_price"] = _percent(
-        fields["price"]["invalid"],
-        fields["price"]["applicable_fields"],
-    )
 
     return {
         "population": population,
@@ -267,20 +411,19 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
         "fields": fields,
         "totals": totals,
         "completeness_percent": totals["completeness_percent"],
-        "missing_address": legacy["missing_address"],
-        "missing_cadastre": legacy["missing_cadastre"],
-        "missing_price": legacy["missing_price"],
-        "unknown_status": legacy["unknown_status"],
-        "missing_region": legacy["missing_region"],
-        "missing_url": legacy["missing_url"],
-        "non_positive_price": legacy["non_positive_price"],
-        "percentages": percentages,
+        "defect_percent": totals["defect_percent"],
+        **legacy_counts,
+        "percentages": legacy_percentages,
         "policy_description_ru": (
-            "Адрес и кадастровый номер обязательны для известных категорий "
-            "недвижимости; для транспорта, оборудования и прав требования они "
-            "не применяются. Для смешанных и неизвестных категорий применимость "
-            "остаётся неизвестной. Цена, регион, статус и ссылка обязательны "
-            "для всех текущих лотов: в схеме нет проверяемого признака процедуры "
-            "без цены, поэтому автоматически исключать цену из расчёта нельзя."
+            "Полнота считается как доля лотов с валидным значением среди применимых "
+            "полей. Адрес и кадастровый номер обязательны для известных категорий "
+            "недвижимости; для транспорта, оборудования и прав требования они не "
+            "применяются. Для смешанных и неизвестных категорий применимость "
+            "показывается отдельно. Цена считается заполненной, если хотя бы одна "
+            "из start_price/current_price положительна; ошибочное второе значение "
+            "учитывается отдельно и не обнуляет корректную цену. Некорректные "
+            "значения URL, кадастрового номера, региона, адреса и статуса учитываются "
+            "как Invalid. Цена, регион, статус и ссылка обязательны для всех текущих "
+            "лотов: схема не содержит подтверждённого признака процедуры без цены."
         ),
     }
