@@ -493,3 +493,43 @@ def test_manifest_verification_does_not_block_reliability_handler(monkeypatch) -
         time.sleep(0.01)
     assert next_result["checked"] is True
     assert len(calls) == 2
+
+
+def test_database_api_map_does_not_require_s3_manifest(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr("bankrotai.services.reliability.get_settings", lambda: SimpleNamespace(map_object_store_enabled=False, api_read_only=False))
+    monkeypatch.setattr(
+        "bankrotai.services.reliability.reliability_sources",
+        lambda session: {
+            "generated_at": utc_now().isoformat(), "configured_total": 0,
+            "registered_total": 0, "monitored_total": 0, "paused_total": 0,
+            "healthy": 0, "degraded": 0, "failed": 0, "not_checked": 0, "items": [],
+        },
+    )
+    monkeypatch.setattr("bankrotai.services.reliability.geocoding_progress", lambda session: {"paused": False, "percent": 100.0})
+    monkeypatch.setattr("bankrotai.services.reliability.operations_host_status", lambda session: {"backup_healthy": True, "runner_healthy": True, "disk": {"free_gb": 100.0}})
+    monkeypatch.setattr("bankrotai.services.reliability._current_quality", lambda session: {"population": 0, "percentages": {}})
+    monkeypatch.setattr(
+        "bankrotai.services.reliability._heavy_quality_bundle",
+        lambda session: (
+            {"integrity": {"source_without_processed": 0, "processed_without_source": 0, "current_dataset_count": 1, "tile_count_mismatches": 0}},
+            {
+                "ok": True,
+                "dataset": {"version": "test-r13", "status": "ready", "declared_point_count": 0, "published_at": utc_now()},
+                "point_count_matches": True, "tile_count_matches": True,
+                "missing_from_dataset_count": 0, "extra_in_dataset_count": 0,
+                "manifest": {"checked": True, "ok": True, "not_applicable": True, "mode": "database_api"},
+            },
+        ),
+    )
+    with Session(engine) as session:
+        summary = reliability_summary(session)
+
+    assert summary["map"]["ok"] is True
+    assert summary["map"]["delivery_status"] == "ok"
+    assert summary["map"]["delivery_mode"] == "database_api"
+    assert summary["map"]["public_ok"] is None
+    assert "Публичная доставка карты не проверена" not in summary["system"]["reasons"]

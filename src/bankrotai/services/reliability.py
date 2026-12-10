@@ -552,8 +552,9 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
         "date_invariants_by_source": date_quality.get("by_source"),
     }
     manifest = map_report.get("manifest") or {}
-    manifest_problem = manifest.get("checked") is True and manifest.get("ok") is not True
-    manifest_unchecked = manifest.get("checked") is not True
+    manifest_not_applicable = manifest.get("not_applicable") is True
+    manifest_problem = not manifest_not_applicable and manifest.get("checked") is True and manifest.get("ok") is not True
+    manifest_unchecked = not manifest_not_applicable and manifest.get("checked") is not True
     verification_pending = bool(map_report.get("verification_pending"))
     verification_stale = bool(map_report.get("verification_stale"))
     verification_error = bool(map_report.get("verification_error"))
@@ -632,7 +633,9 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     status = "incident" if incident else "degraded" if degraded else "ok"
 
     dataset = map_report.get("dataset") or {}
-    delivery_ok = not map_critical and not verification_pending and bool(map_report.get("ok")) and manifest.get("checked") is True and manifest.get("ok") is True
+    delivery_ok = not map_critical and not verification_pending and bool(map_report.get("ok")) and (
+        manifest_not_applicable or (manifest.get("checked") is True and manifest.get("ok") is True)
+    )
     dataset_ok = (
         dataset.get("status") == "ready"
         and map_report.get("point_count_matches") is True
@@ -663,10 +666,11 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
             "checked_at": map_report.get("checked_at"),
             "ok": delivery_ok,
             "delivery_status": delivery_status,
+            "delivery_mode": "database_api" if manifest_not_applicable else "public_object_store",
             "db_ok": integrity["current_dataset_count"] == 1,
             "dataset_ok": dataset_ok,
-            "s3_manifest_ok": manifest.get("ok") if manifest.get("checked") else None,
-            "public_ok": manifest.get("ok") if manifest.get("checked") else None,
+            "s3_manifest_ok": None if manifest_not_applicable else manifest.get("ok") if manifest.get("checked") else None,
+            "public_ok": None if manifest_not_applicable else manifest.get("ok") if manifest.get("checked") else None,
             "mismatch_counts": {
                 "missing": int(map_report.get("missing_from_dataset_count") or 0),
                 "extra": int(map_report.get("extra_in_dataset_count") or 0),

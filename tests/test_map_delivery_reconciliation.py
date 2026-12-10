@@ -141,7 +141,12 @@ def test_map_delivery_reconciliation_matches_db_and_dataset() -> None:
     assert report["extra_in_dataset_count"] == 0
     assert report["point_count_matches"] is True
     assert report["tile_count_matches"] is True
-    assert report["manifest"] == {"checked": False, "ok": None}
+    assert report["manifest"] == {
+        "checked": True,
+        "ok": True,
+        "not_applicable": True,
+        "mode": "database_api",
+    }
 
 
 def test_map_delivery_reconciliation_exposes_missing_eligible_lot() -> None:
