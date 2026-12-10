@@ -63,7 +63,7 @@ def test_configuration_alone_does_not_promote_source_to_production():
     assert result["readiness_stage"] == "discovered"
     assert result["readiness_evidence"]["production_enabled"]["configured"] is True
     assert result["readiness_evidence"]["production_enabled"]["verified"] is False
-    assert "production acceptance" in result["readiness_reason"]
+    assert "приёмки боевого развёртывания" in result["readiness_reason"]
 
 
 def test_complete_source_run_proves_catalogue_stage_only():
