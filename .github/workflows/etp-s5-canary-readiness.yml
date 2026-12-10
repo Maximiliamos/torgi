@@ -6,9 +6,7 @@ on:
     # again when that exact-SHA workflow completes instead of leaving a race.
     workflows:
       - "P11 production acceptance"
-      - "Public WEB smoke"
       - "Production functional reliability"
-      - "Deploy WEB and API to REG.RU"
     types: [completed]
 
 permissions:
