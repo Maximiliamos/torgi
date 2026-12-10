@@ -478,6 +478,7 @@ def record_source_outcome(
         if should_open
         else None
     )
+    open_until: datetime | None
     if existing_circuit_open and existing_open_until is not None:
         open_until = max(existing_open_until, candidate_open_until or existing_open_until)
     else:
