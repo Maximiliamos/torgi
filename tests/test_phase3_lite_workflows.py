@@ -82,7 +82,12 @@ def test_phase3_workflows_schedule_health_and_restore_drills_with_deduplicated_a
     assert "wait-map-retention:" in backup
     assert "P2 production maintenance" in backup
     assert "Wait for map retention on the same main revision" in backup
-    assert "needs: wait-map-retention" in backup
+    assert "outputs:" in backup
+    assert "safe_guard_blocked" in backup
+    assert "Refuse production redeploy while nationwide ingestion is active" in backup
+    assert "needs: [wait-home-deploy, wait-map-retention]" in backup
+    assert "needs.wait-map-retention.result == 'success' || needs.wait-home-deploy.outputs.safe_guard_blocked == 'true'" in backup
+    assert "if: needs.wait-home-deploy.outputs.safe_guard_blocked != 'true'" in backup
 
     full_reconcile = (ROOT / ".github" / "workflows" / "phase3-lite-full-reconcile.yml").read_text(encoding="utf-8")
     home_deploy = (ROOT / ".github" / "workflows" / "home-secondary-deploy.yml").read_text(encoding="utf-8")
