@@ -533,3 +533,69 @@ def test_database_api_map_does_not_require_s3_manifest(monkeypatch) -> None:
     assert summary["map"]["delivery_mode"] == "database_api"
     assert summary["map"]["public_ok"] is None
     assert "Публичная доставка карты не проверена" not in summary["system"]["reasons"]
+
+
+def test_current_quality_uses_applicability_aware_denominator() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all([
+            ProcessedLot(external_id="land", source="test", source_system="test",
+                title="Земля", description="", category="land", auction_status="active",
+                address=" ", cadastral_number=None, start_price=100, lot_url="https://source.test/1"),
+            ProcessedLot(external_id="car", source="test", source_system="test",
+                title="Автомобиль", description="", category="vehicle", auction_status="active",
+                address=None, cadastral_number=None, start_price=200, lot_url="https://source.test/2"),
+            ProcessedLot(external_id="unknown", source="test", source_system="test",
+                title="Неизвестный актив", description="", category="other", auction_status="active",
+                address=None, cadastral_number=None, start_price=300, lot_url="https://source.test/3"),
+        ])
+        session.commit()
+        quality = _current_quality(session)
+
+    assert quality["population"] == 3
+    assert quality["fields"]["address"]["applicable_fields"] == 1
+    assert quality["fields"]["address"]["applicable_missing"] == 1
+    assert quality["fields"]["address"]["not_applicable"] == 1
+    assert quality["fields"]["address"]["unknown_applicability"] == 1
+    assert quality["fields"]["cadastre"]["not_applicable"] == 1
+    assert quality["fields"]["cadastre"]["unknown_applicability"] == 1
+    assert quality["fields"]["address"]["completeness_percent"] == 0.0
+    assert quality["fields"]["address"]["defect_percent"] == 100.0
+    assert quality["totals"]["applicable_fields"] == 16
+
+
+def test_current_quality_zero_denominator_is_unknown_not_zero_percent() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(ProcessedLot(
+            external_id="unknown", source="test", source_system="test",
+            title="Неизвестный", description="", category="other", auction_status="active",
+            address=None, cadastral_number=None,
+        ))
+        session.commit()
+        quality = _current_quality(session)
+
+    assert quality["fields"]["address"]["applicable_fields"] == 0
+    assert quality["fields"]["address"]["completeness_percent"] is None
+    assert quality["completeness_percent"] is None
+
+
+def test_current_quality_invalid_price_does_not_count_as_present() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(ProcessedLot(
+            external_id="invalid-price", source="test", source_system="test",
+            title="Лот", description="", category="land", auction_status="active",
+            address="Адрес", cadastral_number="76:01:000000:1",
+            start_price=-10,
+        ))
+        session.commit()
+        quality = _current_quality(session)
+
+    assert quality["fields"]["price"]["present"] == 0
+    assert quality["fields"]["price"]["invalid"] == 1
+    assert quality["missing_price"] == 0
+    assert quality["non_positive_price"] == 1
