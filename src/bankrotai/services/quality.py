@@ -509,10 +509,20 @@ def map_delivery_reconciliation_report(
     point_count_matches = int(current.point_count or 0) == len(dataset_ids) == point_features
     tile_count_matches = int(current.tile_count or 0) == actual_tile_count
 
+    settings = get_settings()
     manifest: dict[str, Any] = {"checked": False, "ok": None}
-    if verify_public_manifest:
-        settings = get_settings()
-        if settings.map_object_store_enabled and current.version.endswith("-s3"):
+    if not settings.map_object_store_enabled:
+        # The public map is served by the database/API path in this deployment.
+        # An S3 manifest is not part of the delivery contract and must not be
+        # reported as a failed or pending delivery check.
+        manifest = {
+            "checked": True,
+            "ok": True,
+            "not_applicable": True,
+            "mode": "database_api",
+        }
+    elif verify_public_manifest:
+        if current.version.endswith("-s3"):
             try:
                 payload = _verify_public_manifest(settings, current.version)
                 manifest_ok = (

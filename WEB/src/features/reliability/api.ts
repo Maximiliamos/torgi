@@ -44,6 +44,7 @@ export type ReliabilitySummary = {
     checked_at?: string | null;
     ok: boolean;
     delivery_status?: "ok" | "degraded" | "failed" | "not_checked";
+    delivery_mode?: "database_api" | "public_object_store";
     db_ok?: boolean;
     dataset_ok?: boolean;
     s3_manifest_ok?: boolean | null;

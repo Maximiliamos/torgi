@@ -205,7 +205,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
       current_error: s.current_error?.slice(0, 300) || null,
     })),
     geo: geo ? { total: geo.total, geocoded: geo.geocoded, percent: geo.percent, actionable: geo.actionable_remaining, deferred_no_match: geo.deferred_no_match, deferred_validation: geo.deferred_validation, network_wait: geo.network_wait } : null,
-    map: map ? { dataset_version: map.dataset_version, point_count: map.point_count, ok: map.ok, published_at: map.published_at, checked_at: map.checked_at, delivery_status: map.delivery_status, db_ok: map.db_ok, dataset_ok: map.dataset_ok, s3_manifest_ok: map.s3_manifest_ok, public_ok: map.public_ok, point_count_matches: map.point_count_matches, tile_count_matches: map.tile_count_matches, mismatch: { missing: map.missing_from_dataset_count, extra: map.extra_in_dataset_count } } : null,
+    map: map ? { dataset_version: map.dataset_version, point_count: map.point_count, ok: map.ok, published_at: map.published_at, checked_at: map.checked_at, delivery_status: map.delivery_status, delivery_mode: map.delivery_mode, db_ok: map.db_ok, dataset_ok: map.dataset_ok, s3_manifest_ok: map.s3_manifest_ok, public_ok: map.public_ok, point_count_matches: map.point_count_matches, tile_count_matches: map.tile_count_matches, mismatch: { missing: map.missing_from_dataset_count, extra: map.extra_in_dataset_count } } : null,
     quality, integrity,
     infrastructure: host ? { disk_free_gb: host.disk?.free_gb, backup_age_hours: host.backup_age_hours, backup_healthy: host.backup_healthy, runner_age_seconds: host.runner_age_seconds, runner_diagnostic_healthy: host.runner_healthy } : null,
     journal: journal.map(item => ({ kind: item.kind, title: item.title, status: item.status, at: item.at })),
@@ -409,6 +409,7 @@ function InfrastructurePanel({ model }: { model: ReliabilityModel }) {
 function MapDeliveryPanel({ model }: { model: ReliabilityModel }) {
   const { integrity, map } = model;
   const failed = map?.delivery_status === "failed";
+  const manifestNotApplicable = map?.delivery_mode === "database_api";
   return <section className="rel-card" id="rel-map">
         <div className="rel-cardTitle"><h2><MapIcon size={19} />Карта: доставка и целостность</h2><span className={"rel-pill rel-pill--" + (map?.ok ? "ok" : failed ? "bad" : "warn")}>{map?.ok ? "Проверена" : failed ? "Ошибка доставки" : "Не подтверждена"}</span></div>
         {integrity?.checked === false && <p className="rel-footnote" role="status">{integrity.status === "error" ? "Сверка временно недоступна. Повтор запланирован автоматически." : integrity.status === "stale" ? "Показаны прошлые результаты. Сверка обновляется." : "Сверка выполняется в фоне. Результаты пока не подтверждены."}</p>}
@@ -416,7 +417,7 @@ function MapDeliveryPanel({ model }: { model: ReliabilityModel }) {
           {[
             ["База данных", integrity?.current_dataset_count === 1, "Текущих наборов: " + n(integrity?.current_dataset_count)],
             ["Набор карты", map?.dataset_status === "ready" && map?.point_count_matches === true && map?.tile_count_matches === true, "Версия: " + (map?.dataset_version || "нет")],
-            ["Публичный манифест", map?.public_manifest?.checked && map?.public_manifest?.ok === true, map?.public_manifest?.checked ? map.public_manifest.ok === true ? "Сверены версия и размеры" : "Проверка выявила ошибку" : "Проверка ожидается"],
+            ["Публичный манифест", manifestNotApplicable || (map?.public_manifest?.checked && map?.public_manifest?.ok === true), manifestNotApplicable ? "Не используется: карта выдаётся через API" : map?.public_manifest?.checked ? map.public_manifest.ok === true ? "Сверены версия и размеры" : "Проверка выявила ошибку" : "Проверка ожидается"],
             ["Согласованность", map?.ok, "Отсутствуют: " + n(map?.missing_from_dataset_count) + " · лишние: " + n(map?.extra_in_dataset_count)],
           ].map(([name, checked, detail]) => <div key={String(name)}><span>{checked ? <CheckCircle2 size={19} className="rel-textOk" /> : <XCircle size={19} className="rel-textWarn" />}</span><b>{name}</b><small>{detail}</small></div>)}
         </div>
