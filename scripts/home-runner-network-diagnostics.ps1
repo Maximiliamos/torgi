@@ -116,6 +116,7 @@ if ($latestLog) {
 $service = Get-Service -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like 'actions.runner*' -or $_.DisplayName -like '*GitHub Actions*' } |
     Select-Object -First 1
+$runnerServiceHealthy = [bool]($service -and $service.Status -eq 'Running')
 $listener = Get-Process Runner.Listener -ErrorAction SilentlyContinue | Select-Object -First 1
 $worker = Get-Process Runner.Worker -ErrorAction SilentlyContinue | Select-Object -First 1
 
@@ -135,7 +136,8 @@ $vpnHints = @(
 
 $result = [ordered]@{
     checked_at = (Get-Date).ToUniversalTime().ToString('o')
-    healthy = $failed.Count -eq 0
+    healthy = $failed.Count -eq 0 -and $runnerServiceHealthy
+    runner_service_healthy = $runnerServiceHealthy
     runner = [ordered]@{
         service_name = if ($service) { $service.Name } else { $null }
         service_status = if ($service) { [string]$service.Status } else { 'missing' }
@@ -179,4 +181,4 @@ if ($persistExitCode -ne 0) {
 }
 $global:LASTEXITCODE = 0
 
-if ($failed.Count -gt 0) { exit 2 }
+if ($failed.Count -gt 0 -or -not $runnerServiceHealthy) { exit 2 }
