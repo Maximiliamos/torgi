@@ -403,10 +403,24 @@ function GeoPanel({ model }: { model: ReliabilityModel }) {
 
 function DataQualityPanel({ model }: { model: ReliabilityModel }) {
   const { history, historyChecked, quality, qualityCounts } = model;
+  const fields = quality?.fields;
   return <section className="rel-card" id="rel-quality">
           <h2><Database size={19} />Полнота и качество данных</h2>
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
-          <div className="rel-kv">{qualityItems.map(([key, label, tone]) => <div key={key}><Dot tone={tone} />{label}<b>{n(qualityCounts[key])} <small>{quality?.percentages?.[key] == null ? "—" : pct(quality.percentages[key])}</small></b></div>)}</div>
+          {fields ? <>
+            <div className="rel-qualityIntro"><span>Общая полнота применимых полей</span><strong>{pct(quality?.completeness_percent)}</strong></div>
+            <div className="rel-kv">{Object.entries(fields).map(([key, item]) => <div key={key}><Dot tone={item.invalid || item.partial_invalid || item.applicable_missing ? "warn" : "neutral"} />{item.label_ru}<b>{n(item.present)} / {n(item.applicable_fields)} <small>полнота {pct(item.completeness_percent)} · дефектность {pct(item.defect_percent)}</small></b></div>)}</div>
+            <div className="rel-kv">
+              <div>Отсутствуют обязательные значения <b>{n(quality?.totals?.applicable_missing)}</b></div>
+              <div>Некорректные поля <b>{n(quality?.totals?.invalid)}</b></div>
+              <div>Некорректные значения <b>{n(quality?.totals?.invalid_values)}</b></div>
+              <div>Частично некорректные поля <b>{n(quality?.totals?.partial_invalid)}</b></div>
+              <div>Неприменимые поля <b>{n(quality?.totals?.not_applicable)}</b></div>
+              <div>Неизвестная применимость <b>{n(quality?.totals?.unknown_applicability)}</b></div>
+              <div>Доля дефектных полей <b>{pct(quality?.defect_percent)}</b></div>
+            </div>
+            <p className="rel-footnote">{quality.policy_description_ru}</p>
+          </> : <div className="rel-kv">{qualityItems.map(([key, label, tone]) => <div key={key}><Dot tone={tone} />{label}<b>{n(qualityCounts[key])} <small>{quality?.percentages?.[key] == null ? "—" : pct(quality.percentages[key])}</small></b></div>)}</div>}
           <details className="rel-history"><summary>Историческая база <ChevronDown size={15} /></summary>{historyChecked && history ? <div className="rel-kv"><div>Всего записей <b>{n(history.total_lots)}</b></div><div>Активные по статусу (история) <b>{n(history.active_lots)}</b></div><div>Архивные <b>{n(history.archived_lots)}</b></div><div>Дубликаты <b>{n(history.duplicate_lots)}</b></div><div>Исторические GEO-снимки <b>{n(history.geocoded_lots)}</b></div></div> : <p>Историческая проверка недоступна</p>}</details>
           <p className="rel-footnote">Проценты рассчитаны только от текущей рабочей выборки. Историческая база не влияет на этот знаменатель.</p>
         </section>;
