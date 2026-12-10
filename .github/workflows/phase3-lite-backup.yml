@@ -60,7 +60,7 @@ jobs:
                   -H "Authorization: Bearer $GH_TOKEN" \
                   -H 'Accept: application/vnd.github+json' \
                   "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
-                safe_guard="$(printf '%s' "$jobs_json" | python -c 'import json,sys; d=json.load(sys.stdin); guard="Refuse production redeploy while nationwide ingestion is active"; print("true" if any(s.get("name")==guard and s.get("conclusion")=="failure" for j in d.get("jobs", []) for s in j.get("steps", [])) else "false")')"
+                safe_guard="$(printf '%s' "$jobs_json" | python -c 'import json,sys; d=json.load(sys.stdin); guard="Refuse production redeploy while nationwide ingestion is active"; failed=[s for j in d.get("jobs", []) for s in j.get("steps", []) if s.get("conclusion")=="failure"]; print("true" if len(failed)==1 and failed[0].get("name")==guard else "false")')"
                 if [ "$safe_guard" = "true" ]; then
                   echo "safe_guard_blocked=true" >> "$GITHUB_OUTPUT"
                   echo "Home deploy was blocked only by the active-ingestion safety guard; proceeding with read-only backup/restore verification against the unchanged database schema."
