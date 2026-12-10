@@ -28,8 +28,8 @@ const labels: Record<string, string> = {
   half_open: "Проверка восстановления", network_wait: "Ожидание сети", complete: "Полный снимок",
   previous_complete: "Есть предыдущий полный снимок", incomplete: "Неполная попытка",
   not_attempted: "Не запускался", retired: "Выведен из эксплуатации",
-  manual_pause: "Ручная пауза", global_circuit_cooldown: "Общий сетевой cooldown",
-  source_circuit_cooldown: "Cooldown источника", retry_cooldown: "Ожидание повтора",
+  manual_pause: "Ручная пауза", global_circuit_cooldown: "Общая сетевая защитная пауза",
+  source_circuit_cooldown: "Защитная пауза источника", retry_cooldown: "Ожидание повтора",
   access_guard_unavailable: "Проверка доступа недоступна", access_limited: "Доступ ограничен",
 };
 export const statusLabel = (status: string | null | undefined) => status ? labels[status] || "Неизвестно" : "Нет данных";
