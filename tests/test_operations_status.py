@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from bankrotai.db import Base
 from bankrotai.services.operations_status import operations_host_status, record_operations_snapshot
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_operations_host_status_combines_disk_backup_and_runner_snapshots() -> None:
@@ -88,3 +92,14 @@ def test_operations_host_status_marks_stale_or_low_headroom_snapshots_unhealthy(
     assert status["disk"]["healthy"] is False
     assert status["backup_healthy"] is False
     assert status["runner_healthy"] is False
+
+
+def test_home_runner_diagnostics_runs_after_home_deploy_and_on_schedule() -> None:
+    workflow = (
+        ROOT / ".github" / "workflows" / "home-runner-network-diagnostics.yml"
+    ).read_text(encoding="utf-8")
+    assert "cron: '13,43 * * * *'" in workflow
+    assert "workflow_run:" in workflow
+    assert "Deploy home secondary origin" in workflow
+    assert "types: [completed]" in workflow
+    assert "runs-on: [self-hosted, Windows, X64, bankrotai-home]" in workflow
