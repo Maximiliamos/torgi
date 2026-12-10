@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import select, text
 
@@ -194,6 +195,25 @@ def _template(row: SourceLot) -> NormalizedLot:
         detail_level="search", raw_data={})
 
 
+def _lot_online_url_matches(url: object, external_id: str) -> bool:
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+        ids = parse_qs(parsed.query).get("product_id", [])
+    except ValueError:
+        return False
+    native_id = ids[0] if len(ids) == 1 else None
+    if native_id is None:
+        match = re.fullmatch(r"/lot/(\\d+)/?", parsed.path)
+        native_id = match.group(1) if match else None
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "catalog.lot-online.ru"
+        and native_id == external_id.removeprefix("lot-online:")
+    )
+
+
 async def fetch_dates(
     connector,
     row: SourceLot,
@@ -250,6 +270,21 @@ async def fetch_dates(
         lot = await connector.fetch_lot(row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
+    if row.source_system == "lot-online.ru":
+        raw = lot.raw_data or {}
+        stored_url = row.source_url or row.lot_url
+        if (
+            not row.external_id.startswith("lot-online:")
+            or raw.get("detail_identity_verified") is not True
+            or raw.get("detail_external_id") != row.external_id
+            or raw.get("requested_url") != stored_url
+            or not _lot_online_url_matches(stored_url, row.external_id)
+            or not _lot_online_url_matches(raw.get("url"), row.external_id)
+        ):
+            raise ValueError("Lot-online exact publication URL or detail identity evidence mismatch")
+        fingerprint = raw.get("detail_schema_fingerprint")
+        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+            raise ValueError("Lot-online detail schema fingerprint is missing or invalid")
     return lot
 
 
@@ -272,8 +307,11 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raise ValueError("Source application interval is inverted")
     # This digest binds the parsed, exact-source date observation, not an
     # unrelated whole-page response or another publication of the same asset.
+    schema_fingerprint = (detail.raw_data or {}).get("detail_schema_fingerprint")
     evidence = {"source_system": row.source_system, "external_id": row.external_id,
                 "observed": {k: v.isoformat() for k, v in observed.items()}}
+    if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
+        evidence["schema_fingerprint"] = schema_fingerprint
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
     proofs = dict(raw.get("verified_source_fields") or {})
     previous_proofs = {field: proofs.get(field) for field in observed}
@@ -294,6 +332,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
                     "status": outcome, "outcome": outcome, "outcome_version": 1,
                     "observed_fields": sorted(observed), "sha256": digest,
                     "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
+    if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
+        raw[RECEIPT]["schema_fingerprint"] = schema_fingerprint
     row.raw_data = raw
     log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
                {"source_lot_id": row.id, "run_id": run_id, "changes": changes, "observed_fields": sorted(observed),
