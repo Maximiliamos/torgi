@@ -44,6 +44,35 @@ The `paused` and `retired` states are explicit lifecycle overrides.
 | 21 | `zakazrf.ru` | `table_lots` | Public per-lot table strategy is implemented. |
 | 22 | `utpl.ru` | `table_lots` | Public per-lot table strategy is implemented. |
 
+## Last retained live survey evidence
+
+The latest scheduled run found in GitHub Actions is [ETP 22-source read-only inventory #47827180523](https://github.com/Maximiliamos/torgi/actions/runs/47827180523), completed 7 December 2026 on main SHA
+`983b35c0b713837ee5f72a0fb358b79766310b98`.
+
+The run successfully probed 22 of 22 profiles. Its retained artifact is
+`etp-22-source-readonly-inventory`, artifact ID `16062902078`, SHA-256
+`85869121b655fda76df9ac965c43bd4ce0f4a50dff33aa4d0924ba2345bc5e61`.
+
+| Survey outcome | Sources | Count |
+|---|---|---:|
+| Existing connector; this survey did not assess it | M-ETS, Lot-online | 2 |
+| Candidates found; detail identity not verified | NISTP (4), ETPU (5), Centerr (5), ZakazRF (5), UTPL (3) | 5 |
+| No public catalogue contract established by this survey | Roseltorg, Sberbank-AST, Ausib, uTender, Electro-torgi | 5 |
+| No matches or changed HTML/filter contract | CDTRF, Alfalot, Fabrikant, ARBbitLot, SistemaTorg, Aukcioncenter, Vertrades, RUS-On | 8 |
+| Blocked or parser error | RTS-Tender (HTTPError), ETP-Profit (EtpCatalogError) | 2 |
+
+The five candidate sources yielded 22 candidate rows in total. These are
+unverified catalogue candidates, not verified detail pages or importable lots.
+The artifact explicitly records `detail_verified=false`,
+`pagination_verified=false`, `production_database_writes=0`,
+`archival_allowed=false` and `map_publication=false`.
+
+This survey is bounded first-page evidence, not a complete source run. It does
+not promote any source to `catalogue_verified`. It is also four days older than
+this assignment; no newer 22-source survey artifact on the current PR SHA was
+available during this pass. The old report is retained as historical evidence,
+not represented as current live availability.
+
 ## Scheduling and duplication boundaries
 
 - `PROFILES` contains exactly 22 unique `source_id` values.
