@@ -534,7 +534,7 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
 
     operational_integrity = operational.get("integrity") or {}
     date_quality = operational.get("source_date_quality") or {}
-    integrity = {
+    integrity: dict[str, Any] = {
         "source_without_processed": int(operational_integrity.get("source_without_processed") or 0),
         "processed_without_source": int(operational_integrity.get("processed_without_source") or 0),
         "current_dataset_count": int(operational_integrity.get("current_dataset_count") or 0),
