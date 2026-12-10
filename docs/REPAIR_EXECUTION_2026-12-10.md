@@ -63,10 +63,10 @@
 ## Текущий baseline
 
 - Репозиторий: `Maximiliamos/torgi`
-- Main SHA на начало этого прохода: `cd2955910eaa74a0b42065fb7c4bc605c5c7ab4c`
+- Исторический Main SHA на начало прохода 10.12: `cd2955910eaa74a0b42065fb7c4bc605c5c7ab4c`. Последний проверенный Main SHA на 11.12: `d9b52adcaffff96f24af932f07d89a36feefd15d`.
 - Последний deployment на момент записи: Home deploy для SHA `cd2955910eaa74a0b42065fb7c4bc605c5c7ab4c` завершился `failure` из-за единственного safety guard: `Refuse production redeploy while nationwide ingestion is active`. Это штатная защита от прерывания активного импорта, а не ошибка Docker.
-- Backup run #101 (Actions run `48626594120`) распознал именно этот guard и безопасно перешёл к read-only backup/restore. Docker preflight и проверка свободного места успешны; на момент последней проверки шаг `Create verified backup and keep only the newest pair` ещё выполнялся; очистка C: backup roots ещё не запускалась.
-- После merge PR #1376 запущен новый deployment SHA `01dc52d92bfdf6197bcffc05502bb5923691ac7a`: Home deploy ожидает runner, Cloudflare и REG.RU проходят свои jobs; production reliability выполняется. Downstream acceptance для этого SHA пока не подтверждён.
+- Backup run #101 (Actions run `48626594120`) распознал именно этот guard и безопасно выполнил read-only backup/restore. Backup job завершился success; isolated restore, checksum и очистка superseded C: roots после проверки завершились успешно. Подробные доказательства — в ERR-20261210-001 и статусной сверке 11.12.
+- Deployment SHA `01dc52d92bfdf6197bcffc05502bb5923691ac7a` был промежуточным запуском после merge PR #1376. Последний проверенный deployment для актуального main SHA `d9b52adcaffff96f24af932f07d89a36feefd15d` остановлен safety guard активного импорта; downstream acceptance для актуального SHA не подтверждён.
 - PR #1374 уже в main: порядок acceptance изменён на REG.RU → Public WEB smoke → Production functional reliability → финальные acceptance gates. На SHA `cd2955910eaa74a0b42065fb7c4bc605c5c7ab4c` downstream runs вновь завершились `skipped`; полного end-to-end доказательства пока нет.
 
 ## Реестр ошибок и решений
@@ -76,7 +76,7 @@
 - Симптом: предыдущие Phase 3 backup runs падали; run #100 остановился на ожидании Home deploy.
 - Установленная причина run #100: Home deployment был заблокирован единственным guard активного общероссийского импорта. Run #101 безопасно выполнил read-only backup/restore. Текущий активный run ID `381549cc-fd80-461c-a3db-d289e168e370` ещё работал на момент снимка; deploy fail-closed сохраняется.
 - Изменение в main: backup workflow теперь допускает read-only backup/restore после deploy, если единственный failure Home deploy — именно этот safety guard. Другие причины deployment failure по-прежнему блокируют backup.
-- Текущая проверка: run #101 прошёл wait-home-deploy; Docker preflight и проверка свободного места успешны; isolated pg_dump/restore ещё выполняется.
+- Проверка завершена: run #101 прошёл wait-home-deploy, Docker preflight и проверку свободного места; dump 1,186,150,250 bytes восстановлен в изолированный PostgreSQL; schema/encoding/critical row counts совпали с pre-dump snapshot; SHA-256 проверен; `restore_verification=passed`.
 - Статус: PROD_VERIFIED — Backup #101 (`48626594120`) завершился success. `restore_verification=passed`; source/restored schema `4ef5a6b7c8d9`; UTF8/en_US.utf8 совпадают; restored row counts совпали со снимком до pg_dump; SHA-256 `6656be05551ae2b62cf3fe878e36d3303359b1fbe04f4914fba83bb80d9a7131`; D: dump 1,186,150,250 bytes. C: legacy roots удалены только после restore+checksum. Map storage anomaly=false.
 - Safety: запрещено удалять старые backup roots без подтверждённого `restore_verification=passed` и совпадения SHA-256.
 
@@ -85,7 +85,7 @@
 - Симптом: workflow имел schedule, но не было диагностического запуска в актуальной Actions-истории.
 - Исправление предложено PR #1380: добавлен trigger `workflow_run` после завершения `Deploy home secondary origin`, schedule и manual trigger сохранены; добавлен regression test.
 - PR #1380 объединён коммитом `de4915fd8ccbbf2d175c91c04dad7455ed84e3c1`; CI прошёл 9/9. После Home deploy завершился runner diagnostics run `48629832738`: `healthy=true`, service `Running`, failed endpoints `0`, route interference `false`; snapshot записан.
-- Статус: FIX_IN_PR — CI выполняется; требуется merge и подтверждение нового runner snapshot в Reliability.
+- Статус: `PROD_VERIFIED` для триггера и snapshot run #3 [48630867978](https://github.com/Maximiliamos/torgi/actions/runs/48630867978): service Running, endpoints healthy, failed endpoints 0, snapshot persisted. Отдельный дефект сериализации source IP выявлен в run #3 и исправляется PR #1387; post-fix production snapshot ожидает merge/deployment.
 
 ### ERR-20261210-003 — Ложное S3-предупреждение при DB/API delivery
 - Приоритет: P0 Reliability
@@ -166,9 +166,9 @@
 
 ## Правила дальнейшего выполнения
 
-1. Сначала дождаться завершения run #101 и проверить metadata, restore verification, schema, counts и checksum.
-2. Не очищать старые backup roots, пока все проверки backup не успешны.
-3. Довести PR #1376 и #1380 до полного CI green, merge и подтверждения в production.
+1. Backup #101 уже прошёл metadata, isolated restore, schema, counts и checksum; повторно проверять наличие файла на D: можно только отдельным безопасным read-only run.
+2. Не очищать backup roots без нового restore-verified backup и совпадения SHA-256.
+3. PR #1376 и #1380 уже merged и CI-green; требуется post-deployment подтверждение на актуальном exact SHA.
 4. После безопасного Home deploy получить свежие Reliability, P16, queue v4, source inventory, GEO и acceptance artifacts на одном exact SHA.
 5. Для каждого source/date defect сохранять первичный URL, observed_at, receipt и outcome.
 6. Все массовые записи выполнять только после проверенного backup, dry-run, bounded batch и rollback plan.
