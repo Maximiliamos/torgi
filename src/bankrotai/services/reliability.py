@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from bankrotai import __version__
 from bankrotai.core import get_settings
-from bankrotai.db import AppSetting, MapDataset, ProcessedLot, SCHEMA_REVISION, utc_now
+from bankrotai.db import AppSetting, MapDataset, ProcessedLot, SCHEMA_REVISION, SourceHealthState, utc_now
 from bankrotai.services.geo_backfill import geocoding_progress
 from bankrotai.services.operations_status import operations_host_status
 from bankrotai.services.quality import (
@@ -319,7 +319,7 @@ def _source_status(item: Any, *, paused: bool = False, retry_overdue: bool = Fal
     return "not_checked"
 
 
-def reliability_sources(session: Session) -> dict[str, Any]:
+def _legacy_reliability_sources(session: Session) -> dict[str, Any]:
     from bankrotai.services.ingestion import default_source_specs
     from bankrotai.connectors.registry import connector_registry
     configured = {spec.source_id for spec in default_source_specs()}
@@ -433,6 +433,100 @@ def reliability_sources(session: Session) -> dict[str, Any]:
         "items": rows,
     }
 
+
+
+def reliability_sources(session: Session) -> dict[str, Any]:
+    """Augment operational history with the complete 22-source inventory and evidence stages."""
+    from bankrotai.services.ingestion import default_source_specs
+    from bankrotai.connectors.registry import connector_registry
+    from bankrotai.connectors.registry.direct_etp_catalogue import PROFILES
+    from bankrotai.services.source_readiness import STAGES, build_source_readiness
+
+    result = _legacy_reliability_sources(session)
+    rows = {row["canonical_id"]: row for row in result["items"]}
+    configured = {spec.source_id for spec in default_source_specs()}
+    registered = set(connector_registry.source_ids())
+    inventory = {profile.source_id for profile in PROFILES}
+    settings = session.scalars(
+        select(AppSetting).where(
+            or_(AppSetting.key.like("source_paused:%"), AppSetting.key.like("source_retired:%"))
+        )
+    ).all()
+    paused = {
+        _canonical_source(str(row.key).removeprefix("source_paused:"))
+        for row in settings if row.key.startswith("source_paused:")
+        and str(row.value or "").strip().casefold() in {"1","true","yes","on"}
+    }
+    retired = {
+        _canonical_source(str(row.key).removeprefix("source_retired:"))
+        for row in settings if row.key.startswith("source_retired:")
+        and str(row.value or "").strip().casefold() in {"1","true","yes","on"}
+    }
+    states = {
+        row.source_system: row
+        for row in session.scalars(select(SourceHealthState)).all()
+    }
+    for source_id in sorted(inventory | set(rows)):
+        row = rows.get(source_id)
+        state = states.get(source_id)
+        metadata = dict(state.metadata_json or {}) if state is not None else {}
+        if row is None:
+            row = {
+                "source_system": source_id, "canonical_id": source_id,
+                "display_name_ru": _SOURCE_DISPLAY_RU.get(source_id, source_id),
+                "aliases": [], "configured": source_id in configured,
+                "registered": source_id in registered, "historical_only": False,
+                "overall_status": "paused" if source_id in paused or source_id in retired else "not_checked",
+                "status": "not_checked", "items_seen": 0, "last_attempt_at": None,
+                "last_success_at": None, "last_complete_success_at": None,
+                "last_failure_at": None, "last_error": None, "last_error_category": None,
+                "current_error": None, "last_historical_error": None,
+                "freshness_status": "stale", "coverage_status": "missing",
+                "freshness_age_seconds": None, "complete_snapshot_age_seconds": None,
+                "last_complete_source_run": False, "last_pages_scanned": 0,
+                "last_items_inserted": 0, "last_items_updated": 0,
+                "last_items_unchanged": 0, "last_items_archived": 0,
+                "last_items_failed": 0, "retry_overdue": False,
+                "circuit_state": "closed", "next_retry_at": None,
+            }
+            result["items"].append(row)
+            rows[source_id] = row
+        row["discovered"] = source_id in inventory
+        row["configured"] = source_id in configured
+        row["registered"] = source_id in registered
+        row["paused"] = source_id in paused
+        row["retired"] = source_id in retired
+        row["scheduled"] = source_id in configured
+        row["effective_scheduled"] = source_id in configured and source_id not in paused | retired
+        row["last_attempt_status"] = row.get("status")
+        row["last_full_snapshot_at"] = row.get("last_complete_success_at")
+        last_status = str(row.get("status") or "")
+        row["snapshot_completeness_status"] = (
+            last_status if last_status in {"partial","failed","running","queued"}
+            else "complete" if row.get("last_complete_source_run")
+            else "previous_complete" if row.get("last_complete_success_at")
+            else "incomplete" if row.get("last_attempt_at") else "not_attempted"
+        )
+        row.update(build_source_readiness(
+            discovered=source_id in inventory, configured=source_id in configured,
+            registered=source_id in registered, paused=source_id in paused,
+            retired=source_id in retired,
+            last_complete_success_at=row.get("last_complete_success_at"),
+            metadata_json=metadata,
+        ))
+    inventory_rows = [row for row in result["items"] if row.get("discovered")]
+    result["inventory_total"] = len(inventory)
+    result["inventory_configured_total"] = sum(bool(row.get("configured")) for row in inventory_rows)
+    result["inventory_registered_total"] = sum(bool(row.get("registered")) for row in inventory_rows)
+    result["inventory_paused_total"] = sum(bool(row.get("paused")) for row in inventory_rows)
+    result["inventory_retired_total"] = sum(bool(row.get("retired")) for row in inventory_rows)
+    result["inventory_not_checked"] = sum(row.get("overall_status") == "not_checked" for row in inventory_rows)
+    result["readiness_stage_counts"] = {
+        stage: sum(row.get("readiness_stage") == stage for row in inventory_rows)
+        for stage in STAGES
+    }
+    result["monitored_total"] = len(result["items"])
+    return result
 
 def _current_quality(session: Session) -> dict[str, Any]:
     live = (
