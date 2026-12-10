@@ -450,6 +450,16 @@ def test_fetch_dates_marks_exactly_one_submission_after_identity_preflight():
     assert submitted == []
     assert connector.calls == ["215033-93"]
 
+    wrong_url = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-93",
+        lot_url="https://m-ets.ru/215033-94",
+        source_url="https://m-ets.ru/215033-94",
+    )
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(connector, wrong_url, on_submit=lambda: submitted.append(wrong_url.external_id)))
+    assert submitted == []
+
 
 @pytest.mark.parametrize(
     ("raw_update", "error"),
@@ -519,3 +529,65 @@ def test_lot_online_date_fetch_accepts_only_fingerprinted_exact_primary_detail()
     detail = asyncio.run(fetch_dates(Enricher(), row))
     assert detail.raw_data["detail_schema_fingerprint"] == "b" * 64
     assert detail.application_deadline == datetime(2026, 12, 15, 18)
+
+
+def test_torgi_russia_date_fetch_requires_exact_primary_url_before_submission():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://xn----etbpba5admdlad.xn--p1ai/lot/123456"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "torgi-russia:123456",
+        "torgi_russia_url": url,
+    }
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.auction_at = datetime(2026, 12, 16, 12)
+            return lot
+
+    row = SourceLot(
+        source_system="torgi-russia.ru",
+        external_id="torgi-russia:123456",
+        lot_url=url,
+        source_url=url,
+    )
+    submitted = []
+    detail = asyncio.run(fetch_dates(Enricher(), row, on_submit=lambda: submitted.append(row.external_id)))
+    assert detail.raw_data["detail_identity_verified"] is True
+    assert submitted == [row.external_id]
+
+    invalid = SourceLot(
+        source_system="torgi-russia.ru",
+        external_id="torgi-russia:123456",
+        lot_url="https://xn----etbpba5admdlad.xn--p1ai/lot/123457",
+        source_url="https://xn----etbpba5admdlad.xn--p1ai/lot/123457",
+    )
+    submitted.clear()
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(Enricher(), invalid, on_submit=lambda: submitted.append(invalid.external_id)))
+    assert submitted == []
+
+
+def test_lot_online_invalid_stored_url_is_rejected_before_request_submission():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            raise AssertionError("invalid stored URL must be rejected before detail fetch")
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url="https://catalog.lot-online.ru/lot/222",
+        source_url="https://catalog.lot-online.ru/lot/222",
+    )
+    submitted = []
+    with pytest.raises(ValueError, match="stored publication URL"):
+        asyncio.run(fetch_dates(Enricher(), row, on_submit=lambda: submitted.append(row.external_id)))
+    assert submitted == []
