@@ -188,7 +188,40 @@ def test_reliability_summary_reads_nested_operational_integrity(monkeypatch) -> 
     )
     monkeypatch.setattr(
         "bankrotai.services.reliability._current_quality",
-        lambda session: {"population": 1, "percentages": {}},
+        lambda session: {
+            "population": 1,
+            "percentages": {"missing_address": 0.0},
+            "policy_version": "2026-12-11.1",
+            "completeness_percent": 100.0,
+            "defect_percent": 0.0,
+            "fields": {
+                "address": {
+                    "label_ru": "Адрес",
+                    "applicable_fields": 1,
+                    "present": 1,
+                    "applicable_missing": 0,
+                    "not_applicable": 0,
+                    "unknown_applicability": 0,
+                    "invalid": 0,
+                    "invalid_values": 0,
+                    "partial_invalid": 0,
+                    "completeness_percent": 100.0,
+                    "defect_percent": 0.0,
+                }
+            },
+            "totals": {
+                "applicable_fields": 1,
+                "present": 1,
+                "applicable_missing": 0,
+                "not_applicable": 0,
+                "unknown_applicability": 0,
+                "invalid": 0,
+                "invalid_values": 0,
+                "partial_invalid": 0,
+                "completeness_percent": 100.0,
+                "defect_percent": 0.0,
+            },
+        },
     )
     monkeypatch.setattr(
         "bankrotai.services.reliability._heavy_quality_bundle",
@@ -236,6 +269,9 @@ def test_reliability_summary_reads_nested_operational_integrity(monkeypatch) -> 
     assert summary["map"]["public_ok"] is True
     assert summary["map"]["mismatch_counts"] == {"missing": 0, "extra": 0, "tile_count": 0}
     assert summary["data_quality"]["current_population"] == 1
+    assert summary["data_quality"]["policy_version"] == "2026-12-11.1"
+    assert summary["data_quality"]["fields"]["address"]["completeness_percent"] == 100.0
+    assert summary["data_quality"]["totals"]["invalid_values"] == 0
 
 
 def test_retry_overdue_requires_unexecuted_deadline() -> None:
