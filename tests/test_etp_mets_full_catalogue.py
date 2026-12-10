@@ -7,6 +7,7 @@ import pytest
 from bankrotai.connectors.registry.mets_public import APARTMENTS_URL
 from bankrotai.services.etp_mets_full_catalogue import (
     MetsCatalogueScanError,
+    probe_mets_first_middle_last,
     probe_mets_pages,
     run_two_independent_passes,
     scan_complete_mets_catalogue,
@@ -451,3 +452,41 @@ def test_first_middle_last_page_probe_reports_observed_count_and_duplicate_rate(
     assert report["duplicate_rate"] == 0.2
     assert report["production_database_writes"] == 0
     assert report["archival_allowed"] is False
+
+
+def test_first_middle_last_probe_derives_page_numbers_from_advertised_total():
+    pages = [
+        _html(1, ["244381-1", "244360-1"], total=9, next_page=2),
+        _html(1, ["244381-1", "244360-1"], total=9, next_page=2),
+        _html(3, ["244363-1", "244364-1"], total=9, next_page=4),
+        _html(5, ["244365-1"], total=9, next_page=None),
+    ]
+    session = _Session(pages)
+    report = probe_mets_first_middle_last(session)
+
+    assert report["page_numbers"] == [1, 3, 5]
+    assert report["first_page"] == 1
+    assert report["middle_page"] == 3
+    assert report["last_page"] == 5
+    assert report["advertised_total"] == 9
+    assert report["page_size"] == 2
+    assert report["pages_verified"] == 3
+    assert report["observed_sample_card_count"] == 5
+    assert report["observed_sample_unique_ids"] == 5
+    assert report["sample_duplicate_count"] == 0
+    assert report["sample_duplicate_rate"] == 0.0
+    assert report["first_middle_last_verified"] is True
+    assert report["selected_filters_verified"] is True
+    assert report["production_database_writes"] == 0
+    assert report["archival_allowed"] is False
+
+
+def test_first_middle_last_probe_rejects_duplicate_identity_between_sampled_pages():
+    pages = [
+        _html(1, ["244381-1", "244360-1"], total=9, next_page=2),
+        _html(1, ["244381-1", "244360-1"], total=9, next_page=2),
+        _html(3, ["244381-1", "244364-1"], total=9, next_page=4),
+        _html(5, ["244365-1"], total=9, next_page=None),
+    ]
+    with pytest.raises(MetsCatalogueScanError, match="duplicate lot identities"):
+        probe_mets_first_middle_last(_Session(pages))
