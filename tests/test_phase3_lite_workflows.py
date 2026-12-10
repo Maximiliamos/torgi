@@ -85,6 +85,7 @@ def test_phase3_workflows_schedule_health_and_restore_drills_with_deduplicated_a
     assert "outputs:" in backup
     assert "safe_guard_blocked" in backup
     assert "Refuse production redeploy while nationwide ingestion is active" in backup
+    assert "len(failed)==1" in backup
     assert 'IFS=\'|\' read -r run_id run_status run_conclusion' in backup
     assert "needs: [wait-home-deploy, wait-map-retention]" in backup
     assert "needs.wait-map-retention.result == 'success' || needs.wait-home-deploy.outputs.safe_guard_blocked == 'true'" in backup
