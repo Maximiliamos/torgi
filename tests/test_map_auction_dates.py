@@ -75,6 +75,10 @@ def test_provider_denial_stops_source_after_one_request_and_survives_next_wave()
     run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
     result=asyncio.run(service.run(run,specs))
     assert len(connector.calls)==1
+    source = result["sources"][0]
+    assert source["outcomes"]["submitted"] == 1
+    assert source["outcomes"]["accepted"] == 0
+    assert source["outcomes"]["source_access_error"] == 1
     assert result["failed_sources"]==["bidexpert.ru"] and not result["more_sources"]
     service=MapAuctionDateRefresh(factory,connector_factory=lambda _:connector,interval=0)
     run=service.create_run(triggered_by="test",trigger_type="auction_dates",total_sources=1)
@@ -129,16 +133,19 @@ def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
         row=s.scalar(select(SourceLot));p=s.get(ProcessedLot,row.processed_lot_id)
         p.current_geo_lat,p.current_geo_lon=55.5,37.5
         row.auction_at=datetime(2026,12,16,12)
+        row.auction_type = "Аукцион"
         row.raw_data={**row.raw_data,"ingestion_observed_at":"2026-12-01T00:00:00+00:00"}
         before=row.last_seen_at;s.commit()
         detail=make_lot(row.external_id,row.source_system)
         detail.application_deadline=datetime(2026,12,15,15)
+        detail.auction_type = "Публичное предложение"
         detail.start_price=1;detail.address="Different address"
         changes=apply_dates(s,source_id=row.id,detail=detail,fetched_at=now)
         s.commit();s.expire_all();row=s.get(SourceLot,row.id);p=s.get(ProcessedLot,p.id)
         assert set(changes)=={"application_deadline"}
         assert row.auction_at==datetime(2026,12,16,12)
         assert row.last_seen_at==before
+        assert row.auction_type == "Аукцион"
         assert row.raw_data["ingestion_observed_at"]=="2026-12-01T00:00:00+00:00"
         assert float(row.start_price)==500000
         assert (p.current_geo_lat,p.current_geo_lon)==(55.5,37.5)
@@ -318,6 +325,11 @@ def test_pause_activated_during_wave_stops_before_next_request():
     assert len(connector.calls) == 1
     assert result["status"] == "partial"
     assert result["sources"][0]["items_seen"] == 1
+    assert result["sources"][0]["outcomes"]["submitted"] == 1
+    assert result["sources"][0]["outcomes"]["accepted"] == 1
+    assert result["sources"][0]["outcomes"]["completed"] == 1
+    assert result["sources"][0]["outcomes"]["source_access_error"] == 1
+    assert result["sources"][0]["outcomes"]["not_attempted"] == 2
     assert not result["more_sources"]
 
 
@@ -333,9 +345,11 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
         RuntimeError("HTTP 403 provider refused access"),
         classify_source_error("HTTP 403 provider refused access"),
     ) == "source_access_error"
+    empty_failure = classify_source_error("M-ETS detail placeholder/interstitial")
+    assert empty_failure.operational is True  # Empty provider HTML is not a network outage.
     assert _date_refresh_error_outcome(
         RuntimeError("M-ETS detail placeholder/interstitial"),
-        classify_source_error("M-ETS detail placeholder/interstitial"),
+        empty_failure,
     ) == "detail_empty"
     assert _date_refresh_error_outcome(
         ValueError("requested detail identity mismatch"),
@@ -362,6 +376,7 @@ def test_date_refresh_partial_wave_is_not_reported_as_success():
     assert result["more_sources"] == ["bidexpert.ru"]
     source = result["sources"][0]
     assert source["status"] == "partial"
+    assert source["outcomes"]["submitted"] == 1
     assert source["outcomes"]["accepted"] == 1
     assert source["outcomes"]["completed"] == 1
     assert source["outcomes"]["not_attempted"] == 1
@@ -382,9 +397,34 @@ def test_empty_date_observation_is_explicitly_not_a_parser_success():
     run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
     result = asyncio.run(service.run(run, specs))
 
+    assert result["sources"][0]["outcomes"]["submitted"] == 1
     assert result["sources"][0]["outcomes"]["accepted"] == 1
     assert result["sources"][0]["outcomes"]["no_date_found"] == 1
     with factory() as session:
         row = session.scalar(select(SourceLot))
         assert row.raw_data[RECEIPT]["status"] == "no_date_found"
         assert row.raw_data[RECEIPT]["observed_fields"] == []
+
+
+def test_fetch_dates_marks_exactly_one_submission_after_identity_preflight():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    connector = FreshDetails(source="m-ets.ru")
+    row = SourceLot(source_system="m-ets.ru", external_id="m-ets.ru:215033-93")
+    submitted = []
+    detail = asyncio.run(fetch_dates(connector, row, on_submit=lambda: submitted.append(row.external_id)))
+
+    assert submitted == [row.external_id]
+    assert connector.calls == ["215033-93"]
+    assert detail.external_id == row.external_id
+
+    bad = SourceLot(
+        source_system="m-ets.ru",
+        external_id="m-ets.ru:215033-093",
+        raw_data={"primary_provider_external_id": "215033-94", "stored_id_spelling_verified": True},
+    )
+    submitted.clear()
+    with pytest.raises(ValueError, match="conflicts"):
+        asyncio.run(fetch_dates(connector, bad, on_submit=lambda: submitted.append(bad.external_id)))
+    assert submitted == []
+    assert connector.calls == ["215033-93"]
