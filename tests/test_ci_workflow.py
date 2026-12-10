@@ -39,11 +39,21 @@ def test_ubuntu_runner_mirrorlist_indirection_is_rewritten_to_https() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     # Ubuntu 26.04 uses mirror+file indirection; editing ubuntu.sources alone
     # leaves the selected regional mirror on HTTP.
-    assert workflow.count("if test -f /etc/apt/apt-mirrors.txt; then") == 3
+    assert workflow.count("if test -f /etc/apt/apt-mirrors.txt; then") == 1
     assert workflow.count(
         "sudo sed -i -E 's#http://#https://#g' /etc/apt/apt-mirrors.txt"
-    ) == 3
-    # The two apt_retry jobs update package indexes explicitly; the third
-    # Playwright dependency job invokes apt through install-deps instead.
-    # The mirror rewrite is asserted above for all three jobs.
+    ) == 1
+    # Only the Playwright dependency job still runs on the 26.04 image and
+    # needs the mirrorlist rewrite. Python/EGL jobs are pinned to 24.04.
 
+
+def test_python_test_jobs_use_stable_ubuntu_24_04_for_egl_dependency() -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    sqlite_job = workflow.split("  sqlite-tests:", 1)[1].split("  migration-tests:", 1)[0]
+    postgres_job = workflow.split("  postgres-tests:", 1)[1].split("  web:", 1)[0]
+    assert "runs-on: ubuntu-24.04" in sqlite_job
+    assert "runs-on: ubuntu-24.04" in postgres_job
+    assert "apt-get install -y libegl1" in sqlite_job
+    assert "apt-get install -y libegl1" in postgres_job
+    assert "apt-mirrors.txt" not in sqlite_job
+    assert "apt-mirrors.txt" not in postgres_job

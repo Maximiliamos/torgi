@@ -16,24 +16,24 @@
 ### ERR-20261210-001 — Неподтверждённый backup/restore drill
 - Приоритет: P0
 - Симптом: предыдущие Phase 3 backup runs падали; run #100 остановился на ожидании Home deploy.
-- Установленная причина run #100: Home deployment был заблокирован единственным guard активного общероссийского импорта. Это не доказывает причину прежнего падения собственно backup job.
+- Установленная причина run #100: Home deployment был заблокирован единственным guard активного общероссийского импорта. Run #101 безопасно выполнил read-only backup/restore. Текущий активный run ID `381549cc-fd80-461c-a3db-d289e168e370` ещё работал на момент снимка; deploy fail-closed сохраняется.
 - Изменение в main: backup workflow теперь допускает read-only backup/restore после deploy, если единственный failure Home deploy — именно этот safety guard. Другие причины deployment failure по-прежнему блокируют backup.
 - Текущая проверка: run #101 прошёл wait-home-deploy; Docker preflight и проверка свободного места успешны; isolated pg_dump/restore ещё выполняется.
-- Статус: OPEN — до успешного завершения restore и проверки metadata/checksum.
+- Статус: PROD_VERIFIED — Backup #101 (`48626594120`) завершился success. `restore_verification=passed`; source/restored schema `4ef5a6b7c8d9`; UTF8/en_US.utf8 совпадают; restored row counts совпали со снимком до pg_dump; SHA-256 `6656be05551ae2b62cf3fe878e36d3303359b1fbe04f4914fba83bb80d9a7131`; D: dump 1,186,150,250 bytes. C: legacy roots удалены только после restore+checksum. Map storage anomaly=false.
 - Safety: запрещено удалять старые backup roots без подтверждённого `restore_verification=passed` и совпадения SHA-256.
 
 ### ERR-20261210-002 — Runner diagnostics не запускалась после Home deploy
 - Приоритет: P0
 - Симптом: workflow имел schedule, но не было диагностического запуска в актуальной Actions-истории.
 - Исправление предложено PR #1380: добавлен trigger `workflow_run` после завершения `Deploy home secondary origin`, schedule и manual trigger сохранены; добавлен regression test.
-- PR #1380 перебазирован на актуальный main: head `37784ca356eb3e2319c216aeff0c2820a6e0ae74`; все 9 CI jobs прошли; PR объединён коммитом `de4915fd8ccbbf2d175c91c04dad7455ed84e3c1`. Production runner snapshot после merge ещё ожидается.
+- PR #1380 объединён коммитом `de4915fd8ccbbf2d175c91c04dad7455ed84e3c1`; CI прошёл 9/9. После Home deploy завершился runner diagnostics run `48629832738`: `healthy=true`, service `Running`, failed endpoints `0`, route interference `false`; snapshot записан.
 - Статус: FIX_IN_PR — CI выполняется; требуется merge и подтверждение нового runner snapshot в Reliability.
 
 ### ERR-20261210-003 — Ложное S3-предупреждение при DB/API delivery
 - Приоритет: P0 Reliability
 - Симптом: production использует `MAP_OBJECT_STORE_ENABLED=false`, карта выдаётся через DB/API, но Reliability трактовала непроверенный S3 manifest как дефект.
 - Исправление предложено PR #1376: явный `delivery_mode=database_api`, S3 manifest помечается `not_applicable`, `public_ok` остаётся null, UI объясняет, что manifest не используется. Для включённого object store fail-closed поведение сохранено.
-- PR #1376 перебазирован на актуальный main: head `c2a8154a9307c87edbda4cc511e17aa2e7c032c5`; затем объединён коммитом `01dc52d92bfdf6197bcffc05502bb5923691ac7a` после прохождения всех 9 CI jobs.
+- PR #1376 объединён коммитом `01dc52d92bfdf6197bcffc05502bb5923691ac7a` после 9/9 CI jobs. Production acceptance пока не завершена: Home deploy блокируется активным nationwide ingestion.
 - Предыдущий полный CI на предыдущем head прошёл все 9 jobs; новый CI после перебазирования выполняется.
 - Статус: MERGED — deployment для SHA `01dc52d92bfdf6197bcffc05502bb5923691ac7a` запущен; production-проверка ещё не завершена.
 
@@ -132,3 +132,15 @@
 - Симптом: P11 workflow объявлял push trigger, но job `wait-home-deploy` имел условие `if: github.event_name == 'workflow_dispatch'`; зависимый `accept` поэтому пропускался при каждом push.
 - Исправление предложено PR #1383: убрать временное условие с wait-job. На push он ожидает успешный Home deploy того же SHA; на manual dispatch wait-step пропускается, job завершается успешно. Restart drill остаётся ручным opt-in; push acceptance read-only.
 - Статус: FIX_IN_PR — CI ожидается; после merge проверить P11/S5 run graph.
+
+### ERR-20261210-018 — P11/S5 acceptance prerequisites были внутренне противоречивы
+- Приоритет: P0 acceptance
+- Симптомы: P11 push job был выключен условием workflow_dispatch-only; P11 map check всегда требовал S3 manifest несмотря на DB/API mode; S5 workflow verifier проверял Production reliability, но trigger list его не содержал.
+- Исправление включено в consolidated PR #1386: P11 push waits exact-SHA Home deploy; P11 map check calls `map_delivery_reconciliation_report` and respects `MAP_OBJECT_STORE_ENABLED`; S5 also triggers after Production reliability. Restart drill остаётся только ручным opt-in.
+- Статус: FIX_IN_PR — ждёт полного CI.
+
+### ERR-20261210-019 — Ubuntu 26.04 apt package index не содержит libegl1
+- Приоритет: P1 CI
+- Симптом: main run `48627948522` провалился до pytest, потому что apt cache не видел libegl1 после трёх update retries.
+- Исправление включено в PR #1386: SQLite и PostgreSQL jobs закреплены на Ubuntu 24.04; зависимости по-прежнему устанавливаются, тесты не пропускаются.
+- Статус: FIX_IN_PR — ждёт полного CI.
