@@ -190,7 +190,7 @@ describe("Reliability acceptance gaps", () => {
     expect(screen.getByText("Неприменимые поля")).toBeVisible();
     expect(screen.getByText("Некорректные значения")).toBeVisible();
     expect(screen.getByText("Доля дефектных полей")).toBeVisible();
-    expect(screen.getByText(/дефектность/)).toBeVisible();
+    expect(screen.getAllByText(/дефектность/)).toHaveLength(2);
   });
 
 });
