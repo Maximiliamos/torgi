@@ -202,3 +202,7 @@
 - Симптом: main run `48627948522` провалился до pytest, потому что apt cache не видел libegl1 после трёх update retries.
 - Исправление включено в PR #1386: SQLite и PostgreSQL jobs закреплены на Ubuntu 24.04; зависимости по-прежнему устанавливаются, тесты не пропускаются.
 - Статус: FIX_IN_PR — ждёт полного CI.
+
+## Integration snapshot — 11.12.2026
+All six original PR heads passed their full standalone CI: #1386 (b6204de, #5559), #1387 (11364bf, #5537), #1388 (c6c7f34, #5567), #1389 (83bfabf, #5639), #1390 (d134b5b, #5590), #1391 (ad77293, #5599). The integration branch combines all six heads and resolves their four shared-file overlaps against the common main baseline. It additionally separates empty detail from circuit failures, requires registered/configured source and exact deployed SHA for production readiness, distinguishes internally verified GEO lineage from independent original source verification, and makes P2 fail closed with a JSON report when Docker is unavailable. A read-only post-Home workflow collects integrity and quality evidence on the same verified worker image.
+Standalone CI is not combined CI, and neither is production acceptance. The last inspected deployment was blocked by the active ingestion lease; the most recent P2 run failed to connect to Docker Desktop. Current host state and backup-file persistence must be rechecked. Do not bypass guards or perform bulk repairs. Backup #101 is verified at run time, not an independent current disk check; a second verified restore and exact-SHA production acceptance remain required.

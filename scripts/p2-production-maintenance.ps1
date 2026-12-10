@@ -61,10 +61,55 @@ function Invoke-DockerCleanup {
     return $true
 }
 
+function Write-MaintenanceReport {
+    param([System.Collections.IDictionary]$Report)
+    if ($OutputPath) {
+        $directory = Split-Path -Parent $OutputPath
+        if ($directory) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+        $Report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $OutputPath -Encoding utf8
+    }
+    New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
+    $logPath = Join-Path $LogDirectory ("maintenance-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $Report | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $logPath -Encoding utf8
+    $Report | ConvertTo-Json -Depth 14
+}
+
 $beforeFree = Get-FreeGb
-$dockerBefore = (docker system df 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) {
-    Add-Check -Name 'docker-system-df' -Ok $false -Details @{ phase = 'before' }
+$dockerBefore = ''
+$dockerExit = 1
+$previousErrorActionPreference = $ErrorActionPreference
+try {
+    # Windows PowerShell can turn native stderr into a terminating error under Stop.
+    $ErrorActionPreference = 'Continue'
+    $dockerCommand = Get-Command docker.exe -ErrorAction Stop
+    $dockerBefore = (& $dockerCommand.Source system df 2>&1 | Out-String).Trim()
+    $dockerExit = $LASTEXITCODE
+} catch {
+    $dockerBefore = $_.Exception.Message
+} finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+}
+if ($dockerExit -ne 0) {
+    Add-Check -Name 'docker-system-df' -Ok $false -Details @{ phase = 'before'; exit_code = $dockerExit }
+    $blocked = [ordered]@{
+        checked_at = (Get-Date).ToUniversalTime().ToString('o')
+        applied = $false
+        map_retention_applied = $false
+        healthy = $false
+        blocked_reason = 'docker_engine_unavailable'
+        requested_apply = [bool]$Apply
+        critical_failure_count = $criticalFailures
+        warning_count = $warnings
+        disk_free_gb_before = $beforeFree
+        disk_free_gb_after = $beforeFree
+        deleted_old_log_files = 0
+        map_retention = $null
+        docker_system_df_before = $dockerBefore
+        docker_system_df_after = $null
+        checks = $checks
+    }
+    Write-MaintenanceReport -Report $blocked
+    exit 1
 }
 
 $runtimeContainers = @(
@@ -248,12 +293,5 @@ if ($persistExitCode -ne 0) {
 }
 $global:LASTEXITCODE = 0
 
-$logPath = Join-Path $LogDirectory ("maintenance-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-$result | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $logPath -Encoding utf8
-if ($OutputPath) {
-    $directory = Split-Path -Parent $OutputPath
-    if ($directory) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
-    $result | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $OutputPath -Encoding utf8
-}
-$result | ConvertTo-Json -Depth 14
+Write-MaintenanceReport -Report $result
 if ($criticalFailures -gt 0) { exit 1 }
