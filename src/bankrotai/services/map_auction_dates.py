@@ -33,7 +33,8 @@ from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.source_resilience import (
-    classify_source_error, record_source_outcome, source_global_network_blocks, source_resilience_status,
+    SourceFailureClassification, classify_source_error, record_source_outcome,
+    source_global_network_blocks, source_resilience_status,
 )
 
 VERSION = 1
@@ -45,7 +46,7 @@ DATE_REFRESH_OUTCOMES = (
 )
 
 
-def _date_refresh_error_outcome(exc: BaseException, failure) -> str:
+def _date_refresh_error_outcome(exc: BaseException, failure: SourceFailureClassification) -> str:
     """Classify detail failures; deterministic page/identity errors precede network fallback."""
     current: BaseException | None = exc
     seen: set[int] = set()
