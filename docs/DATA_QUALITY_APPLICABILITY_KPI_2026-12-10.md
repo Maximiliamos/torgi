@@ -1,58 +1,70 @@
-# Quality KPI: applicability-aware completeness
+# Quality KPI: applicability, completeness and value validation
 
-Date: 2026-12-10
+Date: 2026-12-11
 Owner: Agent 5 — Data Quality
+Policy version: 2026-12-11.1
 
-## Problem
+## Scope
 
-The previous current-quality calculation used the entire active, non-duplicate population as the denominator for every field. This penalized records when a field does not apply to the offered asset (for example, a cadastral number for a vehicle), and did not expose unknown applicability separately.
+This policy applies to the current, non-archived, non-duplicate lot population whose auction status is not in the configured ended-status set. The service is read-only and streams selected scalar columns in batches; it does not materialize complete ProcessedLot ORM objects or write to the database.
 
-## Contract
+## Field applicability
 
-Each field/lot pair is classified as one of:
+Each lot/field pair is classified as one of:
 
-- Present: applicable field with a valid non-empty value.
-- Applicable Missing: field is required but has no value.
-- Not Applicable: field is explicitly not required by the known asset category.
-- Unknown Applicability: category/evidence is insufficient to decide; it is not silently treated as Not Applicable.
-- Invalid: a value exists but violates the field's validity rule.
+- Present: an applicable field has at least one valid value.
+- Applicable Missing: the field is required but has no value.
+- Not Applicable: the field is explicitly not required for a known asset category.
+- Unknown Applicability: the category/evidence is insufficient; it is not silently treated as Not Applicable.
+- Invalid: values exist but no valid value is available for the field.
 
-The per-field denominator is the number of applicable field/lot pairs. Completeness is:
+Address and cadastral number applicability follows the category values emitted by the existing asset classifiers:
 
-`Present / Applicable Fields * 100`
+- Property: apartment, living, commercial_room, commercial_building, commercial_building_with_land, house, land, parking, real_estate, unfinished.
+- Movable assets/rights: car, vehicle, equipment, receivable, receivables (and explicit movable aliases).
+- other, complex, commodity and unrecognized categories remain unknown unless property_type supplies positive property evidence.
+- A non-empty property_type that conflicts with a movable/right category results in unknown applicability.
 
-A zero denominator returns `null`, not 0%.
+Price, status, region and source URL remain applicable to all current lots. The schema has no verified procedure-level flag that safely proves a current lot is a no-price procedure; the KPI therefore does not invent a price exemption.
 
-## Current conservative policy
+## Formula
 
-- Address and cadastral number are applicable to known real-estate categories.
-- Address and cadastral number are not applicable to known movable-asset/right categories (vehicle, equipment, receivable).
-- `other`, `complex`, `commodity`, empty and unrecognized categories have unknown applicability unless a non-empty `property_type` gives positive property evidence.
-- A contradictory `property_type` on a movable/right category makes applicability unknown.
-- Price, auction status, region and source URL remain applicable to all current lots. The current schema does not carry a verified procedure-level signal proving that a no-price procedure is expected, so excluding price automatically would be unsafe.
-- Non-positive prices and `unknown` statuses are Invalid, not valid Present values.
+Per-field completeness:
 
-This is deliberately fail-closed: it does not infer Not Applicable from missing data.
+\`Present / Applicable Fields × 100%\`
 
-## API
+Overall completeness is calculated across applicable field/lot pairs. Not Applicable and Unknown Applicability are reported separately and excluded from the denominator. A zero denominator returns null, not 0%.
 
-The existing `/api/reliability/summary` payload keeps its legacy numeric fields and `percentages` for old clients. It additionally returns:
+Per-field defect_percent counts applicable missing fields, invalid-only fields and partially invalid alternative values. The partial-invalid count is separate because the field can still be usable when one alternative is valid.
 
-- `policy_version`
-- `fields` with per-field applicable_fields, present, applicable_missing, not_applicable, unknown_applicability, invalid, completeness_percent and defect_percent
-- `totals` across field/lot pairs
-- `completeness_percent` overall
-- `policy_description_ru`
+## Validation rules
 
-The legacy percentages now represent the defect rate over applicable fields for each field. A zero denominator is null.
+- Address: empty is missing; known placeholder values (for example, "Адрес не указан", "-", "unknown") are invalid. Other non-empty source text is retained as present; the KPI does not invent a strict address grammar.
+- Cadastral number: uses the application's existing CADASTRAL_RE contract. Both the scalar cadastral_number and the cadastral_numbers list are considered. Duplicate values are deduplicated before validation.
+- Price: start_price and current_price are alternatives. A lot has a valid price if at least one value is finite and greater than zero. If one value is invalid but the other is valid, the field remains Present; the invalid raw value is counted in invalid_values and the lot is counted as partial_invalid. If all supplied values are invalid, the field is Invalid. If both are absent, it is Applicable Missing. Zero and negative values are invalid.
+- Status: empty is missing; values in the configured ended-status set plus active, scheduled and paused are valid; other non-empty values, including unknown, are invalid.
+- Region: empty is missing; non-empty values must resolve through the canonical normalize_region_code directory.
+- URL: at least one of lot_url/source_url must be an absolute HTTP(S) URL with a host. Invalid alternative URLs are counted without invalidating a field that has another valid URL.
+
+## Counts and compatibility
+
+New field summaries expose:
+- applicable_fields, present, applicable_missing, not_applicable, unknown_applicability;
+- invalid (lot-fields with no valid value), invalid_values (raw invalid values), partial_invalid;
+- completeness_percent and defect_percent.
+
+The totals object exposes the same aggregate counts and both percentages. The top-level response exposes completeness_percent and defect_percent.
+
+Legacy API counters and percentages remain available with their original per-lot meaning and population denominator. The new applicability-aware metrics are additive; old consumers are not forced to reinterpret legacy percentages.
 
 ## Safety and limitations
 
-- Read-only calculation; no database writes or backfill.
-- No production records are changed.
-- Category values are the existing ingestion category contract. Ambiguous category labels remain unknown rather than being guessed.
-- A future change to the policy requires tests and a version bump.
+- Read-only calculation; no migration, backfill or production mutation.
+- Selected columns are streamed in batches of 1,000 rows to bound Python memory use.
+- Category policy follows the repository's existing classifier outputs; ambiguous categories remain unknown.
+- Price exemptions are not inferred without an explicit procedure-type contract.
+- A future policy change requires tests and a policy-version bump.
 
 ## Verification
 
-Regression tests cover property vs movable assets, unknown applicability, zero denominator and invalid price handling. CI evidence is linked from the pull request.
+Regression coverage includes every emitted property category, movable/right categories, unknown and conflicting categories, zero denominator, address/cadastre/status/region/URL validation, cadastral list fallback, all requested start/current price combinations, partial invalid alternatives and legacy API compatibility.
