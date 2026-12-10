@@ -231,6 +231,11 @@ def test_date_refresh_respects_source_pause():
     run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
     result = asyncio.run(service.run(run, specs))
     assert not connector.calls
+    source = result["sources"][0]
+    assert source["outcomes"]["submitted"] == 0
+    assert source["outcomes"]["accepted"] == 0
+    assert source["outcomes"]["source_access_error"] == 1
+    assert source["outcomes"]["not_attempted"] == 3
     assert result["failed_sources"] == ["bidexpert.ru"]
 
 
@@ -347,6 +352,10 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
         RuntimeError("HTTP 403 provider refused access"),
         classify_source_error("HTTP 403 provider refused access"),
     ) == "source_access_error"
+    denied_response = requests.Response()
+    denied_response.status_code = 403
+    denied = requests.HTTPError("provider refused access", response=denied_response)
+    assert _date_refresh_error_outcome(denied, classify_source_error(denied)) == "source_access_error"
     empty_failure = classify_source_error("M-ETS detail placeholder/interstitial")
     assert empty_failure.operational is True  # Empty provider HTML is not a network outage.
     assert _date_refresh_error_outcome(
