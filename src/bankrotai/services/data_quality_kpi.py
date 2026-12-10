@@ -1,6 +1,7 @@
 """Applicability-aware, read-only data-quality KPIs for current auction lots."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from decimal import Decimal
 from typing import Any, TypedDict
@@ -148,7 +149,13 @@ def _address_state(value: Any) -> tuple[str, int]:
     if not _has_text(value):
         return "missing", 0
     normalized = re.sub(r"\s+", " ", str(value)).strip().casefold().replace("ё", "е")
-    if normalized in _ADDRESS_PLACEHOLDERS:
+    if (
+        normalized in _ADDRESS_PLACEHOLDERS
+        or normalized in {"адрес: не указан", "адрес: отсутствует", "не указан адрес"}
+        or normalized.startswith(("http://", "https://", "www."))
+        or not re.search(r"[a-zа-яё]", normalized)
+        or re.fullmatch(r"[a-z0-9.-]+\\.[a-z]{2,}(?:/.*)?", normalized)
+    ):
         return "invalid", 1
     return "present", 0
 
@@ -223,11 +230,25 @@ def _valid_http_url(value: Any) -> bool:
         _ = parsed.port
     except ValueError:
         return False
-    return (
-        parsed.scheme.casefold() in {"http", "https"}
-        and bool(parsed.hostname)
-        and bool(parsed.netloc)
-    )
+    hostname = parsed.hostname
+    if not hostname or not parsed.netloc:
+        return False
+    try:
+        ascii_hostname = hostname.encode("idna").decode("ascii").casefold()
+    except UnicodeError:
+        return False
+    try:
+        ipaddress.ip_address(ascii_hostname)
+    except ValueError:
+        labels = ascii_hostname.rstrip(".").split(".")
+        if not labels or any(
+            not label
+            or len(label) > 63
+            or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) is None
+            for label in labels
+        ):
+            return False
+    return parsed.scheme.casefold() in {"http", "https"}
 
 
 def _url_state(lot_url: Any, source_url: Any) -> tuple[str, int, int]:
