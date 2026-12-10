@@ -31,3 +31,12 @@ def test_runner_diagnostics_persist_both_local_and_remote_ip_addresses() -> None
     assert script_remote in script
     assert "source_address = ConvertTo-IpAddressString -Address $tcp.SourceAddress" in workflow
     assert "remote_address = ConvertTo-IpAddressString -Address $tcp.RemoteAddress" in workflow
+
+
+
+def test_runner_health_fails_closed_when_service_is_not_running() -> None:
+    for source in (SCRIPT.read_text(encoding="utf-8"), WORKFLOW.read_text(encoding="utf-8")):
+        assert "$runnerServiceHealthy = [bool]($service -and $service.Status -eq 'Running')" in source
+        assert "healthy = $failed.Count -eq 0 -and $runnerServiceHealthy" in source
+        assert "runner_service_healthy = $runnerServiceHealthy" in source
+        assert "if ($failed.Count -gt 0 -or -not $runnerServiceHealthy)" in source
