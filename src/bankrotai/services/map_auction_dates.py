@@ -395,8 +395,15 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         if before != value:
             changes[field] = {"before": str(before) if before else None, "after": value.isoformat()}
             setattr(row, field, value)
-        proofs[field] = {"sha256": digest, "checked_at_utc": fetched_at.isoformat(),
-                         "value": value.isoformat(), "evidence_kind": "parsed_exact_source_dates"}
+        proofs[field] = {
+            "sha256": digest,
+            "checked_at_utc": fetched_at.isoformat(),
+            "value": value.isoformat(),
+            "source_system": row.source_system,
+            "external_id": row.external_id,
+            "source_url": source_url,
+            "evidence_kind": "parsed_exact_source_dates",
+        }
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
     raw[RECEIPT] = {
