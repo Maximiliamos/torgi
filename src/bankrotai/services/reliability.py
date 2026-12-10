@@ -533,16 +533,23 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     current_quality = _current_quality(session)
 
     operational_integrity = operational.get("integrity") or {}
-    integrity = {
+    date_quality = operational.get("source_date_quality") or {}
+    integrity: dict[str, Any] = {
         "source_without_processed": int(operational_integrity.get("source_without_processed") or 0),
         "processed_without_source": int(operational_integrity.get("processed_without_source") or 0),
         "current_dataset_count": int(operational_integrity.get("current_dataset_count") or 0),
         "tile_count_mismatches": int(operational_integrity.get("tile_count_mismatches") or 0),
         "active_and_archived": int(operational_integrity.get("active_and_archived_source_lots") or 0),
         "date_invariants": sum(
-            int((operational.get("source_date_quality") or {}).get(key) or 0)
+            int(date_quality.get(key) or 0)
             for key in ("first_seen_after_last_seen", "application_start_after_deadline", "archived_before_first_seen")
         ),
+        "date_invariants_breakdown": {
+            key: int(date_quality.get(key) or 0)
+            for key in ("first_seen_after_last_seen", "application_start_after_deadline", "archived_before_first_seen")
+        },
+        "date_invariants_affected_source_lots": date_quality.get("affected_source_lots"),
+        "date_invariants_by_source": date_quality.get("by_source"),
     }
     manifest = map_report.get("manifest") or {}
     manifest_problem = manifest.get("checked") is True and manifest.get("ok") is not True
@@ -550,19 +557,25 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     verification_pending = bool(map_report.get("verification_pending"))
     verification_stale = bool(map_report.get("verification_stale"))
     verification_error = bool(map_report.get("verification_error"))
-    critical = (not verification_pending or verification_stale) and (
+    has_integrity_evidence = not verification_pending or verification_stale
+    map_critical = has_integrity_evidence and (
         integrity["current_dataset_count"] != 1
         or integrity["tile_count_mismatches"] > 0
         or bool(map_report.get("missing_from_dataset_count"))
         or bool(map_report.get("extra_in_dataset_count"))
         or (map_report.get("dataset") or {}).get("status") != "ready"
-        or integrity["active_and_archived"] > 0
-        or integrity["date_invariants"] > 0
+        or map_report.get("point_count_matches") is False
+        or map_report.get("tile_count_matches") is False
     )
+    data_critical = has_integrity_evidence and (
+        integrity["active_and_archived"] > 0 or integrity["date_invariants"] > 0
+    )
+    critical = map_critical or data_critical
     warning_count = sum(
         value > 0
         for key, value in integrity.items()
-        if key not in {"current_dataset_count"}
+        if key in {"source_without_processed", "processed_without_source", "tile_count_mismatches",
+                   "active_and_archived", "date_invariants"}
     )
 
     reasons: list[str] = []
@@ -593,7 +606,7 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
         reasons.append("Нет свежих данных о свободном месте на диске")
     elif disk_status in {"warning", "critical"}:
         reasons.append("Недостаточно свободного места на диске")
-    if critical:
+    if map_critical:
         reasons.append("Нарушена целостность карты или набора данных")
     elif manifest_problem:
         reasons.append("Публичная доставка карты не подтверждена")
@@ -604,10 +617,12 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
 
     incident = critical or manifest_problem or host.get("backup_healthy") is False or disk_status == "critical"
     urgent_reasons = []
-    if critical:
+    if map_critical:
         urgent_reasons.append("Нарушена целостность карты или набора данных")
     elif manifest_problem:
         urgent_reasons.append("Публичная доставка карты не подтверждена")
+    if data_critical:
+        urgent_reasons.append("Нарушены инварианты статусов или дат")
     if host.get("backup_healthy") is False:
         urgent_reasons.append("Резервная копия требует внимания")
     if disk_status == "critical":
@@ -617,7 +632,7 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     status = "incident" if incident else "degraded" if degraded else "ok"
 
     dataset = map_report.get("dataset") or {}
-    delivery_ok = not verification_pending and bool(map_report.get("ok")) and manifest.get("checked") is True and manifest.get("ok") is True
+    delivery_ok = not map_critical and not verification_pending and bool(map_report.get("ok")) and manifest.get("checked") is True and manifest.get("ok") is True
     dataset_ok = (
         dataset.get("status") == "ready"
         and map_report.get("point_count_matches") is True
@@ -626,8 +641,8 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
     )
     delivery_status = (
         "ok" if delivery_ok
-        else "not_checked" if manifest_unchecked and not critical
-        else "failed" if critical or manifest_problem
+        else "failed" if map_critical or manifest_problem
+        else "not_checked" if verification_pending or manifest_unchecked
         else "degraded"
     )
     current_quality["current_population"] = current_quality.get("population")

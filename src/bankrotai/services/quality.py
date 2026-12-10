@@ -197,14 +197,6 @@ def operational_quality_report(session: Session, *, stale_days: int = 7, problem
             or 0
         )
 
-    def source_count(condition: Any) -> int:
-        return int(
-            session.scalar(
-                select(func.count()).select_from(SourceLot).where(condition)
-            )
-            or 0
-        )
-
     def processed_sample(condition: Any) -> list[int]:
         return list(
             session.scalars(
@@ -243,10 +235,29 @@ def operational_quality_report(session: Session, *, stale_days: int = 7, problem
             "unknown_status_lot_ids": processed_sample(unknown_status),
         },
     }
+    date_conditions = {
+        "first_seen_after_last_seen": first_seen_after_last_seen,
+        "application_start_after_deadline": application_start_after_deadline,
+        "archived_before_first_seen": archived_before_first_seen,
+    }
+    any_date_violation = or_(*date_conditions.values())
+    date_rows = session.execute(
+        select(
+            SourceLot.source_system,
+            *(func.count().filter(condition).label(name) for name, condition in date_conditions.items()),
+            func.count().filter(any_date_violation).label("affected_source_lots"),
+        )
+        .where(any_date_violation)
+        .group_by(SourceLot.source_system)
+    ).mappings()
+    date_by_source = {
+        row["source_system"]: {name: int(row[name] or 0) for name in (*date_conditions, "affected_source_lots")}
+        for row in date_rows
+    }
     source_date_quality = {
-        "first_seen_after_last_seen": source_count(first_seen_after_last_seen),
-        "application_start_after_deadline": source_count(application_start_after_deadline),
-        "archived_before_first_seen": source_count(archived_before_first_seen),
+        **{name: sum(row[name] for row in date_by_source.values()) for name in date_conditions},
+        "affected_source_lots": sum(row["affected_source_lots"] for row in date_by_source.values()),
+        "by_source": date_by_source,
         "problem_samples": {
             "first_seen_after_last_seen_source_lot_ids": source_sample(first_seen_after_last_seen),
             "application_start_after_deadline_source_lot_ids": source_sample(application_start_after_deadline),

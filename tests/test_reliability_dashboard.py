@@ -322,7 +322,11 @@ def test_summary_critical_dates_and_host_fields_are_safe(monkeypatch) -> None:
                     "tile_count_mismatches": 0,
                     "current_dataset_count": 1,
                 },
-                "source_date_quality": {"first_seen_after_last_seen": 1},
+                "source_date_quality": {
+                    "first_seen_after_last_seen": 1,
+                    "affected_source_lots": 1,
+                    "by_source": {"test-source": {"first_seen_after_last_seen": 1, "affected_source_lots": 1}},
+                },
             },
             {
                 "ok": True,
@@ -339,6 +343,12 @@ def test_summary_critical_dates_and_host_fields_are_safe(monkeypatch) -> None:
     assert summary["system"]["status"] == "incident"
     assert summary["integrity"]["active_and_archived"] == 1
     assert summary["integrity"]["date_invariants"] == 1
+    assert summary["integrity"]["date_invariants_affected_source_lots"] == 1
+    assert summary["integrity"]["date_invariants_by_source"]["test-source"]["affected_source_lots"] == 1
+    assert summary["map"]["ok"] is True
+    assert summary["map"]["delivery_status"] == "ok"
+    assert "Нарушена целостность карты или набора данных" not in summary["system"]["reasons"]
+    assert "Нарушены инварианты статусов или дат" in summary["system"]["reasons"]
     assert summary["host"]["disk"]["status"] == "warning"
     assert summary["host"]["runner_diagnostic"]["status"] == "stale"
     assert summary["geo"]["scope_description_ru"]

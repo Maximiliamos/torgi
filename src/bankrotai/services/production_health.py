@@ -118,6 +118,11 @@ def build_phase3_health(
     )
     preflight = scheduled_result.get("preflight") or scheduled_checkpoint.get("preflight") or {}
     failed_preflight_sources = list(preflight.get("failed_sources") or []) if isinstance(preflight, dict) else []
+    missing_required_sources = list(
+        scheduled_result.get("missing_sources")
+        or scheduled_checkpoint.get("missing_sources")
+        or []
+    )
     scheduled_status = latest_scheduled.status if latest_scheduled is not None else None
     scheduled_reason = (
         scheduled_result.get("reason")
@@ -137,6 +142,7 @@ def build_phase3_health(
         finished_at=latest_scheduled.finished_at if latest_scheduled is not None else None,
         reason=scheduled_reason,
         failed_preflight_sources=failed_preflight_sources,
+        missing_required_sources=missing_required_sources,
     )
 
     all_sources = list_source_health(session, now=now)
@@ -292,6 +298,7 @@ def build_phase3_health(
             "scheduled_run_status": scheduled_status,
             "scheduled_run_reason": scheduled_reason,
             "scheduled_preflight_failed_sources": failed_preflight_sources,
+            "scheduled_missing_required_sources": missing_required_sources,
             "geo_percent": geo.get("percent"),
             "geo_classified_percent": geo.get("classified_percent"),
             "geo_actionable_remaining": actionable,

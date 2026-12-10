@@ -5,12 +5,7 @@ on:
   workflow_run:
     workflows: ["Deploy home secondary origin"]
     types: [completed]
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/p16-readonly-baseline.py'
-      - 'scripts/p13-production-eligibility-impact.py'
-      - '.github/workflows/p16-read-only-baseline.yml'
+  # Audit after successful deployment or explicit exact-version request.
 
 permissions:
   contents: read
@@ -34,8 +29,11 @@ jobs:
       - name: Verify read-only impact report uses exact deployed Home image
         shell: powershell
         run: |
-          if ($env:GITHUB_EVENT_NAME -ne 'workflow_run') { exit 0 }
-          $expected = '${{ github.event.workflow_run.head_sha }}'
+          $ErrorActionPreference = 'Stop'
+          $expected = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $expected -notmatch '^[0-9a-f]{40}$') {
+            throw 'Could not identify checked-out audit revision'
+          }
           $image = (docker inspect --format '{{.Config.Image}}' bankrotai-home-map-worker).Trim()
           if ($LASTEXITCODE -ne 0 -or $image -ne "bankrotai-home-api:$expected") {
             throw 'Live Home map worker changed SHA; refusing mixed-version impact evidence'

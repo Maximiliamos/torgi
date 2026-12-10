@@ -2,6 +2,13 @@ name: Home runner network diagnostics
 
 on:
   workflow_dispatch:
+  schedule:
+    # Runner snapshot expires after one hour. Stagger checks from top-of-hour jobs.
+    - cron: '13,43 * * * *'
+
+concurrency:
+  group: home-runner-network-diagnostics
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -104,6 +111,7 @@ jobs:
           if ($persistExitCode -ne 0) {
             $persistDetails = ($persistOutput | Out-String).Trim()
             Write-Warning ("Could not persist runner network snapshot for Operations UX. {0}" -f $persistDetails)
+            exit 1
           }
           $global:LASTEXITCODE = 0
 

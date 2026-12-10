@@ -115,5 +115,12 @@ def test_operational_quality_report_surfaces_invalid_price_and_dates() -> None:
     assert dates["first_seen_after_last_seen"] == 1
     assert dates["application_start_after_deadline"] == 1
     assert dates["archived_before_first_seen"] == 0
+    assert dates["affected_source_lots"] == 1
+    assert dates["by_source"] == {"test-source": {
+        "first_seen_after_last_seen": 1,
+        "application_start_after_deadline": 1,
+        "archived_before_first_seen": 0,
+        "affected_source_lots": 1,
+    }}
     assert dates["problem_samples"]["first_seen_after_last_seen_source_lot_ids"] == [source_id]
     assert dates["problem_samples"]["application_start_after_deadline_source_lot_ids"] == [source_id]

@@ -28,3 +28,9 @@ def test_etp_sql_acceptance_is_readonly_and_not_misreported_as_public_map():
     assert "report.requires_external_map_tile_verification -ne $true" in WF
     assert "etp-db-postimport-readonly.json" in WF
     assert "Save ETP source/journal/GEO SQL acceptance evidence" in WF
+
+
+def test_push_does_not_run_new_audit_against_previous_image():
+    assert "\n  push:" not in WF
+    assert "git rev-parse HEAD" in WF
+    assert "if ($env:GITHUB_EVENT_NAME -ne 'workflow_run') { exit 0 }" not in WF
