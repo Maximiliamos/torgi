@@ -127,7 +127,7 @@ export type ReliabilitySummary = {
       completeness_percent: number | null;
       defect_percent: number | null;
     };
-  };;
+  };
 };
 
 export const fetchReliabilitySummary = () =>
