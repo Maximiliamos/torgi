@@ -28,6 +28,9 @@ const labels: Record<string, string> = {
   half_open: "Проверка восстановления", network_wait: "Ожидание сети", complete: "Полный снимок",
   previous_complete: "Есть предыдущий полный снимок", incomplete: "Неполная попытка",
   not_attempted: "Не запускался", retired: "Выведен из эксплуатации",
+  manual_pause: "Ручная пауза", global_circuit_cooldown: "Общий сетевой cooldown",
+  source_circuit_cooldown: "Cooldown источника", retry_cooldown: "Ожидание повтора",
+  access_guard_unavailable: "Проверка доступа недоступна", access_limited: "Доступ ограничен",
 };
 export const statusLabel = (status: string | null | undefined) => status ? labels[status] || "Неизвестно" : "Нет данных";
 export const sourceSeverity = (status: string) => ({ failed: 0, degraded: 1, paused: 2, not_checked: 3, healthy: 4 }[status] ?? 5);
@@ -372,8 +375,8 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 {source.readiness_reason && <div className="rel-rowDetailsWide"><b>Причина текущей стадии</b><span>{source.readiness_reason}</span></div>}
                 {source.readiness_next_action && <div className="rel-rowDetailsWide"><b>Следующий рекомендуемый шаг</b><span>{source.readiness_next_action}</span></div>}
                 {stageEvidence?.evidence && <div className="rel-rowDetailsWide"><b>Подтверждение стадии</b><span>{stageEvidence.evidence}{stageEvidence.verified_at ? " · " + moscow(stageEvidence.verified_at) : ""}</span></div>}
-                {source.last_gate_block_category && <div><b>Последняя блокировка</b><span>{source.last_gate_block_category} · {moscow(source.last_gate_block_at)}</span></div>}
-                {source.last_gate_block_reason && <p>Причина блокировки: {source.last_gate_block_reason}</p>}
+                {source.last_gate_block_category && <div><b>Последняя блокировка</b><span>{statusLabel(source.last_gate_block_category)} · {moscow(source.last_gate_block_at)}</span></div>}
+                
                 {source.current_error && <p>Техническая ошибка: {source.current_error}</p>}
                 {source.last_historical_error && <p>Историческая ошибка: {source.last_historical_error.slice(0, 300)}</p>}
                 {role === "admin" && backgroundJobs && !host?.read_only && source.registered && <button className="rel-action" disabled={Boolean(action)} onClick={() => void probe(source)}><RefreshCcw size={14} />Проверить источник</button>}
