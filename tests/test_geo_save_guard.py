@@ -112,3 +112,37 @@ def test_source_changes_during_lookup_cannot_attach_stale_coordinates(monkeypatc
             assert lot.current_geo_lat is None
             assert lot.geo_input_hash is None
             assert lot.needs_geo_check
+
+
+
+def test_zero_latitude_and_longitude_are_valid_numeric_coordinates():
+    from bankrotai.geo import apply_lot_geo_result, CadastralObjectResult
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = ProcessedLot(
+            source_system="example", external_id="zero-coordinate",
+            title="Экваториальный объект", category="land",
+        )
+        session.add(lot)
+        session.flush()
+        result = CadastralObjectResult(
+            query="source coordinates 0,0",
+            address="",
+            lat=0.0,
+            lon=0.0,
+            source="fixture",
+            confidence="high",
+        )
+        assert apply_lot_geo_result(session, lot, result) is True
+        assert lot.current_geo_lat == 0.0
+        assert lot.current_geo_lon == 0.0
+        snapshot = session.scalar(select(LotGeoSnapshot))
+        assert snapshot is not None
+        assert snapshot.metadata_json["source_identity"] == {
+            "source_system": "example",
+            "external_id": "zero-coordinate",
+        }
+        assert snapshot.metadata_json["source_input_sha256"]
+    engine.dispose()

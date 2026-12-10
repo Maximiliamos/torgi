@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from bankrotai.db import Base, CanonicalLot, LotGeoSnapshot, MapDataset, ProcessedLot, SourceLot
 from bankrotai.geo import CadastralObjectResult, apply_lot_geo_result
 from bankrotai.services.geographic_source_identity import geographic_source_identity_available, geographic_source_identity_condition
+from bankrotai.services.source_verification_metadata import source_field_evidence_sha256, source_field_value_sha256
 
 
 @pytest.mark.parametrize("proof", ["absent", "price_only", "cadastre", "address", "foreign_field", "unbound_source"])
@@ -21,9 +22,23 @@ def test_legacy_tbankrot_requires_observed_inputs_not_just_a_synthetic_source_li
             name="cadastral_number" if proof in {"cadastre","foreign_field","unbound_source"} else "address" if proof=="address" else "start_price"
             value=getattr(p,name)
             if proof=="foreign_field":value="77:01:010101:2"
+            checked_at = "2026-11-19T10:00:00+00:00"
+            proof_record = {
+                "proof_version": 3, "field": name, "value": value,
+                "value_sha256": source_field_value_sha256(value),
+                "sha256": "a" * 64, "evidence_sha256": "a" * 64,
+                "checked_at_utc": checked_at,
+                "source_system": p.source_system, "external_id": p.external_id,
+                "source_url": p.lot_url,
+                "field_evidence_sha256": source_field_evidence_sha256(
+                    field=name, source_system=p.source_system, external_id=p.external_id,
+                    source_url=p.lot_url, checked_at_utc=checked_at,
+                    evidence_sha256="a" * 64, value=value,
+                ),
+            }
             s.add(SourceLot(processed_lot_id=None if proof=="unbound_source" else p.id,canonical_lot_id=c.id,source_system=p.source_system,external_id=p.external_id,
-                cadastral_number=p.cadastral_number,address=p.address,
-                raw_data={"verified_source_fields":{name:{"value":value,"sha256":"a"*64,"checked_at_utc":"2026-11-19T10:00:00+00:00"}}}))
+                source_url=p.lot_url,lot_url=p.lot_url,cadastral_number=p.cadastral_number,address=p.address,
+                raw_data={"repair_evidence_sha256": "a" * 64, "verified_source_fields": {name: proof_record}}))
         s.commit()
         expected=proof in {"cadastre","address"}
         assert geographic_source_identity_available(s,p)==expected
