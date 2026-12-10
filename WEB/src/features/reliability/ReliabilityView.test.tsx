@@ -177,10 +177,10 @@ describe("Reliability acceptance gaps", () => {
       completeness_percent: 80,
       policy_description_ru: "Неизвестная применимость не считается ошибкой.",
       fields: {
-        address: { label_ru: "Адрес", applicable_fields: 1, present: 0, applicable_missing: 1, not_applicable: 1, unknown_applicability: 1, invalid: 0, completeness_percent: 0, defect_percent: 100 },
-        cadastre: { label_ru: "Кадастровый номер", applicable_fields: 1, present: 1, applicable_missing: 0, not_applicable: 1, unknown_applicability: 1, invalid: 0, completeness_percent: 100, defect_percent: 0 },
+        address: { label_ru: "Адрес", applicable_fields: 1, present: 0, applicable_missing: 1, not_applicable: 1, unknown_applicability: 1, invalid: 0, invalid_values: 0, partial_invalid: 0, completeness_percent: 0, defect_percent: 100 },
+        cadastre: { label_ru: "Кадастровый номер", applicable_fields: 1, present: 1, applicable_missing: 0, not_applicable: 1, unknown_applicability: 1, invalid: 0, invalid_values: 0, partial_invalid: 0, completeness_percent: 100, defect_percent: 0 },
       },
-      totals: { applicable_fields: 14, present: 12, applicable_missing: 1, not_applicable: 2, unknown_applicability: 2, invalid: 0, completeness_percent: 85.7, defect_percent: 7.1 },
+      totals: { applicable_fields: 14, present: 12, applicable_missing: 1, not_applicable: 2, unknown_applicability: 2, invalid: 0, invalid_values: 0, partial_invalid: 0, completeness_percent: 85.7, defect_percent: 7.1 },
     } as unknown as typeof data.data_quality;
     vi.mocked(fetchReliabilitySummary).mockResolvedValue(data);
     render(<ReliabilityView refreshToken={0} role="reader" />);
