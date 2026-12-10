@@ -252,6 +252,41 @@ jobs:
             $parseErrors | ForEach-Object { Write-Error $_.Message }
             throw 'Gated release PowerShell parser rejected the script'
           }
+      - name: Exercise runner IP serializer against CIM-like and scalar values
+        shell: pwsh
+        run: |
+          $source = Join-Path $PWD 'scripts/home-runner-network-diagnostics.ps1'
+          $tokens = $null
+          $parseErrors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            $source, [ref]$tokens, [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Error $_.Message }
+            throw 'Runner diagnostics script failed PowerShell parsing'
+          }
+          $functionAst = $ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+              $node.Name -eq 'ConvertTo-IpAddressString'
+          }, $true) | Select-Object -First 1
+          if (-not $functionAst) { throw 'ConvertTo-IpAddressString function was not found' }
+          . ([scriptblock]::Create($functionAst.Extent.Text))
+
+          $cimLike = [pscustomobject]@{ IPAddress = '192.0.2.17' }
+          if ((ConvertTo-IpAddressString -Address $cimLike) -ne '192.0.2.17') {
+            throw 'CIM IPAddress property was not converted to a scalar string'
+          }
+          $ipObject = [System.Net.IPAddress]::Parse('198.51.100.23')
+          if ((ConvertTo-IpAddressString -Address $ipObject) -ne '198.51.100.23') {
+            throw 'System.Net.IPAddress fallback was not preserved'
+          }
+          if ((ConvertTo-IpAddressString -Address '203.0.113.9') -ne '203.0.113.9') {
+            throw 'Scalar string fallback was not preserved'
+          }
+          if ($null -ne (ConvertTo-IpAddressString -Address $null)) {
+            throw 'Null IP input must remain null'
+          }
       - name: Inspect checkout cleanliness before gated dry-run (read-only)
         shell: pwsh
         run: |
