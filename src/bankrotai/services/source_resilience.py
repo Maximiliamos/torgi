@@ -402,6 +402,8 @@ def record_source_outcome(
     metadata = dict(state.metadata_json or {})
 
     if success:
+        for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+            metadata.pop(key, None)
         metadata.update(
             {
                 "circuit_state": "closed",
@@ -444,6 +446,8 @@ def record_source_outcome(
         session.flush()
         return source_resilience_status(session, source_system, now=now)
 
+    for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+        metadata.pop(key, None)
     existing_open_until = _parse_timestamp(metadata.get("circuit_open_until"))
     existing_circuit_open = (
         metadata.get("circuit_state") == "open"
@@ -711,6 +715,8 @@ def record_source_probe(
         session.flush()
         return source_resilience_status(session, source_system, now=now)
 
+    for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
+        metadata.pop(key, None)
     metadata["last_probe_at"] = now.isoformat()
     metadata["network_fingerprint"] = source_network_fingerprint()
     if success:
