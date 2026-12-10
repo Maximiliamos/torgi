@@ -154,7 +154,7 @@ def _address_state(value: Any) -> tuple[str, int]:
         or normalized in {"адрес: не указан", "адрес: отсутствует", "не указан адрес"}
         or normalized.startswith(("http://", "https://", "www."))
         or not re.search(r"[a-zа-яё]", normalized)
-        or re.fullmatch(r"[a-z0-9.-]+\\.[a-z]{2,}(?:/.*)?", normalized)
+        or re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}(?:/.*)?", normalized)
     ):
         return "invalid", 1
     return "present", 0
