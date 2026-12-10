@@ -30,7 +30,7 @@ Stages:
 
 The `paused` and `retired` states override ordinary readiness. Connector registration and configuration are displayed as separate attributes; neither one advances a source by itself.
 
-Higher-stage evidence is read from `SourceHealthState.metadata_json.readiness_evidence`. Each entry must have a parseable `verified_at` timestamp and a non-empty evidence reference. Later stages cannot skip missing earlier evidence. Pause/retirement evidence includes the corresponding active setting key and its update timestamp.
+Higher-stage evidence is read from `SourceHealthState.metadata_json.readiness_evidence`. Each entry must have a parseable `verified_at` timestamp, a non-empty evidence reference and a full 40-character Git commit SHA in `verified_sha`. Later stages cannot skip missing earlier evidence. Production acceptance must identify the deployed SHA. Pause/retirement evidence includes the corresponding active setting key and its update timestamp.
 
 See [the 22-source inventory and static verification matrix](RELIABILITY_SOURCE_INVENTORY_2026-12-11.md). That matrix is a repository audit, not a claim that all 22 public sites were live-probed.
 

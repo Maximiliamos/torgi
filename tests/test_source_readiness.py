@@ -14,6 +14,7 @@ def _metadata(*stages: str) -> dict:
             stage: {
                 "verified_at": VERIFIED_AT,
                 "evidence": f"verified artifact for {stage}",
+                "verified_sha": "a" * 40,
             }
             for stage in stages
         }
@@ -165,3 +166,23 @@ def test_parser_and_canary_stages_stop_at_the_last_fully_verified_transition():
     assert parser["readiness_evidence"]["canary_ready"]["verified"] is False
     assert canary["readiness_stage"] == "canary_ready"
     assert canary["readiness_evidence"]["canary_ready"]["verified"] is True
+
+
+def test_timestamped_evidence_without_a_full_commit_sha_is_not_accepted():
+    metadata = {
+        "readiness_evidence": {
+            "detail_verified": {
+                "verified_at": VERIFIED_AT,
+                "evidence": "detail identity sample",
+                "verified_sha": "short-sha",
+            }
+        }
+    }
+    result = _readiness(
+        metadata_json=metadata,
+        last_complete_success_at=COMPLETE_AT,
+    )
+
+    assert result["readiness_stage"] == "catalogue_verified"
+    assert result["readiness_evidence"]["detail_verified"]["evidence_present"] is False
+    assert result["readiness_evidence"]["detail_verified"]["verified"] is False

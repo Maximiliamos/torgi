@@ -104,7 +104,7 @@ was tested on that revision.
 | detail_verified | Explicit, parseable timestamp and evidence reference for a first-party detail identity/field check. |
 | parser_tested | Explicit, parseable timestamp and reference to source-specific parser contract tests/fixtures. |
 | canary_ready | Explicit, parseable timestamp and reference to a bounded read-only canary on an exact revision. |
-| production_enabled | All prior stages verified, source currently configured, and explicit timestamped production acceptance evidence. Configuration alone is insufficient. |
+| production_enabled | All prior stages verified, source currently configured, and explicit timestamped production acceptance evidence tied to a full 40-character deployed Git SHA. Configuration alone is insufficient. |
 | paused / retired | Active `source_paused:<source_id>` or `source_retired:<source_id>` setting, including its key and update timestamp. |
 
 Missing or malformed evidence does not advance a stage. The API exposes the

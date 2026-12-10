@@ -6,6 +6,7 @@ proof that its catalogue, detail parser, canary or production acceptance works.
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any
 
 STAGES = (
@@ -65,9 +66,12 @@ def _explicit_evidence(
 
     verified_at = record.get("verified_at")
     reference = record.get("evidence")
+    verified_sha = record.get("verified_sha")
     if not isinstance(verified_at, str) or not verified_at.strip():
         return None
     if not isinstance(reference, str) or not reference.strip():
+        return None
+    if not isinstance(verified_sha, str) or re.fullmatch(r"[0-9a-fA-F]{40}", verified_sha.strip()) is None:
         return None
     try:
         datetime.fromisoformat(verified_at.replace("Z", "+00:00"))
@@ -76,6 +80,7 @@ def _explicit_evidence(
     return {
         "verified_at": verified_at.strip()[:64],
         "evidence": reference.strip()[:240],
+        "verified_sha": verified_sha.strip().lower(),
     }
 
 
@@ -131,18 +136,21 @@ def build_source_readiness(
             "evidence_present": explicit["detail_verified"] is not None,
             "evidence": explicit["detail_verified"]["evidence"] if detail_verified and explicit["detail_verified"] else None,
             "verified_at": explicit["detail_verified"]["verified_at"] if detail_verified and explicit["detail_verified"] else None,
+            "verified_sha": explicit["detail_verified"]["verified_sha"] if detail_verified and explicit["detail_verified"] else None,
         },
         "parser_tested": {
             "verified": parser_tested,
             "evidence_present": explicit["parser_tested"] is not None,
             "evidence": explicit["parser_tested"]["evidence"] if parser_tested and explicit["parser_tested"] else None,
             "verified_at": explicit["parser_tested"]["verified_at"] if parser_tested and explicit["parser_tested"] else None,
+            "verified_sha": explicit["parser_tested"]["verified_sha"] if parser_tested and explicit["parser_tested"] else None,
         },
         "canary_ready": {
             "verified": canary_ready,
             "evidence_present": explicit["canary_ready"] is not None,
             "evidence": explicit["canary_ready"]["evidence"] if canary_ready and explicit["canary_ready"] else None,
             "verified_at": explicit["canary_ready"]["verified_at"] if canary_ready and explicit["canary_ready"] else None,
+            "verified_sha": explicit["canary_ready"]["verified_sha"] if canary_ready and explicit["canary_ready"] else None,
         },
         "production_enabled": {
             "verified": production_verified,
@@ -150,6 +158,7 @@ def build_source_readiness(
             "evidence_present": production_record is not None,
             "evidence": production_record["evidence"] if production_verified and production_record else None,
             "verified_at": production_record["verified_at"] if production_verified and production_record else None,
+            "verified_sha": production_record["verified_sha"] if production_verified and production_record else None,
         },
         "paused": {
             "active": paused_verified,

@@ -8,6 +8,7 @@ export type ReadinessEvidence = {
   configured?: boolean;
   evidence?: string | null;
   verified_at?: string | null;
+  verified_sha?: string | null;
 };
 
 export type ReliabilitySource = SourceHealth & {

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from bankrotai.db import AppSetting, Base
+from bankrotai.db import AppSetting, Base, LotSyncRun, LotSyncSourceRun, utc_now
 from bankrotai.connectors.registry.direct_etp_catalogue import PROFILES
 from bankrotai.services.reliability import reliability_sources
 
@@ -102,3 +103,64 @@ def test_retired_historical_source_remains_visible_with_explicit_evidence(monkey
     assert item["overall_status"] == "paused"
     assert item["readiness_stage"] == "retired"
     assert item["readiness_evidence"]["retired"]["evidence"] == "source_retired:legacy-etp.example"
+
+
+def test_partial_latest_attempt_does_not_erase_last_complete_snapshot(monkeypatch):
+    _isolate_source_registry(monkeypatch, configured=("cdtrf.ru",))
+    factory = _sessions()
+    now = utc_now().replace(tzinfo=None)
+    with factory() as session:
+        session.add(
+            LotSyncRun(
+                id="run-complete",
+                trigger_type="test",
+                status="success",
+                total_sources=1,
+                started_at=now - timedelta(hours=3),
+                finished_at=now - timedelta(hours=2),
+            )
+        )
+        session.add(
+            LotSyncSourceRun(
+                sync_run_id="run-complete",
+                source_system="cdtrf.ru",
+                status="success",
+                complete_source_run=True,
+                pages_scanned=4,
+                items_seen=80,
+                started_at=now - timedelta(hours=3),
+                finished_at=now - timedelta(hours=2),
+            )
+        )
+        session.add(
+            LotSyncRun(
+                id="run-partial",
+                trigger_type="test",
+                status="partial",
+                total_sources=1,
+                started_at=now - timedelta(hours=1),
+                finished_at=now,
+            )
+        )
+        session.add(
+            LotSyncSourceRun(
+                sync_run_id="run-partial",
+                source_system="cdtrf.ru",
+                status="success",
+                complete_source_run=False,
+                pages_scanned=2,
+                items_seen=20,
+                started_at=now - timedelta(hours=1),
+                finished_at=now,
+            )
+        )
+        session.commit()
+        result = reliability_sources(session)
+
+    item = next(value for value in result["items"] if value["canonical_id"] == "cdtrf.ru")
+    assert item["snapshot_completeness_status"] == "partial"
+    assert item["last_attempt_status"] == "partial"
+    assert item["last_success_at"] is not None
+    assert item["last_full_snapshot_at"] is not None
+    assert item["last_full_snapshot_at"] != item["last_success_at"]
+    assert item["last_full_snapshot_age_seconds"] is not None

@@ -354,7 +354,7 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
             const stageEvidence = source.readiness_stage ? source.readiness_evidence?.[source.readiness_stage] : undefined;
             return <React.Fragment key={source.canonical_id}>
               <button type="button" id={"rel-source-" + source.canonical_id} className="rel-tableRow" role="row" aria-expanded={open} onClick={() => setExpanded(prev => open ? prev.filter(id => id !== source.canonical_id) : [...prev, source.canonical_id])}>
-                <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small>{source.discovered && <small className="rel-readiness" title={source.readiness_reason || undefined}>{source.readiness_stage_ru || "Стадия не подтверждена"}</small>}</span>
+                <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small>{source.readiness_stage && <small className="rel-readiness" title={source.readiness_reason || undefined}>{source.readiness_stage_ru || "Стадия не подтверждена"}</small>}</span>
                 <span><span className={"rel-pill rel-pill--" + tone}><Dot tone={tone} />{statusLabel(source.overall_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.freshness_status === "fresh" ? "ok" : source.freshness_status === "stale" || source.freshness_status === "failed" ? "bad" : "warn")}>{statusLabel(source.freshness_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.coverage_status === "fresh" ? "ok" : "warn")}>{statusLabel(source.coverage_status)}</span></span>
@@ -364,8 +364,9 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 <span className="rel-ellipsis" title={message}>{message}</span><ChevronDown className={open ? "rel-flip" : ""} size={17} />
               </button>
               {open && <div className="rel-rowDetails">
-                {source.discovered && <div><b>Стадия готовности</b><span>{source.readiness_stage_ru || "Не подтверждена"}</span></div>}
-                <div><b>Последний успех</b><span>{moscow(source.last_success_at)}</span></div>
+                {source.readiness_stage && <div><b>Стадия готовности</b><span>{source.readiness_stage_ru || "Не подтверждена"}</span></div>}
+                <div><b>Последняя успешная загрузка</b><span>{moscow(source.last_success_at)}</span></div>
+                <div><b>Последняя успешная проверка доступа</b><span>{moscow(source.last_probe_success_at)}</span></div>
                 <div><b>Последний полный снимок</b><span>{moscow(source.last_full_snapshot_at || source.last_complete_success_at)}</span></div>
                 <div><b>Последняя попытка</b><span>{statusLabel(source.snapshot_completeness_status || source.last_attempt_status)}</span></div>
                 <div><b>Повтор</b><span>{source.retry_overdue ? "Просрочен: " : ""}{moscow(source.next_retry_at)}</span></div>
@@ -374,7 +375,7 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 <div><b>Исторические имена</b><span>{source.aliases.length ? source.aliases.join(", ") : "Нет"}</span></div>
                 {source.readiness_reason && <div className="rel-rowDetailsWide"><b>Причина текущей стадии</b><span>{source.readiness_reason}</span></div>}
                 {source.readiness_next_action && <div className="rel-rowDetailsWide"><b>Следующий рекомендуемый шаг</b><span>{source.readiness_next_action}</span></div>}
-                {stageEvidence?.evidence && <div className="rel-rowDetailsWide"><b>Подтверждение стадии</b><span>{stageEvidence.evidence}{stageEvidence.verified_at ? " · " + moscow(stageEvidence.verified_at) : ""}</span></div>}
+                {stageEvidence?.evidence && <div className="rel-rowDetailsWide"><b>Подтверждение стадии</b><span>{stageEvidence.evidence}{stageEvidence.verified_at ? " · " + moscow(stageEvidence.verified_at) : ""}{stageEvidence.verified_sha ? " · SHA " + stageEvidence.verified_sha : ""}</span></div>}
                 {source.last_gate_block_category && <div><b>Последняя блокировка</b><span>{statusLabel(source.last_gate_block_category)} · {moscow(source.last_gate_block_at)}</span></div>}
                 
                 {source.current_error && <p>Техническая ошибка: {source.current_error}</p>}
