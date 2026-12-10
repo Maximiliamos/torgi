@@ -500,7 +500,7 @@ def test_database_api_map_does_not_require_s3_manifest(monkeypatch) -> None:
 
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
-    monkeypatch.setattr("bankrotai.services.reliability.get_settings", lambda: SimpleNamespace(map_object_store_enabled=False))
+    monkeypatch.setattr("bankrotai.services.reliability.get_settings", lambda: SimpleNamespace(map_object_store_enabled=False, api_read_only=False))
     monkeypatch.setattr(
         "bankrotai.services.reliability.reliability_sources",
         lambda session: {
