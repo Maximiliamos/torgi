@@ -14,7 +14,7 @@ on:
         default: "https://api.sterdez.online"
         type: string
   workflow_run:
-    workflows: [Deploy WEB and API to REG.RU]
+    workflows: [Public WEB smoke]
     types: [completed]
   schedule:
     - cron: "23 2 * * *"

@@ -8,7 +8,7 @@ on:
       - "P11 production acceptance"
       - "Public WEB smoke"
       - "Production functional reliability"
-      - "Production reliability"
+      - "Deploy WEB and API to REG.RU"
     types: [completed]
 
 permissions:
