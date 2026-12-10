@@ -25,7 +25,12 @@ const labels: Record<string, string> = {
   stale: "Устарело", missing: "Нет полного снимка", running: "Выполняется",
   queued: "В очереди", partial: "Частично", success: "Успешно", completed: "Завершено",
   closed: "Соединение разрешено", open: "Временно отключён",
-  half_open: "Проверка восстановления", network_wait: "Ожидание сети",
+  half_open: "Проверка восстановления", network_wait: "Ожидание сети", complete: "Полный снимок",
+  previous_complete: "Есть предыдущий полный снимок", incomplete: "Неполная попытка",
+  not_attempted: "Не запускался", retired: "Выведен из эксплуатации",
+  manual_pause: "Ручная пауза", global_circuit_cooldown: "Общая сетевая защитная пауза",
+  source_circuit_cooldown: "Защитная пауза источника", retry_cooldown: "Ожидание повтора",
+  access_guard_unavailable: "Проверка доступа недоступна", access_limited: "Доступ ограничен",
 };
 export const statusLabel = (status: string | null | undefined) => status ? labels[status] || "Неизвестно" : "Нет данных";
 export const sourceSeverity = (status: string) => ({ failed: 0, degraded: 1, paused: 2, not_checked: 3, healthy: 4 }[status] ?? 5);
@@ -346,9 +351,10 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
             const open = expanded.includes(source.canonical_id);
             const tone = source.overall_status === "healthy" ? "ok" : source.overall_status === "failed" ? "bad" : source.overall_status === "degraded" ? "warn" : "neutral";
             const message = sourceProblemMessage(source) || "—";
+            const stageEvidence = source.readiness_stage ? source.readiness_evidence?.[source.readiness_stage] : undefined;
             return <React.Fragment key={source.canonical_id}>
               <button type="button" id={"rel-source-" + source.canonical_id} className="rel-tableRow" role="row" aria-expanded={open} onClick={() => setExpanded(prev => open ? prev.filter(id => id !== source.canonical_id) : [...prev, source.canonical_id])}>
-                <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small></span>
+                <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small>{source.readiness_stage && <small className="rel-readiness" title={source.readiness_reason || undefined}>{source.readiness_stage_ru || "Стадия не подтверждена"}</small>}</span>
                 <span><span className={"rel-pill rel-pill--" + tone}><Dot tone={tone} />{statusLabel(source.overall_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.freshness_status === "fresh" ? "ok" : source.freshness_status === "stale" || source.freshness_status === "failed" ? "bad" : "warn")}>{statusLabel(source.freshness_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.coverage_status === "fresh" ? "ok" : "warn")}>{statusLabel(source.coverage_status)}</span></span>
@@ -357,7 +363,25 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 <span className="rel-mono">+{n(source.last_items_inserted)} / Δ{n(source.last_items_updated)}</span>
                 <span className="rel-ellipsis" title={message}>{message}</span><ChevronDown className={open ? "rel-flip" : ""} size={17} />
               </button>
-              {open && <div className="rel-rowDetails"><div><b>Последний успех</b><span>{moscow(source.last_success_at)}</span></div><div><b>Полный снимок</b><span>{moscow(source.last_complete_success_at)}</span></div><div><b>Повтор</b><span>{source.retry_overdue ? "Просрочен: " : ""}{moscow(source.next_retry_at)}</span></div><div><b>Соединение</b><span>{statusLabel(source.circuit_state)}</span></div><div><b>Добавлено / обновлено / архивировано</b><span>{n(source.last_items_inserted)} / {n(source.last_items_updated)} / {n(source.last_items_archived)}</span></div><div><b>Исторические имена</b><span>{source.aliases.length ? source.aliases.join(", ") : "Нет"}</span></div>{source.current_error && <p>Техническая ошибка: {source.current_error}</p>}{source.last_historical_error && <p>Историческая ошибка: {source.last_historical_error.slice(0, 300)}</p>}{role === "admin" && backgroundJobs && !host?.read_only && source.registered && <button className="rel-action" disabled={Boolean(action)} onClick={() => void probe(source)}><RefreshCcw size={14} />Проверить источник</button>}</div>}
+              {open && <div className="rel-rowDetails">
+                {source.readiness_stage && <div><b>Стадия готовности</b><span>{source.readiness_stage_ru || "Не подтверждена"}</span></div>}
+                <div><b>Последняя успешная загрузка</b><span>{moscow(source.last_success_at)}</span></div>
+                <div><b>Последняя успешная проверка доступа</b><span>{moscow(source.last_probe_success_at)}</span></div>
+                <div><b>Последний полный снимок</b><span>{moscow(source.last_full_snapshot_at || source.last_complete_success_at)}</span></div>
+                <div><b>Последняя попытка</b><span>{statusLabel(source.snapshot_completeness_status || source.last_attempt_status)}</span></div>
+                <div><b>Повтор</b><span>{source.retry_overdue ? "Просрочен: " : ""}{moscow(source.next_retry_at)}</span></div>
+                <div><b>Соединение</b><span>{statusLabel(source.circuit_state)}</span></div>
+                <div><b>Добавлено / обновлено / архивировано</b><span>{n(source.last_items_inserted)} / {n(source.last_items_updated)} / {n(source.last_items_archived)}</span></div>
+                <div><b>Исторические имена</b><span>{source.aliases.length ? source.aliases.join(", ") : "Нет"}</span></div>
+                {source.readiness_reason && <div className="rel-rowDetailsWide"><b>Причина текущей стадии</b><span>{source.readiness_reason}</span></div>}
+                {source.readiness_next_action && <div className="rel-rowDetailsWide"><b>Следующий рекомендуемый шаг</b><span>{source.readiness_next_action}</span></div>}
+                {stageEvidence?.evidence && <div className="rel-rowDetailsWide"><b>Подтверждение стадии</b><span>{stageEvidence.evidence}{stageEvidence.verified_at ? " · " + moscow(stageEvidence.verified_at) : ""}{stageEvidence.verified_sha ? " · SHA " + stageEvidence.verified_sha : ""}</span></div>}
+                {source.last_gate_block_category && <div><b>Последняя блокировка</b><span>{statusLabel(source.last_gate_block_category)} · {moscow(source.last_gate_block_at)}</span></div>}
+                
+                {source.current_error && <p>Техническая ошибка: {source.current_error}</p>}
+                {source.last_historical_error && <p>Историческая ошибка: {source.last_historical_error.slice(0, 300)}</p>}
+                {role === "admin" && backgroundJobs && !host?.read_only && source.registered && <button className="rel-action" disabled={Boolean(action)} onClick={() => void probe(source)}><RefreshCcw size={14} />Проверить источник</button>}
+              </div>}
             </React.Fragment>;
           })}
           {!filteredSources.length && <p className="rel-empty">{model.loading && !sources.length ? "Результаты проверки источников ещё загружаются." : "Источники по заданным условиям не найдены."}</p>}
@@ -379,10 +403,24 @@ function GeoPanel({ model }: { model: ReliabilityModel }) {
 
 function DataQualityPanel({ model }: { model: ReliabilityModel }) {
   const { history, historyChecked, quality, qualityCounts } = model;
+  const fields = quality?.fields;
   return <section className="rel-card" id="rel-quality">
           <h2><Database size={19} />Полнота и качество данных</h2>
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
-          <div className="rel-kv">{qualityItems.map(([key, label, tone]) => <div key={key}><Dot tone={tone} />{label}<b>{n(qualityCounts[key])} <small>{quality?.percentages?.[key] == null ? "—" : pct(quality.percentages[key])}</small></b></div>)}</div>
+          {fields ? <>
+            <div className="rel-qualityIntro"><span>Общая полнота применимых полей</span><strong>{pct(quality?.completeness_percent)}</strong></div>
+            <div className="rel-kv">{Object.entries(fields).map(([key, item]) => <div key={key}><Dot tone={item.invalid || item.partial_invalid || item.applicable_missing ? "warn" : "neutral"} />{item.label_ru}<b>{n(item.present)} / {n(item.applicable_fields)} <small>полнота {pct(item.completeness_percent)} · дефектность {pct(item.defect_percent)}</small></b></div>)}</div>
+            <div className="rel-kv">
+              <div>Отсутствуют обязательные значения <b>{n(quality?.totals?.applicable_missing)}</b></div>
+              <div>Некорректные поля <b>{n(quality?.totals?.invalid)}</b></div>
+              <div>Некорректные значения <b>{n(quality?.totals?.invalid_values)}</b></div>
+              <div>Частично некорректные поля <b>{n(quality?.totals?.partial_invalid)}</b></div>
+              <div>Неприменимые поля <b>{n(quality?.totals?.not_applicable)}</b></div>
+              <div>Неизвестная применимость <b>{n(quality?.totals?.unknown_applicability)}</b></div>
+              <div>Доля дефектных полей <b>{pct(quality?.defect_percent)}</b></div>
+            </div>
+            <p className="rel-footnote">{quality.policy_description_ru}</p>
+          </> : <div className="rel-kv">{qualityItems.map(([key, label, tone]) => <div key={key}><Dot tone={tone} />{label}<b>{n(qualityCounts[key])} <small>{quality?.percentages?.[key] == null ? "—" : pct(quality.percentages[key])}</small></b></div>)}</div>}
           <details className="rel-history"><summary>Историческая база <ChevronDown size={15} /></summary>{historyChecked && history ? <div className="rel-kv"><div>Всего записей <b>{n(history.total_lots)}</b></div><div>Активные по статусу (история) <b>{n(history.active_lots)}</b></div><div>Архивные <b>{n(history.archived_lots)}</b></div><div>Дубликаты <b>{n(history.duplicate_lots)}</b></div><div>Исторические GEO-снимки <b>{n(history.geocoded_lots)}</b></div></div> : <p>Историческая проверка недоступна</p>}</details>
           <p className="rel-footnote">Проценты рассчитаны только от текущей рабочей выборки. Историческая база не влияет на этот знаменатель.</p>
         </section>;

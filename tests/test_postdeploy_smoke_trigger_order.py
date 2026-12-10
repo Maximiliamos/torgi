@@ -21,4 +21,4 @@ def test_etp_s5_runs_after_final_functional_and_manual_acceptance():
     assert '      - "Production functional reliability"' in workflow
     assert '      - "P11 production acceptance"' in workflow
     assert '      - "Deploy WEB and API to REG.RU"' not in workflow
-    assert '      - "Production reliability"' not in workflow
+    assert '      - "Production reliability"' in workflow

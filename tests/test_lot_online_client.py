@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -371,7 +372,8 @@ def test_detail_rejects_other_main_product_even_if_requested_id_is_recommended(m
     heading = '<h1 class="ty-product-block-title">Участок</h1>' if mode != "missing_main" else ""
     html = f"""<form name="product_form_{native}">{heading}
         <input name="product_data[{native}][product_id]" value="{native}"></form>
-        <form name="product_form_111"><input name="product_data[111][product_id]" value="111"></form>""".encode()
+        <form name="product_form_111"><input name="product_data[111][product_id]" value="111"></form>
+        <p>Описание публикации объекта недвижимости и условий проведения торгов.</p>""".encode()
     final = "https://catalog.lot-online.ru/lot/222" if mode == "redirect" else "https://catalog.lot-online.ru/lot/111"
     from bankrotai.connectors.lot_online import LotOnlineClientError
     with pytest.raises(LotOnlineClientError, match="identity mismatch|main product form"):
@@ -401,3 +403,45 @@ def test_date_period_does_not_fabricate_a_missing_bound(rows, start, end):
     assert fields["application_start_at"] == start
     assert fields["application_deadline"] == end
     assert fields["auction_at"] is None
+
+
+def test_lot_online_empty_detail_is_not_misreported_as_schema_mismatch():
+    from bankrotai.connectors.lot_online import LotOnlineClientError
+
+    with pytest.raises(LotOnlineClientError, match="detail page is empty or script-only"):
+        LotOnlineClient().parse_detail_fields(
+            b"<html><body><script>window.__NEXT_DATA__ = {}</script></body></html>",
+            "https://catalog.lot-online.ru/lot/111",
+            expected_external_id="lot-online:111",
+        )
+
+
+def test_lot_online_detail_schema_fingerprint_is_structural_not_value_based():
+    url = "https://catalog.lot-online.ru/lot/111"
+    html = """<form name="product_form_111">
+      <h1 class="ty-product-block-title">Квартира</h1>
+      <input name="product_data[111][product_id]" value="111">
+      <dl><div class="row-auction-date"><dt>Дата торгов</dt><dd>20.12.2026 10:00</dd></div></dl>
+    </form>""".encode("utf-8")
+    changed_value = html.replace(b"20.12.2026", b"21.12.2026")
+    changed_schema = html.replace(
+        b"</dl>",
+        "<div><dt>Адрес</dt><dd>г. Ярославль</dd></div></dl>".encode("utf-8"),
+    )
+
+    client = LotOnlineClient()
+    first = client.parse_detail_fields(html, url, expected_external_id="lot-online:111")
+    second = client.parse_detail_fields(changed_value, url, expected_external_id="lot-online:111")
+    third = client.parse_detail_fields(changed_schema, url, expected_external_id="lot-online:111")
+    other_lot = client.parse_detail_fields(
+        html.replace(b"111", b"222"),
+        "https://catalog.lot-online.ru/lot/222",
+        expected_external_id="lot-online:222",
+    )
+
+    fingerprint = first["detail_schema_fingerprint"]
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+    assert second["detail_schema_fingerprint"] == fingerprint
+    assert other_lot["detail_schema_fingerprint"] == fingerprint
+    assert third["detail_schema_fingerprint"] != fingerprint
+    assert first["requested_url"] == url

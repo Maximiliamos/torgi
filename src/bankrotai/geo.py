@@ -16,7 +16,7 @@ import requests
 from requests.exceptions import SSLError
 from sqlalchemy.orm import Session
 
-from bankrotai.db import LotGeoSnapshot, ProcessedLot, distance_km
+from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot, distance_km
 from bankrotai.core import get_settings, utc_now
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
 from bankrotai.services.cadastral_identity import pick_nspd_feature, pick_pkk_feature
@@ -2014,15 +2014,69 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         if final_result is not None:
             final_result.attempts = list(final_result.attempts or []) + [{"source": "source_input_identity", "valid": False, "reason": "source_identity_unverified"}]
         return False
-    if not final_result or not final_result.lat or not final_result.lon:
+    if final_result is None or final_result.lat is None or final_result.lon is None:
         lot.needs_geo_check = True
         return False
 
+    from sqlalchemy import select
+    from bankrotai.services.source_verification_metadata import (
+        geo_input_sha256,
+        source_field_value_sha256,
+    )
+
     observed_at = utc_now()
+    source_row = session.scalar(
+        select(SourceLot).where(
+            SourceLot.processed_lot_id == lot.id,
+            SourceLot.source_system == lot.source_system,
+            SourceLot.external_id == lot.external_id,
+        ).limit(1)
+    )
+    source_field_hashes: dict[str, str] = {}
+    source_field_proofs: dict[str, dict[str, Any]] = {}
+    if source_row is not None:
+        source_raw = source_row.raw_data if isinstance(source_row.raw_data, dict) else {}
+        verified_fields = source_raw.get("verified_source_fields")
+        verified_fields = verified_fields if isinstance(verified_fields, dict) else {}
+        for field_name in ("address", "cadastral_number", "title", "description", "region_code", "region_name"):
+            field_value = getattr(source_row, field_name, None)
+            if field_value not in (None, ""):
+                source_field_hashes[field_name] = source_field_value_sha256(field_value)
+            field_proof = verified_fields.get(field_name)
+            if isinstance(field_proof, dict):
+                source_field_proofs[field_name] = {
+                    "proof_version": field_proof.get("proof_version"),
+                    "value_sha256": field_proof.get("value_sha256"),
+                    "evidence_sha256": field_proof.get("evidence_sha256") or field_proof.get("sha256"),
+                    "field_evidence_sha256": field_proof.get("field_evidence_sha256"),
+                    "checked_at_utc": field_proof.get("checked_at_utc"),
+                }
+
+    geo_input = {
+        "address": lot.address,
+        "cadastral_number": lot.cadastral_number,
+        "title": lot.title,
+        "description": lot.description,
+        "region_code": lot.region_code,
+        "region_name": lot.region_name,
+    }
+    geo_input_hash = geo_input_sha256(
+        source_system=lot.source_system,
+        external_id=lot.external_id,
+        **geo_input,
+    )
+    geo_input_field_hashes = {
+        name: source_field_value_sha256(value)
+        for name, value in geo_input.items()
+        if value not in (None, "")
+    }
     snapshot = LotGeoSnapshot(
         lot_id=lot.id,
         geo_source=final_result.source,
-        geo_method="cadastral" if final_result.cadastral_number else "address",
+        geo_method=(
+            "source_coordinates" if final_result.source == "source_coordinates"
+            else "cadastral" if final_result.cadastral_number else "address"
+        ),
         geo_confidence=final_result.confidence,
         centroid_lat=final_result.lat,
         centroid_lon=final_result.lon,
@@ -2030,6 +2084,16 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         geometry_json=final_result.geometry_json,
         metadata_json={
             "query": final_result.query,
+            "source_identity": {
+                "source_system": lot.source_system,
+                "external_id": lot.external_id,
+            },
+            "source_lot_id": source_row.id if source_row is not None else None,
+            "source_input": geo_input,
+            "source_input_sha256": geo_input_hash,
+            "source_input_field_sha256": geo_input_field_hashes,
+            "source_field_sha256": source_field_hashes,
+            "source_field_proofs": source_field_proofs,
             "cadastral_number": final_result.cadastral_number,
             "object_type": final_result.object_type,
             "title": final_result.title,

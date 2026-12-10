@@ -801,6 +801,9 @@ def list_source_health(
                     if current_failure
                     else None
                 ),
+                last_gate_block_at=resilience.get("last_gate_block_at"),
+                last_gate_block_category=resilience.get("last_gate_block_category"),
+                last_gate_block_reason=resilience.get("last_gate_block_reason"),
                 circuit_state=str(resilience.get("circuit_state") or "closed"),
                 circuit_open_until=resilience.get("circuit_open_until"),
                 next_retry_at=resilience.get("next_retry_at"),

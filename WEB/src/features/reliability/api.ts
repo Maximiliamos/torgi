@@ -1,6 +1,16 @@
 import { requestJson } from "../../lib/api";
 import type { OperationsProgress, SourceHealth } from "../../lib/api";
 
+export type ReadinessEvidence = {
+  verified?: boolean;
+  evidence_present?: boolean;
+  active?: boolean;
+  configured?: boolean;
+  evidence?: string | null;
+  verified_at?: string | null;
+  verified_sha?: string | null;
+};
+
 export type ReliabilitySource = SourceHealth & {
   canonical_id: string;
   display_name_ru: string;
@@ -15,14 +25,38 @@ export type ReliabilitySource = SourceHealth & {
   last_historical_error: string | null;
   retry_overdue: boolean;
   pilot?: boolean;
+  discovered?: boolean;
+  retired?: boolean;
+  effective_scheduled?: boolean;
+  readiness_stage?: string | null;
+  readiness_stage_ru?: string | null;
+  readiness_reason?: string | null;
+  readiness_next_action?: string | null;
+  readiness_checked_at?: string | null;
+  readiness_evidence?: Record<string, ReadinessEvidence>;
+  last_attempt_status?: string;
+  last_full_snapshot_at?: string | null;
+  last_full_snapshot_age_seconds?: number | null;
+  snapshot_completeness_status?: string;
+  last_gate_block_at?: string | null;
+  last_gate_block_category?: string | null;
+  last_gate_block_reason?: string | null;
 };
 
 export type ReliabilitySourcesResponse = {
   generated_at: string;
   configured_total: number;
   scheduled_total?: number;
+  effective_scheduled_total?: number;
   registered_total: number;
   monitored_total: number;
+  inventory_total?: number;
+  inventory_configured_total?: number;
+  inventory_registered_total?: number;
+  inventory_paused_total?: number;
+  inventory_retired_total?: number;
+  inventory_not_checked?: number;
+  readiness_stage_counts?: Record<string, number>;
   paused_total: number;
   healthy: number;
   degraded: number;
@@ -98,6 +132,35 @@ export type ReliabilitySummary = {
     missing_url: number;
     non_positive_price: number;
     percentages: Record<string, number>;
+    policy_version?: string;
+    completeness_percent?: number | null;
+    defect_percent?: number | null;
+    policy_description_ru?: string;
+    fields?: Record<string, {
+      label_ru: string;
+      applicable_fields: number;
+      present: number;
+      applicable_missing: number;
+      not_applicable: number;
+      unknown_applicability: number;
+      invalid: number;
+      invalid_values: number;
+      partial_invalid: number;
+      completeness_percent: number | null;
+      defect_percent: number | null;
+    }>;
+    totals?: {
+      applicable_fields: number;
+      present: number;
+      applicable_missing: number;
+      not_applicable: number;
+      unknown_applicability: number;
+      invalid: number;
+      invalid_values: number;
+      partial_invalid: number;
+      completeness_percent: number | null;
+      defect_percent: number | null;
+    };
   };
 };
 

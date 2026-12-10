@@ -34,7 +34,7 @@ def test_p11_acceptance_collects_required_production_evidence() -> None:
     for marker in (
         "phase3-production-health.ps1",
         "restore_verification",
-        "_verify_public_manifest",
+        "map_delivery_reconciliation_report(session, verify_public_manifest=True)",
         "source_global_network_state",
         "geocoding_progress",
         "home-runner-network-diagnostics.ps1",
@@ -86,3 +86,21 @@ def test_p11_acceptance_bounds_transient_network_wait() -> None:
     assert '"stale network_wait rows exceeded retry grace"' in text
     assert '"network_wait retry scheduled outside bounded recovery horizon"' in text
     assert "network_wait == 0" not in text
+
+def test_p11_push_acceptance_is_not_silently_skipped() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    wait_job = text.split("  wait-home-deploy:", 1)[1].split("  accept:", 1)[0]
+    assert "if: github.event_name == 'workflow_dispatch'" not in wait_job
+    assert "if: github.event_name == 'push'" in wait_job
+    accept_job = text.split("  accept:", 1)[1]
+    assert "needs: wait-home-deploy" in accept_job
+    assert "github.event_name == 'workflow_dispatch' && inputs.restart_drill" in accept_job
+
+def test_p11_map_acceptance_respects_configured_delivery_mode() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "map_delivery_reconciliation_report(session, verify_public_manifest=True)" in text
+    assert "settings.map_object_store_enabled" in text
+    assert 'manifest.get("not_applicable") is True' in text
+    assert 'manifest.get("mode") == "database_api"' in text
+    assert "public_object_store" in text
+    assert "_verify_public_manifest" not in text

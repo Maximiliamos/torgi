@@ -1,5 +1,17 @@
 # TORGI / Sterdez.online — единый ROADMAP разработки и внедрения ЭТП
 
+## Production status update — 2026-12-10, 19:43 UTC
+
+> This update supersedes the older 2026-12-08 evidence snapshot below where they differ. Main branch state is not the same as deployed production state.
+
+- Current main SHA: `d9b52adcaffff96f24af932f07d89a36feefd15d`. PRs #1371, #1373, #1374, #1376 and #1380 are merged. PR #1376 corrected the Reliability false-positive for DB/API map delivery; PR #1380 restored automatic Home runner diagnostics.
+- Exact-SHA production deployment is **not confirmed** for this main SHA. Home deploy [run 48629820133](https://github.com/Maximiliamos/torgi/actions/runs/48629820133) failed closed because nationwide ingestion run `381549cc-fd80-461c-a3db-d289e168e370` was still active. No worker replacement or database migration was performed. Cloudflare/REG.RU deployment and downstream acceptance did not complete successfully on this SHA.
+- Verified backup [run #101](https://github.com/Maximiliamos/torgi/actions/runs/48626594120): isolated PostgreSQL restore passed; schema `4ef5a6b7c8d9`, UTF8/en_US.utf8 match, restored row counts match the dump snapshot, SHA-256 verified, map storage anomaly=false. The 1.186 GB dump is on D:\BankrotAI\dr-backups. Legacy C: backup roots were removed only after restore and checksum verification.
+- Home runner diagnostics [run 48629832738](https://github.com/Maximiliamos/torgi/actions/runs/48629832738): healthy=true, service Running, failed endpoints=0, route interference=false; snapshot persisted.
+- P16, date-repair queue v4, source inventory and GEO read-only runs were skipped because Home deployment was blocked. Therefore the 2026-12-08 P16 counts below are historical and must not be presented as current.
+- Consolidated PR [#1386](https://github.com/Maximiliamos/torgi/pull/1386) is open. It restores automatic P11 exact-SHA acceptance, correct DB/API vs S3 map validation, S5 re-trigger after Production reliability, and stable Ubuntu 24.04 Python/PG CI runners.
+- Point-by-point repair status: [REPAIR_EXECUTION_2026-12-10.md](docs/REPAIR_EXECUTION_2026-12-10.md).
+
 ## 2026-12-08 — production acceptance snapshot
 
 **Evidence timestamp:** 16:10 UTC. This is a point-in-time snapshot; read-only diagnostics are not production source acceptance.

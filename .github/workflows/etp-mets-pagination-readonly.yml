@@ -47,6 +47,26 @@ jobs:
           $path = Join-Path $env:RUNNER_TEMP 'mets-catalogue-pagination-readonly.json'
           $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding utf8
           Write-Output ("M-ETS observed pages={0}, distinct catalogue identities={1}" -f $report.pages_scanned, $report.unique_catalogue_lot_ids)
+      - name: Verify first, middle and last M-ETS pages
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = docker exec bankrotai-home-ingestion-worker python -m bankrotai.services.etp_mets_full_catalogue --probe-first-middle-last
+          if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'M-ETS first/middle/last read-only probe failed' }
+          $report = ($output | Select-Object -Last 1 | ConvertFrom-Json)
+          if ($report.source -ne 'm-ets.ru' -or $report.first_middle_last_verified -ne $true -or
+              $report.selected_filters_verified -ne $true -or $report.pages_verified -lt 1 -or
+              $report.sample_duplicate_count -ne 0 -or $report.sample_duplicate_rate -ne 0 -or
+              $report.complete_source_inventory -ne $false -or
+              $report.production_database_writes -ne 0 -or $report.archival_allowed -ne $false -or
+              $report.reconcile_missing -ne $false -or $report.map_publication -ne $false) {
+            throw 'M-ETS first/middle/last evidence is incomplete or unsafe'
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'mets-first-middle-last-readonly.json'
+          $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding utf8
+          Write-Output ("M-ETS pages={0}, advertised total={1}, sampled IDs={2}, duplicate rate={3}" -f
+            ($report.page_numbers -join ','), $report.advertised_total,
+            $report.observed_sample_unique_ids, $report.sample_duplicate_rate)
       - name: Verify M-ETS candidate IDs across five pages and limited details
         shell: powershell
         run: |
@@ -71,6 +91,14 @@ jobs:
         with:
           name: mets-fivepage-crosspage-readonly
           path: ${{ runner.temp }}/mets-fivepage-crosspage-readonly.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Retain M-ETS first/middle/last evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mets-first-middle-last-readonly
+          path: ${{ runner.temp }}/mets-first-middle-last-readonly.json
           if-no-files-found: warn
           retention-days: 30
       - name: Retain M-ETS pagination report

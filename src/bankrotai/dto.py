@@ -21,6 +21,9 @@ class SourceHealthDTO(AppDTO):
     last_error: str | None = None
     last_historical_error: str | None = None
     last_error_category: str | None = None
+    last_gate_block_at: datetime | None = None
+    last_gate_block_category: str | None = None
+    last_gate_block_reason: str | None = None
     circuit_state: str = "closed"
     circuit_open_until: datetime | None = None
     next_retry_at: datetime | None = None

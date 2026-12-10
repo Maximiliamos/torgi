@@ -159,10 +159,12 @@ class MetsSourceCrawler:
         minimum_total: int | None = None
         maximum_total: int | None = None
         overlap_count = 0
+        observed_card_count = 0
         for page_number in range(1, filters.max_pages + 1):
             response = _request_page(self.pilot.session, page_number, sleep=time.sleep)
             parsed = _parse_page(response.text, page_number)
             identities = self._ids(parsed)
+            observed_card_count += len(identities)
             total = int(parsed["total"])
             if first_size is None:
                 first_size, first_total = len(identities), total
@@ -207,8 +209,21 @@ class MetsSourceCrawler:
                 self._reset_catalogue_state()
                 return {
                     "pages": page_number,
+                    "observed_card_count": observed_card_count,
                     "observed_unique_ids": len(seen),
                     "reported_total": total,
+                    "initial_reported_total": first_total,
+                    "advertised_total_initial": first_total,
+                    "advertised_total_minimum": minimum_total,
+                    "advertised_total_maximum": maximum_total,
+                    "advertised_observed_delta": int(maximum_total or 0) - len(seen),
+                    "observed_to_advertised_ratio": (
+                        len(seen) / int(maximum_total) if maximum_total else 0.0
+                    ),
+                    "cross_page_overlap": overlap_count,
+                    "cross_page_duplicate_rate": (
+                        overlap_count / observed_card_count if observed_card_count else 0.0
+                    ),
                     "phase": "catalogue_discovery_complete",
                 }
         raise MetsCatalogueScanError("M-ETS page budget exhausted during catalogue discovery")
@@ -506,6 +521,19 @@ class MetsSourceCrawler:
                 "live_total_minimum": self._minimum_total,
                 "live_total_maximum": self._maximum_total,
                 "cross_page_overlap": self._overlap_count,
+                "observed_unique_ids": len(self._seen),
+                "observed_card_count": len(self._seen) + self._overlap_count,
+                "advertised_total_initial": self._total,
+                "advertised_total_minimum": self._minimum_total,
+                "advertised_total_maximum": self._maximum_total,
+                "advertised_observed_delta": self._maximum_total - len(self._seen),
+                "observed_to_advertised_ratio": (
+                    len(self._seen) / self._maximum_total if self._maximum_total else 0.0
+                ),
+                "cross_page_duplicate_rate": (
+                    self._overlap_count / (len(self._seen) + self._overlap_count)
+                    if self._seen or self._overlap_count else 0.0
+                ),
                 "verified_property_lots": len(accepted) + len(reused_ids),
                 "details_rejected": sum(rejected.values()),
                 "detail_attempts": len(detail_candidates),

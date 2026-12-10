@@ -1,0 +1,55 @@
+name: Data integrity and quality read-only evidence
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Deploy home secondary origin"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-integrity-quality-readonly
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Run exact-SHA integrity and quality survey without production writes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $expected = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $expected -notmatch '^[0-9a-f]{40}$') { throw 'Unknown audit SHA' }
+          $before = (docker inspect --format '{{.Id}}|{{.Config.Image}}' bankrotai-home-map-worker).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $before.EndsWith("|bankrotai-home-api:$expected")) { throw 'Home image SHA mismatch' }
+          $script = Get-Content -LiteralPath 'scripts/data_integrity_audit_readonly.py' -Raw -Encoding utf8
+          $output = $script | docker exec -i bankrotai-home-map-worker python - --include-quality --sample-limit 50 --batch-size 250
+          if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'Read-only data integrity/quality audit failed' }
+          $result = ($output | Select-Object -Last 1 | ConvertFrom-Json)
+          if ($result.read_only -ne $true -or $null -eq $result.database_writes -or $result.database_writes -ne 0 -or $null -eq $result.data_quality) {
+            throw 'Missing read-only integrity and quality evidence'
+          }
+          $after = (docker inspect --format '{{.Id}}|{{.Config.Image}}' bankrotai-home-map-worker).Trim()
+          if ($LASTEXITCODE -ne 0 -or $after -ne $before) { throw 'Home container changed during audit' }
+          $result | Add-Member -NotePropertyName deployed_sha -NotePropertyValue $expected
+          $result | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath "$env:RUNNER_TEMP\integrity-quality-readonly.json" -Encoding utf8
+          Write-Output ("Read-only integrity/quality evidence on SHA {0}; processed rows={1}" -f $expected, $result.totals.processed_lots)
+      - name: Upload exact-SHA integrity and quality report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: data-integrity-quality-readonly
+          path: ${{ runner.temp }}/integrity-quality-readonly.json
+          if-no-files-found: error
+          retention-days: 30

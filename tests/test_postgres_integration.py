@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import contextmanager
@@ -501,3 +502,57 @@ def test_map_publication_source_lock_blocks_concurrent_pg_write(engine) -> None:
     with Session(engine) as session:
         assert map_source_fingerprint(session) != expected
 
+
+
+
+def test_postgres_data_integrity_audit_batches_geo_snapshots_and_detects_cycles(engine) -> None:
+    from bankrotai.services.data_integrity_audit import audit_data_integrity
+
+    with Session(engine) as session:
+        first = _lot(
+            "pg-data-integrity-cycle-a",
+            source="integrity-test",
+            source_system="integrity-test",
+            current_geo_lat=57.6,
+            current_geo_lon=39.8,
+            current_geo_source="nspd",
+            current_geo_confidence="high",
+            current_geo_observed_at=datetime(2026, 12, 10, 10, 0),
+        )
+        second = _lot(
+            "pg-data-integrity-cycle-b",
+            source="integrity-test",
+            source_system="integrity-test",
+        )
+        session.add_all((first, second))
+        session.flush()
+        first.duplicate_of_id = second.id
+        second.duplicate_of_id = first.id
+        session.add(LotGeoSnapshot(
+            lot_id=first.id,
+            geo_source="nspd",
+            geo_method="cadastral",
+            geo_confidence="high",
+            centroid_lat=57.6,
+            centroid_lon=39.8,
+            observed_at=first.current_geo_observed_at,
+            metadata_json={"source": "nspd", "query": "test", "attempts": []},
+        ))
+        session.commit()
+        first_id, second_id = first.id, second.id
+
+        report = audit_data_integrity(session, batch_size=1)
+        assert report["issue_counts"]["duplicate_cycle"] >= 2
+        assert report["issue_counts"]["processed_without_source"] >= 2
+        assert report["issue_counts"]["geo_provenance_unconfirmed"] >= 1
+        assert report["database_writes"] == 0
+
+        session.query(LotGeoSnapshot).filter(LotGeoSnapshot.lot_id.in_((first_id, second_id))).delete(
+            synchronize_session=False,
+        )
+        first.duplicate_of_id = None
+        second.duplicate_of_id = None
+        session.flush()
+        session.delete(first)
+        session.delete(second)
+        session.commit()
