@@ -438,7 +438,7 @@ def record_source_outcome(
             {
                 "last_gate_block_at": now.isoformat(),
                 "last_gate_block_category": classification.category,
-                "last_gate_block_reason": (classification.reason or classification.category)[:300],
+                "last_gate_block_reason": classification.category,
             }
         )
         state.metadata_json = metadata
@@ -707,7 +707,7 @@ def record_source_probe(
             {
                 "last_gate_block_at": now.isoformat(),
                 "last_gate_block_category": classification.category,
-                "last_gate_block_reason": (classification.reason or classification.category)[:300],
+                "last_gate_block_reason": classification.category,
             }
         )
         state.metadata_json = metadata
