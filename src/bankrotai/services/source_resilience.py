@@ -110,7 +110,7 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     ):
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
     # Access-gate decisions are not fresh observations of provider health.
-    if "source_access_guard_unavailable" in message:
+    if "source_access_guard_unavailable" in message or "access guard unavailable" in message:
         return SourceFailureClassification("access_guard_unavailable", False, False, raw[:1000], status)
     if "global source network circuit" in message or "global circuit cooldown" in message:
         return SourceFailureClassification("global_circuit_cooldown", False, False, raw[:1000], status)
