@@ -434,6 +434,15 @@ def scan_complete_mets_catalogue(
         "last_page": pages[-1]["page"],
         "last_page_proven": last_page_proven,
         "unique_lot_ids": len(seen),
+        "observed_card_count": len(records),
+        "advertised_observed_delta": int(reported_total or 0) - len(seen),
+        "observed_to_advertised_ratio": (
+            len(seen) / int(reported_total) if reported_total else 0.0
+        ),
+        "cross_page_duplicate_count": len(records) - len(seen),
+        "cross_page_duplicate_rate": (
+            (len(records) - len(seen)) / len(records) if records else 0.0
+        ),
         "lot_ids_sha256": hashlib.sha256(
             "\n".join(sorted(seen)).encode("ascii")
         ).hexdigest(),
@@ -530,6 +539,9 @@ def probe_mets_pages(
     owned_session = session is None
     active_session = session or requests.Session()
     results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    observed_id_count = 0
+    duplicate_count = 0
     try:
         for page_number in page_numbers:
             print(f"M-ETS tail probe requesting page={page_number}...", flush=True)
@@ -594,10 +606,18 @@ def probe_mets_pages(
                 total = _reported_total(soup)
             except MetsCatalogueScanError as exc:
                 total_error = str(exc)
-            canonical_ids = sorted({
+            discovered_ids = [
                 value.rsplit("/", 1)[-1]
                 for value in discover_lot_urls(response.text, limit=50)
-            })
+            ]
+            canonical_ids = sorted(set(discovered_ids))
+            page_duplicates = (
+                len(discovered_ids) - len(canonical_ids)
+                + len(seen_ids.intersection(canonical_ids))
+            )
+            observed_id_count += len(discovered_ids)
+            duplicate_count += page_duplicates
+            seen_ids.update(canonical_ids)
             paginator_rows = []
             for paginator in soup.select("div.paginator")[:5]:
                 active_texts = [
@@ -622,6 +642,10 @@ def probe_mets_pages(
                 "filter_error": filter_error,
                 "card_count": len(soup.select(".card-so")),
                 "canonical_id_count": len(canonical_ids),
+                "duplicate_count": page_duplicates,
+                "duplicate_rate": (
+                    page_duplicates / len(discovered_ids) if discovered_ids else 0.0
+                ),
                 "canonical_ids_sha256": hashlib.sha256(
                     "\n".join(canonical_ids).encode("ascii")
                 ).hexdigest(),
@@ -641,6 +665,10 @@ def probe_mets_pages(
         "observed_at_utc": datetime.now(timezone.utc).isoformat(),
         "requested_pages": page_numbers,
         "results": results,
+        "observed_card_count": observed_id_count,
+        "observed_unique_ids": len(seen_ids),
+        "duplicate_count": duplicate_count,
+        "duplicate_rate": duplicate_count / observed_id_count if observed_id_count else 0.0,
         "production_database_writes": 0,
         "archival_allowed": False,
         "reconcile_missing": False,
