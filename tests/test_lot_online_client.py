@@ -433,9 +433,15 @@ def test_lot_online_detail_schema_fingerprint_is_structural_not_value_based():
     first = client.parse_detail_fields(html, url, expected_external_id="lot-online:111")
     second = client.parse_detail_fields(changed_value, url, expected_external_id="lot-online:111")
     third = client.parse_detail_fields(changed_schema, url, expected_external_id="lot-online:111")
+    other_lot = client.parse_detail_fields(
+        html.replace(b"111", b"222"),
+        "https://catalog.lot-online.ru/lot/222",
+        expected_external_id="lot-online:222",
+    )
 
     fingerprint = first["detail_schema_fingerprint"]
     assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
     assert second["detail_schema_fingerprint"] == fingerprint
+    assert other_lot["detail_schema_fingerprint"] == fingerprint
     assert third["detail_schema_fingerprint"] != fingerprint
     assert first["requested_url"] == url
