@@ -12,12 +12,12 @@ from urllib.parse import quote
 
 import requests
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from bankrotai import __version__
 from bankrotai.core import get_settings
-from bankrotai.db import AppSetting, MapDataset, ProcessedLot, SCHEMA_REVISION, SourceHealthState, utc_now
+from bankrotai.db import AppSetting, MapDataset, SCHEMA_REVISION, SourceHealthState, utc_now
 from bankrotai.services.geo_backfill import geocoding_progress
 from bankrotai.services.operations_status import operations_host_status
 from bankrotai.services.quality import (
@@ -25,7 +25,6 @@ from bankrotai.services.quality import (
     map_delivery_reconciliation_report,
     operational_quality_report,
 )
-from bankrotai.services.map_payload import ENDED_STATUSES
 
 
 _SOURCE_ALIASES = {
