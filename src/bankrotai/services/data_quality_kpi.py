@@ -255,7 +255,10 @@ def current_data_quality_kpi(session: Session) -> dict[str, Any]:
         key: fields[field]["defect_percent"]
         for key, field in _LEGACY_FIELD_KEYS.items()
     }
-    percentages["non_positive_price"] = fields["price"]["defect_percent"]
+    percentages["non_positive_price"] = _percent(
+        fields["price"]["invalid"],
+        fields["price"]["applicable_fields"],
+    )
 
     return {
         "population": population,
