@@ -139,6 +139,7 @@ def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
         detail=make_lot(row.external_id,row.source_system)
         detail.application_deadline=datetime(2026,12,15,15)
         detail.auction_type = "Публичное предложение"
+        detail.raw_data = {"detail_schema_fingerprint": "a" * 64}
         detail.start_price=1;detail.address="Different address"
         changes=apply_dates(s,source_id=row.id,detail=detail,fetched_at=now)
         s.commit();s.expire_all();row=s.get(SourceLot,row.id);p=s.get(ProcessedLot,p.id)
@@ -146,6 +147,7 @@ def test_apply_dates_keeps_prices_geo_source_freshness_and_missing_old_dates():
         assert row.auction_at==datetime(2026,12,16,12)
         assert row.last_seen_at==before
         assert row.auction_type == "Аукцион"
+        assert row.raw_data[RECEIPT]["schema_fingerprint"] == "a" * 64
         assert row.raw_data["ingestion_observed_at"]=="2026-12-01T00:00:00+00:00"
         assert float(row.start_price)==500000
         assert (p.current_geo_lat,p.current_geo_lon)==(55.5,37.5)
@@ -351,6 +353,11 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
         RuntimeError("M-ETS detail placeholder/interstitial"),
         empty_failure,
     ) == "detail_empty"
+    from bankrotai.connectors.lot_online import LotOnlineClientError
+    empty_lot_online = LotOnlineClientError("ЛОТ-ОНЛАЙН: detail page is empty or script-only")
+    assert _date_refresh_error_outcome(
+        empty_lot_online, classify_source_error(empty_lot_online),
+    ) == "detail_empty"
     assert _date_refresh_error_outcome(
         ValueError("requested detail identity mismatch"),
         classify_source_error("requested detail identity mismatch"),
@@ -428,3 +435,73 @@ def test_fetch_dates_marks_exactly_one_submission_after_identity_preflight():
         asyncio.run(fetch_dates(connector, bad, on_submit=lambda: submitted.append(bad.external_id)))
     assert submitted == []
     assert connector.calls == ["215033-93"]
+
+
+@pytest.mark.parametrize(
+    ("raw_update", "error"),
+    [
+        ({"detail_identity_verified": False}, "identity evidence mismatch"),
+        ({"requested_url": "https://catalog.lot-online.ru/lot/222"}, "identity evidence mismatch"),
+        ({"detail_schema_fingerprint": None}, "schema fingerprint"),
+    ],
+)
+def test_lot_online_date_fetch_requires_exact_url_identity_and_schema(raw_update, error):
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://catalog.lot-online.ru/lot/111"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "lot-online:111",
+        "requested_url": url,
+        "url": url,
+        "detail_schema_fingerprint": "a" * 64,
+    }
+    raw.update(raw_update)
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.auction_at = datetime(2026, 12, 16, 12)
+            return lot
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url=url,
+        source_url=url,
+    )
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(fetch_dates(Enricher(), row))
+
+
+def test_lot_online_date_fetch_accepts_only_fingerprinted_exact_primary_detail():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=111"
+    raw = {
+        "detail_identity_verified": True,
+        "detail_external_id": "lot-online:111",
+        "requested_url": url,
+        "url": "https://catalog.lot-online.ru/lot/111",
+        "detail_schema_fingerprint": "b" * 64,
+    }
+
+    class Enricher:
+        capabilities = frozenset({"detail_enrichment"})
+
+        async def enrich_lot(self, lot):
+            lot.raw_data = dict(raw)
+            lot.application_deadline = datetime(2026, 12, 15, 18)
+            return lot
+
+    row = SourceLot(
+        source_system="lot-online.ru",
+        external_id="lot-online:111",
+        lot_url=url,
+        source_url=url,
+    )
+    detail = asyncio.run(fetch_dates(Enricher(), row))
+    assert detail.raw_data["detail_schema_fingerprint"] == "b" * 64
+    assert detail.application_deadline == datetime(2026, 12, 15, 18)
