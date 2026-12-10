@@ -104,8 +104,16 @@ def build_source_readiness(
             "production_enabled",
         )
     }
+
+    catalogue_verified = catalogue_at is not None
+    detail_verified = catalogue_verified and explicit["detail_verified"] is not None
+    parser_tested = detail_verified and explicit["parser_tested"] is not None
+    canary_ready = parser_tested and explicit["canary_ready"] is not None
     production_record = explicit["production_enabled"]
-    production_verified = configured and production_record is not None
+    production_verified = canary_ready and configured and production_record is not None
+
+    paused_verified = paused and bool(paused_setting_key)
+    retired_verified = retired and bool(retired_setting_key)
 
     evidence: dict[str, dict[str, Any]] = {
         "discovered": {
@@ -114,40 +122,52 @@ def build_source_readiness(
             "verified_at": None,
         },
         "catalogue_verified": {
-            "verified": catalogue_at is not None,
-            "evidence": "successful_complete_source_run" if catalogue_at else None,
+            "verified": catalogue_verified,
+            "evidence": "successful_complete_source_run" if catalogue_verified else None,
             "verified_at": catalogue_at,
         },
-    }
-    for stage in ("detail_verified", "parser_tested", "canary_ready"):
-        record = explicit[stage]
-        evidence[stage] = {
-            "verified": record is not None,
-            "evidence": record["evidence"] if record else None,
-            "verified_at": record["verified_at"] if record else None,
-        }
-    evidence["production_enabled"] = {
-        "verified": production_verified,
-        "configured": bool(configured),
-        "evidence": production_record["evidence"] if production_verified and production_record else None,
-        "verified_at": production_record["verified_at"] if production_verified and production_record else None,
-    }
-    evidence["paused"] = {
-        "active": bool(paused),
-        "evidence": paused_setting_key if paused else None,
-        "verified_at": _iso(paused_setting_updated_at) if paused else None,
-    }
-    evidence["retired"] = {
-        "active": bool(retired),
-        "evidence": retired_setting_key if retired else None,
-        "verified_at": _iso(retired_setting_updated_at) if retired else None,
+        "detail_verified": {
+            "verified": detail_verified,
+            "evidence_present": explicit["detail_verified"] is not None,
+            "evidence": explicit["detail_verified"]["evidence"] if detail_verified and explicit["detail_verified"] else None,
+            "verified_at": explicit["detail_verified"]["verified_at"] if detail_verified and explicit["detail_verified"] else None,
+        },
+        "parser_tested": {
+            "verified": parser_tested,
+            "evidence_present": explicit["parser_tested"] is not None,
+            "evidence": explicit["parser_tested"]["evidence"] if parser_tested and explicit["parser_tested"] else None,
+            "verified_at": explicit["parser_tested"]["verified_at"] if parser_tested and explicit["parser_tested"] else None,
+        },
+        "canary_ready": {
+            "verified": canary_ready,
+            "evidence_present": explicit["canary_ready"] is not None,
+            "evidence": explicit["canary_ready"]["evidence"] if canary_ready and explicit["canary_ready"] else None,
+            "verified_at": explicit["canary_ready"]["verified_at"] if canary_ready and explicit["canary_ready"] else None,
+        },
+        "production_enabled": {
+            "verified": production_verified,
+            "configured": bool(configured),
+            "evidence_present": production_record is not None,
+            "evidence": production_record["evidence"] if production_verified and production_record else None,
+            "verified_at": production_record["verified_at"] if production_verified and production_record else None,
+        },
+        "paused": {
+            "active": paused_verified,
+            "evidence": paused_setting_key if paused_verified else None,
+            "verified_at": _iso(paused_setting_updated_at) if paused_verified else None,
+        },
+        "retired": {
+            "active": retired_verified,
+            "evidence": retired_setting_key if retired_verified else None,
+            "verified_at": _iso(retired_setting_updated_at) if retired_verified else None,
+        },
     }
 
-    if retired:
+    if retired_verified:
         stage: str | None = "retired"
         reason = "Источник явно выведен из эксплуатации настройкой."
         checked_at = _iso(retired_setting_updated_at)
-    elif paused:
+    elif paused_verified:
         stage = "paused"
         reason = "Для источника включена ручная пауза."
         checked_at = _iso(paused_setting_updated_at)
@@ -155,19 +175,19 @@ def build_source_readiness(
         stage = "production_enabled"
         reason = production_record["evidence"]
         checked_at = production_record["verified_at"]
-    elif explicit["canary_ready"] is not None:
+    elif canary_ready and explicit["canary_ready"] is not None:
         stage = "canary_ready"
         reason = explicit["canary_ready"]["evidence"]
         checked_at = explicit["canary_ready"]["verified_at"]
-    elif explicit["parser_tested"] is not None:
+    elif parser_tested and explicit["parser_tested"] is not None:
         stage = "parser_tested"
         reason = explicit["parser_tested"]["evidence"]
         checked_at = explicit["parser_tested"]["verified_at"]
-    elif explicit["detail_verified"] is not None:
+    elif detail_verified and explicit["detail_verified"] is not None:
         stage = "detail_verified"
         reason = explicit["detail_verified"]["evidence"]
         checked_at = explicit["detail_verified"]["verified_at"]
-    elif catalogue_at is not None:
+    elif catalogue_verified:
         stage = "catalogue_verified"
         reason = "Есть успешный полный проход; карточки и парсер этим не подтверждаются."
         checked_at = catalogue_at
@@ -185,12 +205,12 @@ def build_source_readiness(
         checked_at = None
 
     next_action = NEXT.get(stage or "")
-    if configured and not production_verified and not paused and not retired:
+    if configured and not production_verified and not paused_verified and not retired_verified:
         reason = (
             f"{reason} Источник включён в конфигурацию, но отдельное evidence "
-            "production acceptance отсутствует."
+            "production acceptance отсутствует или не подтверждены предыдущие этапы."
         )
-        next_action = "Подтвердить acceptance и записать timestamped evidence на deployed SHA."
+        next_action = "Завершить этапы detail/parser/canary и зафиксировать acceptance на deployed SHA."
 
     stage_key = stage or ""
     return {
