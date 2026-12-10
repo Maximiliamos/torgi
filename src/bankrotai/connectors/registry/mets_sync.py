@@ -213,9 +213,12 @@ class MetsSourceCrawler:
                     "observed_unique_ids": len(seen),
                     "reported_total": total,
                     "initial_reported_total": first_total,
-                    "advertised_observed_delta": int(first_total or 0) - len(seen),
+                    "advertised_total_initial": first_total,
+                    "advertised_total_minimum": minimum_total,
+                    "advertised_total_maximum": maximum_total,
+                    "advertised_observed_delta": int(maximum_total or 0) - len(seen),
                     "observed_to_advertised_ratio": (
-                        len(seen) / int(first_total) if first_total else 0.0
+                        len(seen) / int(maximum_total) if maximum_total else 0.0
                     ),
                     "cross_page_overlap": overlap_count,
                     "cross_page_duplicate_rate": (
@@ -520,9 +523,12 @@ class MetsSourceCrawler:
                 "cross_page_overlap": self._overlap_count,
                 "observed_unique_ids": len(self._seen),
                 "observed_card_count": len(self._seen) + self._overlap_count,
-                "advertised_observed_delta": self._total - len(self._seen),
+                "advertised_total_initial": self._total,
+                "advertised_total_minimum": self._minimum_total,
+                "advertised_total_maximum": self._maximum_total,
+                "advertised_observed_delta": self._maximum_total - len(self._seen),
                 "observed_to_advertised_ratio": (
-                    len(self._seen) / self._total if self._total else 0.0
+                    len(self._seen) / self._maximum_total if self._maximum_total else 0.0
                 ),
                 "cross_page_duplicate_rate": (
                     self._overlap_count / (len(self._seen) + self._overlap_count)
