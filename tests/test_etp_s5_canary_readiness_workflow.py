@@ -14,14 +14,15 @@ ACCEPTANCE_SCRIPT = (ROOT / "scripts/verify-etp-canary-acceptance.ps1").read_tex
 
 
 def test_preflight_only_after_exact_accepted_main():
-    # P11, public WEB and functional smoke may finish in either order.
-    # Every trigger keeps the *same* exact-SHA production gates.
+    # Trigger after REG.RU and the final public functional acceptance.
+    # Production reliability remains a required exact-SHA check in the
+    # verifier, but must not trigger an early run before REG.RU is deployed.
     assert '- "P11 production acceptance"' in WORKFLOW
     assert '- "Public WEB smoke"' in WORKFLOW
     assert '- "Production functional reliability"' in WORKFLOW
-    # The exact-SHA acceptance verifier also requires this workflow; without
-    # its completion trigger, S5 can race it and fail before the gate finishes.
-    assert '- "Production reliability"' in WORKFLOW
+    assert '- "Deploy WEB and API to REG.RU"' in WORKFLOW
+    # The verifier still checks Production reliability by exact SHA.
+    assert "Production reliability" in SCRIPT
     assert "github.event.workflow_run.head_sha != ''" in WORKFLOW
     assert "github.event.workflow_run.conclusion == 'success'" in WORKFLOW
     assert "github.event.workflow_run.head_branch == 'main'" in WORKFLOW
