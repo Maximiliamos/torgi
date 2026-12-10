@@ -43,7 +43,7 @@ This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnos
 
 Regression tests assert that both code paths use the conversion helper and persist scalar local/remote address fields.
 
-Status: code fix awaiting CI and merge. The production network snapshot itself is already healthy.
+Status: PR #1387 CI run #5419 completed successfully across all nine jobs. Code fix is ready for review/merge; post-merge production verification is still required. The production network snapshot itself is already healthy.
 
 ## 3. S3 / map delivery
 
@@ -77,6 +77,12 @@ PR [#1386](https://github.com/Maximiliamos/torgi/pull/1386) consolidates the for
 The latest PR CI run [#5418](https://github.com/Maximiliamos/torgi/actions/runs/48632061198) completed successfully. All reported jobs passed, including PostgreSQL integration, SQLite, Python lint/types, database migrations, WEB checks/build, Docker smoke and Windows desktop smoke.
 
 PR #1386 remains open. Its CI success is not production acceptance. Merge and exact-SHA production evidence are still required.
+
+## 6. Runner IP serialization correction
+
+PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5419](https://github.com/Maximiliamos/torgi/actions/runs/48637050115) completed successfully across all nine jobs, including the full SQLite suite (2,692 passed), PostgreSQL integration, Python lint/types, WEB checks/build, migrations and both Docker smoke jobs.
+
+Status: `CI GREEN / AWAITING MERGE`. After merge and a safe deployment, run the diagnostic workflow again and verify that `source_address` and `remote_address` are scalar IP strings in the persisted snapshot.
 
 ## Remaining Agent 1 work
 
