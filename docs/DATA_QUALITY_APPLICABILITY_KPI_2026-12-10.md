@@ -35,7 +35,7 @@ Per-field completeness:
 
 Overall completeness is calculated across applicable field/lot pairs. Not Applicable and Unknown Applicability are reported separately and excluded from the denominator. A zero denominator returns null, not 0%.
 
-Per-field defect_percent counts applicable missing fields, invalid-only fields and partially invalid alternative values. The partial-invalid count is separate because the field can still be usable when one alternative is valid.
+Per-field defect_percent counts applicable missing fields and invalid-only fields. A partially invalid alternative is reported separately: when one alternative is valid, the field remains Present and is not counted as a field-level defect.
 
 ## Validation rules
 
