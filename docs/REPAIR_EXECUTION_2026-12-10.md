@@ -8,9 +8,9 @@
 
 ### Текущий baseline
 - Текущий `main` на момент сверки: `d9b52adcaffff96f24af932f07d89a36feefd15d`.
-- PR #1386 и #1387 открыты, не объединены, оба основаны на текущем main и имеют зелёный полный CI.
-- PR #1388, #1389 и #1391 остаются с незакрытыми ошибками CI; PR #1390 обновлён агентом №2, его новый CI #5433 выполняется на момент этой сверки.
-- Ни один из PR #1386–#1391 не объединён в main. Production deployment на изменениях этих PR не подтверждён.
+- PR #1386 открыт, head `3792a3ea47bb6159bb1b7dead10d044cceb9a9ac`, run #5457 — 9/9 success. PR #1387: code/runtime-test head `f5c7ba75719de2e48c8e9ccb8396d7b715066584` прошёл run #5488 9/9; текущий report-only head `11364bf051856d9c1e836ce68897e3e697ba9753`, run #5537 queued.
+- PR #1388 head `1b0674e233769f94a422420eba45c0bb0e9bca9a`, run #5535 queued; PR #1389 head `377a39a049dc4d14694c538251c0ccc3fa421c9c`, Draft, run #5539 pending; PR #1390 head `4d60e07075efbe4749efa4b19264da76a296db75`, Draft, run #5533 in progress; PR #1391 head `6b4ef2e26d6b9a3e84a9d69467536b3e5be8bc19`, run #5536 queued.
+- Все PR #1386–#1391 открыты и не объединены в main. Для PR #1388–#1391 текущие runs ещё не являются итоговой приёмкой. Production deployment на изменениях этих PR не подтверждён.
 
 ### ERR-20261210-001 — Backup / Restore: подтверждено
 - Run #101: [48626594120](https://github.com/Maximiliamos/torgi/actions/runs/48626594120), conclusion `success`.
@@ -23,12 +23,12 @@
 ### ERR-20261210-002 — Runner diagnostics: триггер подтверждён, serialization fix ожидает production
 - Run #3: [48630867978](https://github.com/Maximiliamos/torgi/actions/runs/48630867978), conclusion `success`: service `Running`, DNS/TCP 443/HTTPS успешны, failed endpoints 0, snapshot persistence без warning.
 - Снимок до исправления сохранял `source_address` как `MSFT_NetIPAddress (...)` вместо scalar IP. Это фактический дефект данных, обнаруженный в логе run #3.
-- PR #1387 исправляет преобразование CIM `IPAddress` в строку, сохраняет source/remote IP и делает overall health зависимым от состояния Runner service.
-- Текущий PR #1387 head: `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; run #5429 [48639305447](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) — 9/9 jobs success.
-- Статус: `CI_GREEN_AWAITING_MERGE_AND_POST_DEPLOY_SNAPSHOT`. Новое production значение IP после фикса пока не подтверждено, поскольку PR не объединён и повторного deployment не было.
+- PR #1387 исправляет преобразование CIM `IPAddress` в строку, сохраняет source/remote IP и делает overall health зависимым от состояния Runner service. Дополнительно добавлен Windows PowerShell runtime test, который извлекает фактическую функцию из скрипта и проверяет CIM-like, .NET IPAddress, scalar string и null.
+- Code/runtime-test head `f5c7ba75719de2e48c8e9ccb8396d7b715066584`; run #5488 [48659916170](https://github.com/Maximiliamos/torgi/actions/runs/48659916170) — 9/9 jobs success. Последний report-only head `11364bf051856d9c1e836ce68897e3e697ba9753`; run #5537 ожидает CI.
+- Статус: `CODE_CI_GREEN_AWAITING_OWNER_REVIEW_AND_POST_DEPLOY_SNAPSHOT`. Новое production значение IP после фикса пока не подтверждено, поскольку PR не объединён и повторного deployment не было.
 
 ### ERR-20261210-003 / 018 / 019 — Acceptance и CI
-- PR #1386 head `647f5ac30c7d43193e0ced95554ae339feee1012`; run #5418 [48632061198](https://github.com/Maximiliamos/torgi/actions/runs/48632061198) — все 9 jobs success.
+- PR #1386 current head `3792a3ea47bb6159bb1b7dead10d044cceb9a9ac`; run #5457 [48659162650](https://github.com/Maximiliamos/torgi/actions/runs/48659162650) — все 9 jobs success.
 - PR #1386 восстанавливает push P11 exact-SHA gate, учитывает DB/API vs configured S3 map delivery, добавляет Production reliability как триггер S5 и закрепляет SQLite/PostgreSQL jobs на Ubuntu 24.04 без отключения EGL/test coverage.
 - Статус: `CI_GREEN_AWAITING_OWNER_REVIEW_AND_MERGE`. Production acceptance не подтверждена.
 
@@ -41,13 +41,13 @@
 ### Межагентная координация — последний снимок
 | Агент | PR | Последний проверенный результат | Следующий блокер |
 |---|---|---|---|
-| №1 | #1386, #1387 | CI 9/9 на обоих PR | owner review/merge; затем safe deployment и acceptance |
-| №2 | #1390 | head `fa067ecfdf4314354ccaf60708c56c9d505e4748`; CI #5433 in progress | дождаться CI и подтвердить date-only scope / source receipts |
-| №3 | #1391 | CI #5430 failed | Fedresurs cooldown regression, MyPy, Frontend readiness |
-| №4 | #1389 | CI #5427 failed; Draft | provenance/hash verification, identity mismatch, scale, MyPy |
-| №5 | #1388 | CI #5422 failed | MyPy, Invalid validation, rerun after CI base fix |
+| №1 | #1386, #1387 | #1386 run #5457 9/9; #1387 code head #5488 9/9, report-only head #5537 queued | owner review/merge; после #1386 — rebase #1387 из-за общего `ci.yml`; затем safe deployment |
+| №2 | #1390 | head `4d60e070`; run #5533 in progress; Draft | проверить detail_empty не открывает circuit; date-only, submitted/accepted и source receipts |
+| №3 | #1391 | head `6b4ef2e2`; run #5536 queued | проверить MyPy после прежней ошибки line 480; catalogue stage только для discovered; production требует registered+configured+evidence |
+| №4 | #1389 | head `377a39a0`; run #5539 pending; Draft | canonical evidence payload пока не пересчитывается независимо; при отсутствии payload статус должен быть pointer-consistent/partially-confirmed, не confirmed |
+| №5 | #1388 | head `1b0674e2`; run #5535 queued | дождаться полного CI; проверить applicability/Invalid и интеграцию с #1391 |
 
-Агент №1 не изменял чужие ветки, не объединял PR и не выполнял production deployment. Межагентные дефекты зафиксированы в комментариях соответствующих PR; merge остаётся за владельцем проекта.
+Агент №1 не изменял чужие ветки, не объединял PR и не выполнял production deployment. Межагентные замечания и порядок интеграции зафиксированы в комментариях PR. Порядок после owner approval: #1386 → rebase/merge #1387; #1391 → rebase/merge #1388; #1390 согласовать с обновлённым source-resilience контрактом #1391; #1389 отдельно после подтверждения provenance. Все PR требуют повторного полного CI после rebase. Merge остаётся за владельцем проекта.
 
 ### Следующие действия агента №1
 1. Держать #1386 и #1387 готовыми к owner review; не merge самостоятельно.
