@@ -147,7 +147,7 @@ def test_invalid_address_cadastre_status_region_and_url_are_reported() -> None:
             auction_status="unknown",
             region_code="999",
             lot_url="javascript:alert(1)",
-            source_url="not-a-url",
+            source_url=None,
         )
     )
 
