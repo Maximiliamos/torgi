@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -43,25 +45,54 @@ DATE_REFRESH_OUTCOMES = (
 
 
 def _date_refresh_error_outcome(exc: BaseException, failure) -> str:
-    """Classify a detail attempt without conflating provider and parser failures."""
-    if (
-        failure.operational
-        or failure.http_status in {401, 403, 429, 451}
-        or failure.category in {"authentication", "access_limited", "http_429"}
-    ):
+    """Classify detail failures; deterministic page/identity errors precede network fallback."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    messages: list[str] = []
+    explicit_statuses: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        messages.append(f"{type(current).__name__}: {current}")
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if isinstance(status, int):
+            explicit_statuses.add(status)
+        match = re.search(
+            r"\\bHTTP(?:\\s+status(?:\\s+code)?)?\\s*(401|403|429|451)\\b"
+            r"|\\b(401|403|429|451)\\s+(?:client error|too many requests)\\b",
+            str(current),
+            flags=re.IGNORECASE,
+        )
+        if match:
+            explicit_statuses.update(int(value) for value in match.groups() if value)
+        current = current.__cause__ or current.__context__
+
+    message = " | ".join(messages).casefold()
+    if explicit_statuses.intersection({401, 403, 429, 451}):
         return "source_access_error"
-    message = str(exc).casefold()
+    if failure.category in {"authentication", "access_limited", "http_429"}:
+        return "source_access_error"
+
     if any(marker in message for marker in (
-        "placeholder", "empty or script-only", "detail page is empty",
+        "placeholder", "interstitial", "empty or script-only",
+        "detail page is empty", "detail html is empty", "lot page is empty",
         "empty detail", "blank detail", "no detail content",
     )):
         return "detail_empty"
     if any(marker in message for marker in (
         "identity", "sku", "schema", "main product form",
         "outside the exact source", "requested detail", "primary detail",
-        "redirect changed source",
+        "redirect changed source", "contradicts url",
     )):
         return "schema_mismatch"
+
+    if failure.category in {
+        "parser_contract", "validation", "internal_error",
+        "database_integrity", "coverage_guard",
+    } or isinstance(exc, (ValueError, TypeError, KeyError, AssertionError)):
+        return "parser_error"
+    if failure.operational:
+        return "source_access_error"
     return "parser_error"
 
 
@@ -163,15 +194,27 @@ def _template(row: SourceLot) -> NormalizedLot:
         detail_level="search", raw_data={})
 
 
-async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
+async def fetch_dates(
+    connector,
+    row: SourceLot,
+    *,
+    on_submit: Callable[[], None] | None = None,
+) -> NormalizedLot:
+    """Fetch one exact publication; on_submit marks dispatch to its connector."""
+    def mark_submitted() -> None:
+        if on_submit is not None:
+            on_submit()
+
     if row.source_system == "cdtrf.ru":
         from bankrotai.services.etp_cdtrf_canary import fetch_verified_cdtrf_lot
         raw = row.raw_data or {}
         trade, number = str(raw.get("trade_id") or ""), str(raw.get("trade_lot_id") or "")
         if row.external_id != "cdtrf:" + number:
             raise ValueError("CDTRF publication has no exact trade/lot binding")
+        mark_submitted()
         lot = await asyncio.to_thread(fetch_verified_cdtrf_lot, trade, number, session=connector.session)
     elif row.source_system == "alfalot.ru":
+        mark_submitted()
         lot = await connector.fetch_saved_publication(
             external_id=row.external_id, lot_url=row.lot_url,
             procedure_number=row.procedure_number, raw_data=row.raw_data or {},
@@ -192,15 +235,18 @@ async def fetch_dates(connector, row: SourceLot) -> NormalizedLot:
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
         requested = native or row.external_id
         fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
+        mark_submitted()
         lot = await fetch(requested)
         if (lot.source_system, lot.external_id) == (row.source_system, requested):
             lot = replace(lot, external_id=row.external_id)
     elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):
         lot = _template(row)
+        mark_submitted()
         enriched = await connector.enrich_lot(lot)
         if isinstance(enriched, NormalizedLot):
             lot = enriched
     else:
+        mark_submitted()
         lot = await connector.fetch_lot(row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
@@ -231,7 +277,6 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
     proofs = dict(raw.get("verified_source_fields") or {})
     previous_proofs = {field: proofs.get(field) for field in observed}
-    previous_type = row.auction_type
     changes = {}
     for field, value in observed.items():
         proof_time = parse_timestamp((proofs.get(field) or {}).get("checked_at_utc"))
@@ -250,13 +295,10 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
                     "observed_fields": sorted(observed), "sha256": digest,
                     "source_system": row.source_system, "external_id": row.external_id, "run_id": run_id}
     row.raw_data = raw
-    if detail.auction_type and len(detail.auction_type) <= 100:
-        row.auction_type = detail.auction_type
     log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
                {"source_lot_id": row.id, "run_id": run_id, "changes": changes, "observed_fields": sorted(observed),
                 "evidence_sha256": digest, "checked_at_utc": fetched_at.isoformat(),
-                "previous_verification": previous_proofs, "previous_date_receipt": previous_receipt,
-                "previous_auction_type": previous_type})
+                "previous_verification": previous_proofs, "previous_date_receipt": previous_receipt})
     session.flush()
     return changes
 
@@ -336,13 +378,17 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             with self.session_factory() as session:
                 error = source_access_error(session, spec.source_id)
             if error:
+                outcomes["source_access_error"] += 1
                 result.error, result.phase = error, "access_deferred"
                 stopped = True
                 break
             try:
                 fetched_at = datetime.now(timezone.utc)
                 last_request = time.monotonic()
-                detail = await self._await_with_lease_heartbeat(run_id, fetch_dates(connector, row))
+                detail = await self._await_with_lease_heartbeat(
+                    run_id,
+                    fetch_dates(connector, row, on_submit=lambda: outcomes.update(["submitted"])),
+                )
                 outcomes["accepted"] += 1
                 observed_fields = [
                     field for field in AUCTION_DATE_FIELDS
