@@ -326,7 +326,7 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
     from bankrotai.services.source_resilience import classify_source_error
 
     assert DATE_REFRESH_OUTCOMES == (
-        "accepted", "completed", "no_date_found", "source_access_error",
+        "submitted", "accepted", "completed", "no_date_found", "source_access_error",
         "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
     )
     assert _date_refresh_error_outcome(
