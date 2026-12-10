@@ -196,6 +196,21 @@ def _template(row: SourceLot) -> NormalizedLot:
         detail_level="search", raw_data={})
 
 
+def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
+    match = re.fullmatch(r"torgi-russia:(\\d+)", external_id)
+    if match is None or not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "xn----etbpba5admdlad.xn--p1ai"
+        and parsed.path.rstrip("/") == f"/lot/{match.group(1)}"
+    )
+
+
 def _lot_online_url_matches(url: object, external_id: str) -> bool:
     if not isinstance(url, str) or not url:
         return False
@@ -254,7 +269,9 @@ async def fetch_dates(
 
                 if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
                     raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
-        requested = native or row.external_id
+        if native is None:
+            raise ValueError("M-ETS publication lacks an exact native trade/lot identity")
+        requested = native
         fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
         mark_submitted()
         lot = await fetch(requested)
@@ -262,6 +279,15 @@ async def fetch_dates(
             lot = replace(lot, external_id=row.external_id)
     elif "detail_enrichment" in connector.capabilities and not ({"detail", "fetch_lot"} & connector.capabilities):
         lot = _template(row)
+        if row.source_system == "lot-online.ru":
+            if (
+                not row.external_id.startswith("lot-online:")
+                or not _lot_online_url_matches(row.source_url or row.lot_url, row.external_id)
+            ):
+                raise ValueError("Lot-online stored publication URL does not match its product identity")
+        elif row.source_system == "torgi-russia.ru":
+            if not _torgi_russia_url_matches(row.source_url or row.lot_url, row.external_id):
+                raise ValueError("Torgi Russia stored publication URL does not match its lot identity")
         mark_submitted()
         enriched = await connector.enrich_lot(lot)
         if isinstance(enriched, NormalizedLot):
@@ -271,6 +297,16 @@ async def fetch_dates(
         lot = await connector.fetch_lot(row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
+    if row.source_system == "torgi-russia.ru":
+        raw = lot.raw_data or {}
+        expected_url = row.source_url or row.lot_url
+        if (
+            raw.get("detail_identity_verified") is not True
+            or raw.get("detail_external_id") != row.external_id
+            or not _torgi_russia_url_matches(expected_url, row.external_id)
+            or not _torgi_russia_url_matches(raw.get("torgi_russia_url"), row.external_id)
+        ):
+            raise ValueError("Torgi Russia exact publication URL or detail identity evidence mismatch")
     if row.source_system == "lot-online.ru":
         raw = lot.raw_data or {}
         stored_url = row.source_url or row.lot_url
