@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from bankrotai.db import AppSetting, Base
+from bankrotai.connectors.registry.direct_etp_catalogue import PROFILES
+from bankrotai.services.reliability import reliability_sources
+
+
+def _sessions():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def _isolate_source_registry(monkeypatch, *, configured=(), registered=()):
+    monkeypatch.setattr(
+        "bankrotai.services.ingestion.default_source_specs",
+        lambda: tuple(SimpleNamespace(source_id=source_id) for source_id in configured),
+    )
+    monkeypatch.setattr(
+        "bankrotai.connectors.registry.connector_registry.source_ids",
+        lambda: tuple(registered),
+    )
+
+
+def test_reliability_inventory_contains_all_22_profiles_without_run_history(monkeypatch):
+    _isolate_source_registry(monkeypatch)
+    factory = _sessions()
+    with factory() as session:
+        result = reliability_sources(session)
+
+    discovered = [item for item in result["items"] if item["discovered"]]
+    discovered_ids = {item["canonical_id"] for item in discovered}
+
+    assert len(PROFILES) == 22
+    assert result["inventory_total"] == 22
+    assert len(discovered) == 22
+    assert discovered_ids == {profile.source_id for profile in PROFILES}
+    assert len({item["canonical_id"] for item in result["items"]}) == len(result["items"])
+    assert all(item["readiness_stage"] == "discovered" for item in discovered)
+
+
+def test_connector_registration_and_configuration_do_not_fake_readiness(monkeypatch):
+    _isolate_source_registry(
+        monkeypatch,
+        configured=("cdtrf.ru",),
+        registered=("cdtrf.ru",),
+    )
+    factory = _sessions()
+    with factory() as session:
+        result = reliability_sources(session)
+
+    item = next(value for value in result["items"] if value["canonical_id"] == "cdtrf.ru")
+    assert item["configured"] is True
+    assert item["registered"] is True
+    assert item["pilot"] is False
+    assert item["readiness_stage"] == "discovered"
+    assert item["readiness_evidence"]["production_enabled"]["verified"] is False
+    assert "acceptance" in item["readiness_reason"]
+
+
+def test_pause_setting_is_exposed_as_timestamped_readiness_evidence(monkeypatch):
+    _isolate_source_registry(monkeypatch)
+    factory = _sessions()
+    with factory() as session:
+        session.add(AppSetting(key="source_paused:cdtrf.ru", value="true"))
+        session.commit()
+        result = reliability_sources(session)
+
+    item = next(value for value in result["items"] if value["canonical_id"] == "cdtrf.ru")
+    evidence = item["readiness_evidence"]["paused"]
+    assert item["paused"] is True
+    assert item["effective_scheduled"] is False
+    assert item["readiness_stage"] == "paused"
+    assert evidence["active"] is True
+    assert evidence["evidence"] == "source_paused:cdtrf.ru"
+    assert evidence["verified_at"] is not None
