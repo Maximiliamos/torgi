@@ -1,8 +1,8 @@
-# Agent 1 — infrastructure verification, 2026-12-10
+# Agent 1 — infrastructure verification, updated 2026-12-11
 
 Repository: `Maximiliamos/torgi`
 
-Baseline inspected: `d9b52adcaffff96f24af932f07d89a36feefd15d` (main).
+Latest main inspected: `d9b52adcaffff96f24af932f07d89a36feefd15d` (still current at the 2026-12-11 check).
 
 This is an evidence log for Agent 1's infrastructure, backup, deployment and acceptance work. A successful CI run is not treated as production deployment evidence.
 
@@ -43,7 +43,7 @@ This PR adds `ConvertTo-IpAddressString` to both the reusable PowerShell diagnos
 
 Regression tests assert that both code paths use the conversion helper, persist scalar local/remote address fields, and fail closed when the runner service is not running.
 
-Status: final code head `752ee008284867baa657854cc35add3a3eee8ee3` passed CI run #5426 across all nine jobs. SQLite: 2,693 passed, 12 deselected; PostgreSQL integration: 12 passed; database migrations, Python lint/types, WEB checks/build, Windows desktop smoke, Docker operator smoke, dependency audit and Docker read-only smoke all passed. An intermediate docs-only run #5420 hit a transient Ubuntu 26.04 apt-index failure for `libegl1`; the subsequent full run #5426 succeeded on Ubuntu 26.04. PR #1386 still provides a stability improvement by pinning Python/PostgreSQL jobs to Ubuntu 24.04. PR #1387 is ready for review/merge; post-merge production verification is still required. The production network snapshot itself is already healthy.
+Status: code head `752ee008284867baa657854cc35add3a3eee8ee3` passed CI run #5426. The current PR head is `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; its latest CI run #5429 [48639305447](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) also completed successfully across all nine jobs: PostgreSQL integration, SQLite, Python lint/types, database migrations, WEB typecheck/lint/tests/build, Windows desktop smoke, dependency audit, Docker operator queue smoke and Docker read-only production smoke. PR #1387 remains open and is awaiting owner review/merge. Post-merge production verification is still required. The pre-fix production network snapshot is healthy for endpoint reachability but contains malformed source_address values; scalar IP values and runner_service_healthy have not yet been verified in a post-fix production snapshot.
 
 ## 3. S3 / map delivery
 
@@ -56,14 +56,14 @@ Production verification is still pending because the main deployment below was b
 For main SHA `d9b52adcaffff96f24af932f07d89a36feefd15d`:
 
 - Home deploy run [#529](https://github.com/Maximiliamos/torgi/actions/runs/48629820133) failed at the explicit guard `Refuse production redeploy while nationwide ingestion is active`.
-- The active ingestion run had a live heartbeat and an unexpired lease at the time of the check.
+- The durable ingestion run had a live heartbeat and an unexpired lease at the time of that check. Its current lease state has not been rechecked; do not assume it is still active.
 - The guard prevented database migration and production worker/container replacement.
 - REG.RU and Cloudflare deployments failed closed while waiting for successful Home deployment of the exact SHA.
 - Public WEB smoke, Production functional acceptance, P11 and S5 were skipped downstream.
 
 This is not evidence of a deployment defect in Docker or the web bundle. It is a deliberate safety hold. Do not bypass it or terminate the active import to force deployment.
 
-Status: `BLOCKED — ACTIVE INGESTION`. Recheck only after the durable ingestion run reaches a terminal state and its lease is no longer active. Then deploy the exact current main SHA and verify Home → Cloudflare/REG.RU → Public WEB → Production functional → P11 → S5.
+Status: `DEPLOYMENT NOT VERIFIED — SAFETY RECHECK REQUIRED`. No newer main deployment attempt was found in the latest Actions history. Recheck the durable ingestion run and lease before any deployment. Only after the guard reports safe and the owner authorizes deployment, deploy the exact current main SHA and verify Home → Cloudflare/REG.RU → Public WEB → Production functional → P11 → S5.
 
 ## 5. Consolidated acceptance/CI PR
 
@@ -80,18 +80,17 @@ PR #1386 remains open. Its CI success is not production acceptance. Merge and ex
 
 ## 6. Runner IP serialization correction
 
-PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5426](https://github.com/Maximiliamos/torgi/actions/runs/48638496736) completed successfully across all nine jobs, including the full SQLite suite (2,693 passed, 12 deselected), PostgreSQL integration (12 passed), Python lint/types, WEB checks/build, migrations, Windows desktop smoke and both Docker smoke jobs.
+PR [#1387](https://github.com/Maximiliamos/torgi/pull/1387) contains the CIM IP-address serialization fix, the workflow update, two regression tests and this evidence report. Production reliability CI run [#5426](https://github.com/Maximiliamos/torgi/actions/runs/48638496736) passed the final code changes across all nine jobs. The latest PR head is `bf3c442db231ee8d996e8204f90cb6e2184fc5b7`; latest run [#5429](https://github.com/Maximiliamos/torgi/actions/runs/48639305447) also passed all nine jobs. All nine job conclusions are success.
 
-Status: `CI GREEN / AWAITING MERGE`. After merge and a safe deployment, run the diagnostic workflow again and verify that `source_address` and `remote_address` are scalar IP strings and `runner_service_healthy=true` in the persisted snapshot.
+Status: `CI GREEN / AWAITING OWNER REVIEW AND MERGE`. After owner-approved merge and a safe deployment, run diagnostics again and verify scalar `source_address`/`remote_address` plus `runner_service_healthy=true` in the persisted production snapshot.
 
 ## Remaining Agent 1 work
 
-1. Merge PR #1386 after repository-owner review.
-2. Merge PR #1387 after repository-owner review; its final CI is green.
-3. Wait for active nationwide ingestion to complete naturally.
-4. Re-run Home deployment for the exact main SHA; do not bypass the safety guard.
+1. Keep PR #1386 and #1387 ready for repository-owner review; do not merge without owner approval.
+2. Recheck the durable nationwide ingestion heartbeat/lease; the last observed state was active at Home deploy run #529, but current state is not verified.
+3. After explicit owner authorization and a safe guard result, re-run Home deployment for the exact main SHA; do not bypass the safety guard.
 5. Verify Cloudflare and REG.RU deployment on the same SHA.
 6. Obtain successful Public WEB, Production functional, P11 and S5 evidence on that SHA.
 7. Verify that the S3/DB-API delivery mode is reported correctly in production Reliability.
 8. Re-run runner diagnostics after the scalar-address fix is deployed and inspect persisted IP fields and runner service health.
-9. Update this report and the central repair execution log with the exact deployed SHA and artifact/run links.
+9. Update this report and the central repair execution log with the exact deployed SHA and artifact/run links. The central log has a new 2026-12-11 coordination snapshot on the #1386 branch; it is not in main until that PR is merged.
