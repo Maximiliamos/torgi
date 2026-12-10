@@ -24,11 +24,11 @@
 - Run #3: [48630867978](https://github.com/Maximiliamos/torgi/actions/runs/48630867978), conclusion `success`: service `Running`, DNS/TCP 443/HTTPS успешны, failed endpoints 0, snapshot persistence без warning.
 - Снимок до исправления сохранял `source_address` как `MSFT_NetIPAddress (...)` вместо scalar IP. Это фактический дефект данных, обнаруженный в логе run #3.
 - PR #1387 исправляет преобразование CIM `IPAddress` в строку, сохраняет source/remote IP и делает overall health зависимым от состояния Runner service. Дополнительно добавлен Windows PowerShell runtime test, который извлекает фактическую функцию из скрипта и проверяет CIM-like, .NET IPAddress, scalar string и null.
-- Code/runtime-test head `f5c7ba75719de2e48c8e9ccb8396d7b715066584`; run #5488 [48659916170](https://github.com/Maximiliamos/torgi/actions/runs/48659916170) — 9/9 jobs success. Последний report-only head `11364bf051856d9c1e836ce68897e3e697ba9753`; run #5537 ожидает CI.
+- Code/runtime-test head `f5c7ba75719de2e48c8e9ccb8396d7b715066584` прошёл run #5488 [48659916170](https://github.com/Maximiliamos/torgi/actions/runs/48659916170), 9/9. Текущий report-only head `11364bf051856d9c1e836ce68897e3e697ba9753`; run #5537 in progress.
 - Статус: `CODE_CI_GREEN_AWAITING_OWNER_REVIEW_AND_POST_DEPLOY_SNAPSHOT`. Новое production значение IP после фикса пока не подтверждено, поскольку PR не объединён и повторного deployment не было.
 
 ### ERR-20261210-003 / 018 / 019 — Acceptance и CI
-- PR #1386 current head `3792a3ea47bb6159bb1b7dead10d044cceb9a9ac`; run #5457 [48659162650](https://github.com/Maximiliamos/torgi/actions/runs/48659162650) — все 9 jobs success.
+- PR #1386 code head `3792a3ea47bb6159bb1b7dead10d044cceb9a9ac` прошёл run #5457 [48659162650](https://github.com/Maximiliamos/torgi/actions/runs/48659162650), 9/9. Текущий documentation head `352a52bb91190e62a2e2b84ff7283e2720ac162f`; run #5543 queued.
 - PR #1386 восстанавливает push P11 exact-SHA gate, учитывает DB/API vs configured S3 map delivery, добавляет Production reliability как триггер S5 и закрепляет SQLite/PostgreSQL jobs на Ubuntu 24.04 без отключения EGL/test coverage.
 - Статус: `CI_GREEN_AWAITING_OWNER_REVIEW_AND_MERGE`. Production acceptance не подтверждена.
 
@@ -41,11 +41,11 @@
 ### Межагентная координация — последний снимок
 | Агент | PR | Последний проверенный результат | Следующий блокер |
 |---|---|---|---|
-| №1 | #1386, #1387 | #1386 run #5457 9/9; #1387 code head #5488 9/9, report-only head #5537 queued | owner review/merge; после #1386 — rebase #1387 из-за общего `ci.yml`; затем safe deployment |
-| №2 | #1390 | head `4d60e070`; run #5533 in progress; Draft | проверить detail_empty не открывает circuit; date-only, submitted/accepted и source receipts |
-| №3 | #1391 | head `6b4ef2e2`; run #5536 queued | проверить MyPy после прежней ошибки line 480; catalogue stage только для discovered; production требует registered+configured+evidence |
-| №4 | #1389 | head `377a39a0`; run #5539 pending; Draft | canonical evidence payload пока не пересчитывается независимо; при отсутствии payload статус должен быть pointer-consistent/partially-confirmed, не confirmed |
-| №5 | #1388 | head `1b0674e2`; run #5535 queued | дождаться полного CI; проверить applicability/Invalid и интеграцию с #1391 |
+| №1 | #1386, #1387 | #1386 code head #5457 9/9, docs head #5543 queued; #1387 code head #5488 9/9, report head #5537 in progress | owner review/merge; после #1386 — rebase #1387 из-за общего `ci.yml`; затем safe deployment |
+| №2 | #1390 | head `3a546543`; run #5551 queued; Draft. Предыдущий #5533 выявил syntax error в UTF-8 bytes fixture | подтвердить исправление fixture, detail_empty не должен увеличивать operational circuit failures; date-only и receipts |
+| №3 | #1391 | head `c7743caa`; run #5550 queued. Предыдущий #5499 выявил MyPy error в source_resilience.py:480 | подтвердить MyPy fix; catalogue stage только для discovered; production требует registered+configured+evidence |
+| №4 | #1389 | head `e2a10340`; run #5555 queued; Draft | field_evidence_sha256 теперь пересчитывается; уточнить, что digest тела первоисточника остаётся pointer, если сам payload недоступен; не переоценивать provenance |
+| №5 | #1388 | head `4deeb3c8`; run #5556 queued | дождаться полного CI; проверить applicability/Invalid и интеграцию с #1391 |
 
 Агент №1 не изменял чужие ветки, не объединял PR и не выполнял production deployment. Межагентные замечания и порядок интеграции зафиксированы в комментариях PR. Порядок после owner approval: #1386 → rebase/merge #1387; #1391 → rebase/merge #1388; #1390 согласовать с обновлённым source-resilience контрактом #1391; #1389 отдельно после подтверждения provenance. Все PR требуют повторного полного CI после rebase. Merge остаётся за владельцем проекта.
 
