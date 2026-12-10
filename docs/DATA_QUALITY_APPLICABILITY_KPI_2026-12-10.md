@@ -44,7 +44,7 @@ Per-field defect_percent counts applicable missing fields and invalid-only field
 - Price: start_price and current_price are alternatives. A lot has a valid price if at least one value is finite and greater than zero. If one value is invalid but the other is valid, the field remains Present; the invalid raw value is counted in invalid_values and the lot is counted as partial_invalid. If all supplied values are invalid, the field is Invalid. If both are absent, it is Applicable Missing. Zero and negative values are invalid.
 - Status: empty is missing; values in the configured ended-status set plus active, scheduled and paused are valid; other non-empty values, including unknown, are invalid.
 - Region: empty is missing; non-empty values must resolve through the canonical normalize_region_code directory.
-- URL: at least one of lot_url/source_url must be an absolute HTTP(S) URL with a host. Invalid alternative URLs are counted without invalidating a field that has another valid URL.
+- URL: at least one of lot_url/source_url must be an absolute HTTP(S) URL with a host. Invalid alternative URLs are counted in invalid_values; the field is Invalid only if no valid URL remains, otherwise it is Present with partial_invalid.
 
 ## Counts and compatibility
 
