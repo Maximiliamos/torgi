@@ -985,10 +985,10 @@ class CadastralGeocoder:
         }
 
         if not interactive and not self._circuit_available("nspd"):
-            return None
+            raise GeoProviderUnavailable("nspd", "circuit_open")
         with self._nspd_request_lock:
             if not interactive and not self._circuit_available("nspd"):
-                return None
+                raise GeoProviderUnavailable("nspd", "circuit_open")
             data = None
             max_attempts = 2 if interactive else 1
             for attempt in range(max_attempts):
