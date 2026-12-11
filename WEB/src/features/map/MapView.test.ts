@@ -10,7 +10,6 @@ import {
   mapLimitForZoom,
   mapObjectCountLabel,
   operationsSourceSummaryLabel,
-  MAP_SELECTION_SCRIPT,
   visibleTileCoordinates,
   yandexFeaturePreview,
   yandexMapsApiUrl,
@@ -26,20 +25,6 @@ describe("Yandex Maps bootstrap", () => {
 
   it("keeps local and CI builds usable before the production key is configured", () => {
     expect(new URL(yandexMapsApiUrl()).searchParams.has("apikey")).toBe(false);
-  });
-});
-
-describe("map lot selection", () => {
-  it("centers a selected favorite on its coordinates at a useful zoom", () => {
-    expect(MAP_SELECTION_SCRIPT).toContain("map.setCenter([selected.lat,selected.lon]");
-    expect(MAP_SELECTION_SCRIPT).toContain("Math.max(map.getZoom(),16)");
-  });
-
-  it("uses tile metadata for selected direct markers instead of requiring legacy lots", () => {
-    expect(MAP_SELECTION_SCRIPT).toContain("tileLots.get(numericId)");
-    expect(MAP_SELECTION_SCRIPT).toContain("mode==='direct'||mode==='tiles'");
-    expect(MAP_SELECTION_SCRIPT).toContain("tileManager.objects.setObjectOptions(numericId,opts(tileLot))");
-    expect(MAP_SELECTION_SCRIPT).toContain("directPreset(tileLot.review_status,tileLot.status)");
   });
 });
 

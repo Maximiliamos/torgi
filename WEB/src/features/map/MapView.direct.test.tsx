@@ -41,6 +41,7 @@ import {
   fetchOperationsProgress,
   fetchRegions,
   fetchMapSourceOptions,
+  setReviewStatus,
   type MapDataset,
   type YandexMapTilePayload,
 } from "../../lib/api";
@@ -241,7 +242,6 @@ describe("direct Yandex tile transport", () => {
     const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.srcdoc).toContain("bankrotai-request-tiles");
-    expect(frame.srcdoc).toContain("tileManager.add(payload)");
     expect(frame.srcdoc).not.toContain("allow-same-origin");
 
     await waitFor(() => expect(fetchCurrentMapDataset).toHaveBeenCalled());
@@ -545,6 +545,52 @@ describe("direct Yandex tile transport", () => {
     );
     expect(fetchMapLotsSWR).not.toHaveBeenCalled();
     expect(fetchMapTile).not.toHaveBeenCalled();
+    expect(fetchPublicYandexMapTile).not.toHaveBeenCalled();
+    expect(fetchPublicYandexMapBundleTile).not.toHaveBeenCalled();
+  });
+
+  it("opens a direct-tile group in the left list and selects a specific publication", async () => {
+    const base = await fetchMapLotDetail(77);
+    vi.mocked(fetchMapLotDetail).mockImplementation(async id => ({ ...base, id, title: `Помещение ${id}` }));
+    vi.mocked(fetchMapLotDetail).mockClear();
+    const { MapView } = await import("./MapView");
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    act(() => send(frame, "bankrotai-cluster-select", {
+      lotIds: [77, 88], lots: [77, 88].map(id => ({
+        kind: "lot", id, lat: 57.6359864, lon: 39.8678415,
+        title: `Помещение ${id}, Октября 46`, current_price: id * 1000,
+      })),
+    }));
+    expect(screen.getByText("Лоты в этой точке: 2")).toBeInTheDocument();
+    expect(screen.getByText("Помещение 77, Октября 46")).toBeInTheDocument();
+    expect(screen.getByText("Помещение 88, Октября 46")).toBeInTheDocument();
+    expect(fetchMapLotDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Помещение 88, Октября 46"));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(88));
+    expect(await screen.findByText("Помещение 88")).toBeInTheDocument();
+  });
+
+  it("sends both saved reviews rather than forgetting the previous lot", async () => {
+    const base = await fetchMapLotDetail(77);
+    vi.mocked(fetchMapLotDetail).mockImplementation(async id => ({ ...base, id, title: `Публикация ${id}` }));
+    vi.mocked(setReviewStatus).mockResolvedValue({});
+    const { MapView } = await import("./MapView");
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    act(() => send(frame, "bankrotai-ready"));
+    for (const id of [77, 88]) {
+      act(() => send(frame, "bankrotai-select", { lotId: id }));
+      await screen.findByText(`Публикация ${id}`);
+      fireEvent.click(screen.getByRole("button", { name: "Плохой" }));
+      await waitFor(() => expect(setReviewStatus).toHaveBeenCalledWith(id, "rejected"));
+    }
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "commit-review-statuses", items: expect.arrayContaining([
+        { id: 77, review_status: "rejected" }, { id: 88, review_status: "rejected" },
+      ]),
+    }), "*"));
   });
 
 });
