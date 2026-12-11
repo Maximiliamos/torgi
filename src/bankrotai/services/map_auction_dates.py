@@ -539,21 +539,26 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     field for field in AUCTION_DATE_FIELDS
                     if to_moscow_datetime(getattr(detail, field)) is not None
                 ]
+                closed = False
+                geo_updated = 0
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
-                        self.closed_publications += apply_observed_closure(
+                        closed = apply_observed_closure(
                             session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_geo_inputs and row.processed_lot_id is not None:
                         from bankrotai.services.source_detail_geo_repair import repair_source_details_for_geo
                         repair = repair_source_details_for_geo(
                             session, details=[(row.processed_lot_id, detail)], apply=True)
-                        self.geo_inputs_filled += repair["updated"]
+                        geo_updated = repair["updated"]
                     session.commit()
+                self.closed_publications += closed
+                self.geo_inputs_filled += geo_updated
                 outcomes["completed" if observed_fields else "no_date_found"] += 1
-                result.items_updated += bool(changes)
-                result.items_unchanged += not changes
+                changed = bool(changes or closed or geo_updated)
+                result.items_updated += changed
+                result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())
                 failures = 0
             except Exception as exc:

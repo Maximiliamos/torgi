@@ -1082,7 +1082,6 @@ def refresh_map_auction_dates_task(self, sources: list[str] | None = None,
                                  include_unmapped: bool = True) -> dict[str, Any]:
     import asyncio
     from bankrotai.services.map_auction_dates import MapAuctionDateRefresh, date_refresh_specs
-
     if settings.api_read_only:
         raise PermissionError("Auction date refresh requires the trusted write worker")
     specs = date_refresh_specs(SessionLocal, sources=sources, include_unmapped=include_unmapped)

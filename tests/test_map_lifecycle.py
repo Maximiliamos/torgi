@@ -52,3 +52,17 @@ def test_another_publication_and_past_deadline_do_not_close_the_primary_sale():
         s.commit()
         assert build_map_lots_response(s, city_slug=None, include_archived=False, limit=100)["total"] == 1
     assert build_map_dataset(factory)["point_count"] == 1
+
+
+def test_closed_source_is_not_part_of_the_active_geo_backlog():
+    from bankrotai.services.geo_backfill import geocoding_progress
+    factory = sessions()
+    lot_id = publication(factory)
+    with factory() as s:
+        lot = s.get(ProcessedLot, lot_id)
+        lot.current_geo_lat = lot.current_geo_lon = None
+        source = s.scalar(select(SourceLot))
+        source.source_status = "closed"
+        s.commit()
+        progress = geocoding_progress(s)
+        assert progress["total"] == 0 and progress["actionable_remaining"] == 0
