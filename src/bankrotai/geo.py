@@ -1679,6 +1679,7 @@ def resolve_lot_geo(
     ) -> None:
         attempt: dict[str, Any] = {
             "source": provider,
+            "provider": exc.provider,
             "valid": False,
             "reason": exc.category,
             "operational": True,

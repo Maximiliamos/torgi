@@ -410,7 +410,7 @@ def probe_geo_network_health_task() -> dict[str, Any]:
             attempts = payload.get("attempts") if isinstance(payload, dict) else None
             provider = next(
                 (
-                    str(item.get("source"))
+                    str(item.get("provider") or item.get("source"))
                     for item in reversed(attempts or [])
                     if isinstance(item, dict)
                     and item.get("operational")

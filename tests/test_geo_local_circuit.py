@@ -31,3 +31,18 @@ def test_background_local_circuit_preserves_operational_failure(monkeypatch, ope
     with pytest.raises(GeoProviderUnavailable) as caught:
         geocoder._search_nspd_geoportal("76:23:011401:8268")
     assert (caught.value.provider, caught.value.category) == ("nspd", "circuit_open")
+
+
+def test_address_failure_retains_actual_dependency_for_recovery(monkeypatch):
+    from bankrotai import geo
+
+    def unavailable(*args, **kwargs):
+        raise GeoProviderUnavailable("photon", "read_timeout")
+
+    monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "search_by_address", unavailable)
+    result = geo.resolve_lot_geo(None, "Ярославль, улица Свободы, дом 1", bulk=True)
+    assert result.status == "GEOCODING_DEGRADED"
+    operational = [a for a in result.attempts if a.get("operational")]
+    assert operational
+    assert all(a["provider"] == "photon" for a in operational)
+    assert all(a["source"].startswith("address_geocoder") for a in operational)
