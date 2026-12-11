@@ -14,7 +14,7 @@ function engine() {
     add: vi.fn((payload: { features: Feature[] }) => payload.features.forEach(f => objects.set(f.id, f))),
     remove: vi.fn((ids: Array<string | number>) => ids.forEach(id => objects.delete(id))),
     removeAll: vi.fn(() => objects.clear()),
-    objects: { getById: (id: string | number) => objects.get(id) },
+    objects: { getById: (id: string | number) => objects.get(id), setObjectOptions: vi.fn((id: string | number, options: Feature['options']) => { const object = objects.get(id); if (object) object.options = options; }) },
   };
   const frames: Array<() => void> = [];
   const send = vi.fn();
@@ -113,7 +113,8 @@ describe("map marker state and coincident publications", () => {
     expect(e.manager.add).toHaveBeenCalledTimes(1);
     e.manager.add.mockClear();
     e.updateTileReview(1, "rejected"); e.flush();
-    expect(e.manager.add.mock.calls[0][0].features.map(f => f.id)).toEqual([1]);
+    expect(e.manager.add).not.toHaveBeenCalled();
+    expect(e.manager.objects.setObjectOptions).toHaveBeenCalledWith(1, expect.objectContaining({ iconImageHref: expect.stringContaining('%23dc5261') }));
   });
 
   it("preserves saved colors when the legacy viewport is replaced by stale data", () => {
@@ -129,7 +130,8 @@ describe("map marker state and coincident publications", () => {
     e.manager.add.mockClear();
     e.updateTileReview(1, "rejected"); e.flush();
     expect(e.manager.removeAll).not.toHaveBeenCalled();
-    expect(e.manager.add.mock.calls[0][0].features.map(f => f.id)).toEqual([1]);
+    expect(e.manager.add).not.toHaveBeenCalled();
+    expect(e.manager.objects.setObjectOptions).toHaveBeenCalledWith(1, expect.objectContaining({ iconImageHref: expect.stringContaining('%23dc5261') }));
   });
 
   it("retains the archived marker appearance even when the lot has a positive review", () => {

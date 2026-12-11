@@ -605,11 +605,9 @@ function YandexDesktopMap({
                 key: `${version}/${tile.z}/${tile.x}/${tile.y}`,
                 payload,
               });
-              if (!requestedFilterKey && mapDataset.tile_source === "regru-s3") {
-                reviewOverlay.request(payload.features
-                  .filter(feature => feature.properties.kind === "lot" && typeof feature.id === "number")
-                  .map(feature => Number(feature.id)));
-              }
+              reviewOverlay.request(payload.features
+                .filter(feature => feature.properties.kind === "lot" && typeof feature.id === "number")
+                .map(feature => Number(feature.id)));
             }
           } catch (error) {
             if (publish) {
@@ -675,8 +673,12 @@ function YandexDesktopMap({
     if (readyRevision) postCommand("replace-lots", { lots });
   }, [lots, postCommand, readyRevision]);
   React.useEffect(() => {
-    if (readyRevision && !directTileMode) postCommand("sync-tiles", { entries: tileEntries });
-  }, [directTileMode, postCommand, readyRevision, tileEntries]);
+    if (readyRevision && !directTileMode) {
+      postCommand("sync-tiles", { entries: tileEntries });
+      reviewOverlay.request(tileEntries.flatMap(entry => entry.features)
+        .filter(feature => feature.kind === "lot").map(feature => Number(feature.id)));
+    }
+  }, [directTileMode, postCommand, readyRevision, tileEntries, reviewOverlay]);
   React.useEffect(() => {
     if (!readyRevision) return;
     postCommand("set-direct-dataset", {
@@ -684,7 +686,7 @@ function YandexDesktopMap({
       dataset: directTileMode ? mapDataset : null,
       filterKey: directFilterKey,
     });
-    if (directTileMode && !directFilterKey && mapDataset?.tile_source === "regru-s3") {
+    if (directTileMode && !directFilterKey && mapDataset) {
       reviewOverlay.request((mapDataset.bootstrap_tiles || []).flatMap(tile => tile.payload.features)
         .filter(feature => feature.properties.kind === "lot").map(feature => Number(feature.id)));
     }

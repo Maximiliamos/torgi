@@ -55,6 +55,16 @@ function applyMarkerDiff(target, features, previous) {
     const wanted = new Map(features.map(f => [f.id, f])), remove = [], add = [];
     for (const [id, old] of previous) {
         const next = wanted.get(id);
+        if (next && JSON.stringify(next) !== old) {
+            const current = target.objects.getById(id);
+            if (current && JSON.stringify(current.geometry) === JSON.stringify(next.geometry) && current.properties.kind === next.properties.kind) {
+                current.properties = next.properties;
+                // Rebuild the live overlay; removing/readding the same ID can reuse an old Yandex image.
+                target.objects.setObjectOptions(id, next.options);
+                previous.set(id, JSON.stringify(next));
+                continue;
+            }
+        }
         if (!next || JSON.stringify(next) !== old) { remove.push(id); previous.delete(id); }
     }
     for (const [id, f] of wanted) if (!previous.has(id)) { add.push(f); previous.set(id, JSON.stringify(f)); }
