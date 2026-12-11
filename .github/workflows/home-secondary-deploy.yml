@@ -688,7 +688,17 @@ jobs:
               [string]$EphemeralContainerName = ''
             )
             Write-Host "Starting $Label with a $TimeoutSeconds second timeout"
-            $process = Start-Process -FilePath 'docker.exe' -ArgumentList $Arguments -PassThru -NoNewWindow
+            # Own the process handle: Start-Process/Refresh can lose ExitCode on Windows PowerShell.
+            $process = New-Object System.Diagnostics.Process
+            $process.StartInfo.FileName = 'docker.exe'
+            $quotedArguments = @($Arguments | ForEach-Object {
+              if ($_.Length -gt 0 -and $_ -notmatch '[\s"]') { $_ }
+              else { '"' + ($_ -replace '(\*)"', '$1$1\"' -replace '(\+)$', '$1$1') + '"' }
+            })
+            $process.StartInfo.Arguments = $quotedArguments -join ' '
+            $process.StartInfo.UseShellExecute = $false
+            $process.StartInfo.CreateNoWindow = $true
+            if (-not $process.Start()) { throw "Could not start $Label" }
             if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
               Write-Warning "$Label timed out after $TimeoutSeconds seconds; terminating docker client"
               & taskkill.exe /PID $process.Id /T /F *> $null
@@ -700,8 +710,9 @@ jobs:
             }
             try {
               $process.WaitForExit()
-              $process.Refresh()
-              return [int]$process.ExitCode
+              $exitCode = $process.ExitCode
+              if ($null -eq $exitCode) { throw 'Native process exit code is unavailable' }
+              return [int]$exitCode
             } catch {
               Write-Warning "$Label completed but its process ExitCode was unavailable"
               return 255

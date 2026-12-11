@@ -207,3 +207,32 @@ def test_home_deploy_pre_migration_backup_uses_d_drive() -> None:
     assert "$backupRoot = 'D:\\BankrotAI\\db-backups'" in workflow
     assert "Pre-migration backup refused: D: drive is not available" in workflow
     assert "Select-Object -Skip 1" in workflow
+
+
+def test_schema_native_command_preserves_exit_code_on_windows(tmp_path) -> None:
+    import os
+    import shutil
+    import subprocess
+    import textwrap
+
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("Windows PowerShell native-process contract")
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        pytest.skip("Windows PowerShell unavailable")
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    function = workflow.split("          function Invoke-BoundedDockerCommand {", 1)[1].split("          $photon =", 1)[0]
+    function = textwrap.dedent("          function Invoke-BoundedDockerCommand {" + function)
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", tmp_path / "docker.exe")
+    script = tmp_path / "native-exit.ps1"
+    script.write_text(function + """
+$ok = Invoke-BoundedDockerCommand -Arguments @('/c','exit','0') -TimeoutSeconds 10 -Label 'success'
+$failed = Invoke-BoundedDockerCommand -Arguments @('/c','exit','17') -TimeoutSeconds 10 -Label 'failure'
+if ($ok -ne 0 -or $failed -ne 17) { throw "Incorrect native exit codes: $ok,$failed" }
+""", encoding="utf-8")
+    result = subprocess.run([powershell, "-NoProfile", "-File", str(script)],
+                            env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
