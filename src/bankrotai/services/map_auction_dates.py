@@ -128,9 +128,13 @@ def needs_date_refresh(source) -> bool:
     return (deadline is None or auction is None) and not has_public_offer_period(source)
 
 
-def candidates(session, published_ids: list[int], source: str, *, now=None) -> list[int]:
-    if not published_ids:
+def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
+               include_complete=False) -> list[int]:
+    # None selects active publications even before GEO/map publication.
+    # An empty published-map scope still means no candidates.
+    if published_ids == []:
         return []
+    from bankrotai.services.map_lifecycle import active_map_condition
     current = now or datetime.now(timezone.utc)
     rows = session.execute(select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
         SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
@@ -138,8 +142,8 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
         .join(ProcessedLot, (ProcessedLot.id == SourceLot.processed_lot_id)
               & (ProcessedLot.source_system == SourceLot.source_system)
               & (ProcessedLot.external_id == SourceLot.external_id))
-        .where(ProcessedLot.id.in_(published_ids), SourceLot.source_system == source,
-               ProcessedLot.is_archived.is_(False))
+        .where(*([ProcessedLot.id.in_(published_ids)] if published_ids is not None else []),
+               SourceLot.source_system == source, active_map_condition())
         .order_by(SourceLot.id).execution_options(yield_per=100))
     result: list[tuple[int, datetime, int]] = []
     for row in rows:
@@ -158,7 +162,7 @@ def candidates(session, published_ids: list[int], source: str, *, now=None) -> l
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
         core_missing = needs_date_refresh(item)
-        if core_missing or source_auction_date(item, "application_start_at") is None:
+        if core_missing or source_auction_date(item, "application_start_at") is None or include_complete:
             # Preserve the deadline/auction priority, then repair missing
             # application starts. Within each group, never-checked first.
             result.append((0 if core_missing else 1,
@@ -353,6 +357,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raise ValueError("Auction date target identity changed")
     raw = dict(row.raw_data or {})
     previous_receipt = raw.get(RECEIPT) or {}
+    proofs = dict(raw.get("verified_source_fields") or {})
     checked = parse_timestamp(previous_receipt.get("checked_at_utc"))
     if checked is not None and checked > fetched_at:
         raise ValueError("A newer auction date observation already exists")
@@ -361,7 +366,12 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         value = to_moscow_datetime(getattr(detail, field))
         if value is not None:
             observed[field] = value
-    start, deadline = observed.get("application_start_at"), observed.get("application_deadline")
+    effective = {}
+    for field in ("application_start_at", "application_deadline"):
+        proof_time = parse_timestamp((proofs.get(field) or {}).get("checked_at_utc"))
+        effective[field] = (observed[field] if field in observed and not (proof_time and proof_time > fetched_at)
+                            else to_moscow_datetime(getattr(row, field)))
+    start, deadline = effective["application_start_at"], effective["application_deadline"]
     if start is not None and deadline is not None and start > deadline:
         raise ValueError("Source application interval is inverted")
     # This digest binds the parsed, exact-source date observation, not an
@@ -382,11 +392,11 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "requested_url": requested_url,
         "primary_auction_url": primary_auction_url,
         "observed": {k: v.isoformat() for k, v in observed.items()},
+        "observed_auction_type": detail.auction_type,
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
-    proofs = dict(raw.get("verified_source_fields") or {})
     previous_proofs = {field: proofs.get(field) for field in observed}
     changes = {}
     for field, value in observed.items():
@@ -412,6 +422,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
         "status": outcome, "outcome": outcome, "outcome_version": 1,
         "observed_fields": sorted(observed), "sha256": digest,
+        "observed_auction_type": detail.auction_type,
         "source_system": row.source_system, "external_id": row.external_id,
         "source_lot_id": row.id, "processed_lot_id": row.processed_lot_id,
         "source_url": source_url, "detail_url": detail_url,
@@ -432,14 +443,21 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
 class MapAuctionDateRefresh(NationwideIngestionService):
     """Bounded resumable waves using the existing durable ingestion lease."""
 
-    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200, **kwargs):
+    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200,
+                 include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False, **kwargs):
         super().__init__(session_factory, **kwargs)
         if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
         self.limit_per_source, self.interval = limit_per_source, interval
         self.max_seconds = max_seconds
         self.deadline = float("inf")
-        self.published_ids: list[int] = []
+        self.include_unmapped = bool(include_unmapped)
+        self.refresh_closures = bool(refresh_closures)
+        self.closed_publications = 0
+        self.refresh_geo_inputs = bool(refresh_geo_inputs)
+        self.geo_inputs_filled = 0
+        self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
+        self.published_ids: list[int] | None = []
         self.more_sources: set[str] = set()
         self.field_counts: Counter = Counter()
         self.outcome_counts: dict[str, Counter] = defaultdict(Counter)
@@ -453,23 +471,24 @@ class MapAuctionDateRefresh(NationwideIngestionService):
     async def _run_active(self, run_id, specs):
         self.deadline = time.monotonic() + self.max_seconds
         with self.session_factory() as session:
-            self.published_ids = published_map_lot_ids(session)
+            self.published_ids = None if self.include_unmapped else published_map_lot_ids(session)
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
             sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
         failed = [r.source_system for r in results if r.status == "failed" or r.items_failed]
         incomplete = [r.source_system for r in results if r.status == "partial"]
         return {"status": "partial" if failed or incomplete or self.more_sources else "success",
-            "scope": "published_map_auction_dates",
+            "scope": self.scope,
             "sources": [self._result_payload(r) for r in results], "expired_after_auction": 0,
             "profile": {}, "more_sources": sorted(self.more_sources), "failed_sources": failed,
-            "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts)}
+            "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts),
+            "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled}
 
     async def _refresh_source(self, run_id, spec):
-        result = SourceSyncResult(source_system=spec.source_id, source_scope="published_map_auction_dates")
+        result = SourceSyncResult(source_system=spec.source_id, source_scope=self.scope)
         started = utc_now()
         self._upsert_source_run(run_id, result, started_at=started)
         with self.session_factory() as session:
-            ids = candidates(session, self.published_ids, spec.source_id)
+            ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures)
             error = source_access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -522,6 +541,15 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 ]
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    if self.refresh_closures:
+                        from bankrotai.services.publication_closure import apply_observed_closure
+                        self.closed_publications += apply_observed_closure(
+                            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    if self.refresh_geo_inputs and row.processed_lot_id is not None:
+                        from bankrotai.services.source_detail_geo_repair import repair_source_details_for_geo
+                        repair = repair_source_details_for_geo(
+                            session, details=[(row.processed_lot_id, detail)], apply=True)
+                        self.geo_inputs_filled += repair["updated"]
                     session.commit()
                 outcomes["completed" if observed_fields else "no_date_found"] += 1
                 result.items_updated += bool(changes)
@@ -592,12 +620,18 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         return result
 
 
-def date_refresh_specs(session_factory, *, sources=None) -> tuple[SourceSyncSpec, ...]:
+def date_refresh_specs(session_factory, *, sources=None, include_unmapped=False) -> tuple[SourceSyncSpec, ...]:
+    from bankrotai.services.map_lifecycle import active_map_condition
+
     with session_factory() as session:
-        ids = published_map_lot_ids(session)
-        if not ids:
+        ids = None if include_unmapped else published_map_lot_ids(session)
+        if ids == []:
             return ()
-        found = session.scalars(select(SourceLot.source_system).where(
-            SourceLot.processed_lot_id.in_(ids)).distinct()).all()
+        found = session.scalars(select(SourceLot.source_system).join(ProcessedLot,
+            (ProcessedLot.id == SourceLot.processed_lot_id)
+            & (ProcessedLot.source_system == SourceLot.source_system)
+            & (ProcessedLot.external_id == SourceLot.external_id)).where(
+            *([ProcessedLot.id.in_(ids)] if ids is not None else []),
+            active_map_condition()).distinct()).all()
     allowed = set(sources) if sources is not None else set(found)
     return tuple(SourceSyncSpec(source, {}, reconcile_missing=False) for source in sorted(set(found) & allowed))

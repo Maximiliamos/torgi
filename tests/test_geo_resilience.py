@@ -283,7 +283,7 @@ def test_global_circuit_opens_for_two_independent_external_dependencies(monkeypa
     assert float(result["circuit_open_until"]) > now
 
 
-def test_successful_external_probe_recovers_matching_real_provider(monkeypatch) -> None:
+def test_successful_tls_probe_does_not_certify_cadastral_query_recovery(monkeypatch) -> None:
     recorded: list[str] = []
 
     monkeypatch.setattr(
@@ -316,9 +316,9 @@ def test_successful_external_probe_recovers_matching_real_provider(monkeypatch) 
     geo_resilience.probe_geo_network_health()
 
     assert "probe:nspd" in recorded
-    assert "nspd" in recorded
+    assert "nspd" not in recorded
     assert "probe:ik12" in recorded
-    assert "ik12" in recorded
+    assert "ik12" not in recorded
     assert "photon" in recorded
 
 

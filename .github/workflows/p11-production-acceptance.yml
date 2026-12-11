@@ -167,6 +167,7 @@ jobs:
           from bankrotai.core import utc_now
           from bankrotai.db import GeoFailure, ProcessedLot, SessionLocal
           from bankrotai.services.geo_backfill import geocoding_progress
+          from bankrotai.services.map_lifecycle import active_map_condition
           from bankrotai.services.quality import list_source_health
           from bankrotai.services.source_resilience import source_global_network_state
 
@@ -201,7 +202,7 @@ jobs:
                       .join(ProcessedLot, ProcessedLot.id == GeoFailure.lot_id)
                       .where(
                           ProcessedLot.duplicate_of_id.is_(None),
-                          ProcessedLot.is_archived.is_(False),
+                          active_map_condition(),
                           or_(
                               ProcessedLot.cadastral_number.isnot(None),
                               ProcessedLot.address.isnot(None),

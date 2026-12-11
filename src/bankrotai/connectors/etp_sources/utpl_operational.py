@@ -103,4 +103,6 @@ def parse_detail(
         application_start_at=fields["application_start"],
         application_deadline=fields["application_deadline"],
         auction_at=fields["auction_at"],
+        auction_type="public_offer" if "/public-offers/" in detail_url else None,
+        auction_timezone="Europe/Moscow",
     )

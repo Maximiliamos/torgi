@@ -11,6 +11,7 @@ from typing import Any
 from redis import Redis
 from sqlalchemy import and_, case, func, or_, select
 
+from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.core import get_settings, utc_now
 from bankrotai.db import BackgroundTaskState, GeoFailure, ProcessedLot
 from bankrotai.services.geo_backfill import (
@@ -123,7 +124,7 @@ def _legacy_classification(error_message: str | None) -> str | None:
 def _active_unmapped_filters() -> tuple[Any, ...]:
     return (
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         or_(ProcessedLot.current_geo_lat.is_(None), ProcessedLot.current_geo_lon.is_(None)),
         or_(ProcessedLot.cadastral_number.is_not(None), ProcessedLot.address.is_not(None)),
     )

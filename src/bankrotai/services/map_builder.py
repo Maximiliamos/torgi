@@ -37,6 +37,7 @@ from bankrotai.services.map_publication_integrity import exact_map_input_fingerp
 from bankrotai.services.map_quality_baseline import region_point_quality_transition_ids
 from bankrotai.services.map_audited_transition import audited_transition_ids
 from bankrotai.services.map_property_eligibility import map_property_eligible, map_property_evidence_columns, map_source_join_condition
+from bankrotai.services.map_lifecycle import active_map_condition
 
 MAX_DATASET_ZOOM = 14
 POINT_ZOOM = 12
@@ -666,8 +667,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                 .outerjoin(SourceLot, map_source_join_condition())
                 .where(
                     ProcessedLot.duplicate_of_id.is_(None),
-                    ProcessedLot.is_archived.is_(False),
-                    ProcessedLot.auction_status.notin_(tuple(ENDED_STATUSES)),
+                    active_map_condition(),
                     ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
                     ProcessedLot.current_geo_lon.between(-180.0, 180.0),
                 )

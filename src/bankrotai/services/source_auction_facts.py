@@ -14,7 +14,15 @@ def auction_timing_kind(source) -> str:
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
-    values = (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm"))
+    receipt = raw.get("map_auction_dates_refresh")
+    refreshed_type = None
+    if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
+            and receipt.get("external_id") == source.external_id
+            and receipt.get("status") in {"completed", "no_date_found"}
+            and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
+        refreshed_type = receipt.get("observed_auction_type")
+    values = ((refreshed_type,) if refreshed_type else
+              (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm")))
     names: list[str] = []
     for value in values:
         if isinstance(value, dict):

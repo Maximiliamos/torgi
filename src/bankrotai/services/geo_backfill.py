@@ -19,6 +19,7 @@ from redis import Redis
 from redis.exceptions import LockError
 from sqlalchemy import and_, case, delete, exists, func, or_, select
 
+from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.core import get_settings, utc_now
 from bankrotai.db import AppSetting, BackgroundTaskState, GeoFailure, GeoQueryCache, LotGeoSnapshot, ProcessedLot
 from bankrotai.geo import (
@@ -148,7 +149,7 @@ def _refresh_failures_for_current_strategy(session: Any) -> int:
 
     eligible_lot_ids = select(ProcessedLot.id).where(
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         ProcessedLot.auction_status.in_(("active", "scheduled")),
         or_(
             ProcessedLot.cadastral_number.isnot(None),
@@ -223,7 +224,7 @@ def geo_quality_canary_plan(
     batch_limit = max(1, min(int(limit), 500))
     conditions = [
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         ProcessedLot.auction_status.in_(("active", "scheduled")),
         ProcessedLot.current_geo_lat.is_(None),
         ProcessedLot.current_geo_lon.is_(None),
@@ -503,7 +504,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
             func.count(),
         ).where(
             ProcessedLot.duplicate_of_id.is_(None),
-            ProcessedLot.is_archived.is_(False),
+            active_map_condition(),
             ProcessedLot.current_geo_lat.is_not(None),
             ProcessedLot.current_geo_lon.is_not(None),
         ).group_by(
@@ -515,7 +516,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         session.scalar(
             select(func.count()).where(
                 ProcessedLot.duplicate_of_id.is_(None),
-                ProcessedLot.is_archived.is_(False),
+                active_map_condition(),
             )
         )
         or 0
@@ -579,7 +580,7 @@ def geocoding_quality_audit(session: Any, *, hotspot_min_lots: int = 5) -> dict[
         .where(
             ranked.c.position == 1,
             ProcessedLot.duplicate_of_id.is_(None),
-            ProcessedLot.is_archived.is_(False),
+            active_map_condition(),
         )
     ).all()
     hotspots: dict[tuple[float, float], list[int]] = defaultdict(list)
@@ -690,7 +691,7 @@ def geocoding_diagnostic_report(session: Any) -> dict[str, Any]:
     """Aggregate production geocoding quality without returning raw addresses."""
     population = (
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         or_(ProcessedLot.cadastral_number.isnot(None), ProcessedLot.address.isnot(None)),
     )
     has_geo = (
@@ -857,7 +858,7 @@ def geocoding_backlog_classification(session: Any) -> dict[str, Any]:
     now = current.astimezone(timezone.utc).replace(tzinfo=None) if current.tzinfo is not None else current
     population = (
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
     )
     current_missing = or_(
         ProcessedLot.current_geo_lat.is_(None),
@@ -945,7 +946,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
     """Return truthful GEO coverage, runnable work, deferred work and retry-wait state."""
     population = (
         ProcessedLot.duplicate_of_id.is_(None),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         or_(ProcessedLot.cadastral_number.isnot(None), ProcessedLot.address.isnot(None)),
     )
     has_geo = ProcessedLot.current_geo_lat.is_not(None) & ProcessedLot.current_geo_lon.is_not(None)
@@ -1109,7 +1110,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
             .select_from(ProcessedLot)
             .where(
                 ProcessedLot.duplicate_of_id.is_(None),
-                ProcessedLot.is_archived.is_(False),
+                active_map_condition(),
                 or_(ProcessedLot.current_geo_lat.is_(None), ProcessedLot.current_geo_lon.is_(None)),
                 ProcessedLot.cadastral_number.is_(None),
                 ProcessedLot.address.is_(None),
@@ -1450,7 +1451,7 @@ def _geocode_pending_lots_unlocked(
             .where(
                 ProcessedLot.duplicate_of_id.is_(None),
                 geographic_source_identity_condition(),
-                ProcessedLot.is_archived.is_(False),
+                active_map_condition(),
                 *(
                     (ProcessedLot.id.in_(target_lot_ids),)
                     if target_lot_ids
@@ -1716,7 +1717,7 @@ def recover_nspd_failures_with_ik12(
             .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
             .where(
                 ProcessedLot.duplicate_of_id.is_(None),
-                ProcessedLot.is_archived.is_(False),
+                active_map_condition(),
                 ProcessedLot.cadastral_number.is_not(None),
                 GeoFailure.status.in_(("queued", "terminal", "deferred_no_match")),
                 GeoFailure.attempt_count >= 2,

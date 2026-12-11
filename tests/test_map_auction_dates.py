@@ -48,6 +48,75 @@ class FreshDetails:
         return lot
 
 
+def test_unmapped_active_publications_get_dates_without_a_published_dataset():
+    factory = sessions()
+    with factory() as session:
+        persist_lot(session, make_lot("bidexpert.ru:unmapped", "bidexpert.ru"))
+        session.commit()
+    assert date_refresh_specs(factory) == ()
+    specs = date_refresh_specs(factory, include_unmapped=True)
+    assert [spec.source_id for spec in specs] == ["bidexpert.ru"]
+    connector = FreshDetails()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector,
+                                    interval=0, include_unmapped=True)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert connector.calls == ["bidexpert.ru:unmapped"]
+    assert result["scope"] == "active_publication_auction_dates"
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        assert row.application_start_at == datetime(2026, 12, 1, 10)
+        assert row.auction_at == datetime(2026, 12, 16, 12)
+        assert session.scalar(select(ProcessedLot.current_geo_lat)) is None
+        assert not list(session.scalars(select(MapDataset)))
+
+
+def test_date_refresh_ignores_terminal_exact_source_even_if_projection_is_active():
+    factory = sessions()
+    ids = mapped(factory)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        rows[0].source_status = "closed"
+        session.commit()
+        expected = [row.id for row in rows[1:]]
+        assert candidates(session, ids, "bidexpert.ru") == expected
+        assert candidates(session, None, "bidexpert.ru") == expected
+
+
+def test_partial_date_refresh_cannot_invert_the_persisted_application_interval():
+    factory = sessions()
+    mapped(factory, count=1)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        row.application_deadline = datetime(2026, 12, 10, 18)
+        session.commit()
+        detail = make_lot(row.external_id, row.source_system)
+        detail.application_start_at = datetime(2026, 12, 15, 10)
+        detail.application_deadline = None
+        detail.auction_at = None
+        with pytest.raises(ValueError, match="interval is inverted"):
+            apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
+        assert row.application_start_at is None
+        assert row.application_deadline == datetime(2026, 12, 10, 18)
+
+
+def test_exact_public_offer_observation_keeps_its_timing_semantics_without_a_fake_auction_time():
+    from bankrotai.services.map_auction_dates import has_public_offer_period
+    factory = sessions()
+    mapped(factory, count=1)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        row.auction_type = None
+        detail = make_lot(row.external_id, row.source_system)
+        detail.auction_type = "Публичное предложение"
+        detail.application_start_at = datetime(2026, 12, 1, 10)
+        detail.application_deadline = datetime(2026, 12, 15, 18)
+        detail.auction_at = None
+        apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
+        assert has_public_offer_period(row)
+        assert row.auction_at is None and row.auction_type is None
+
+
 def test_bulk_waves_resume_without_repeating_processed_publications():
     factory=sessions();ids=mapped(factory)
     connector=FreshDetails()

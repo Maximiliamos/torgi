@@ -210,6 +210,8 @@ def extract_detail_fields(html: str, detail_url: str) -> dict[str, object]:
             continue
         label = " ".join(cells[0].get_text(" ", strip=True).lower().split())
         value = " ".join(cells[1].get_text(" ", strip=True).split())
+        date_value = " ".join(" ".join(str(s) for s in cells[1].strings
+            if s.find_parent("table") is row.find_parent("table")).split())
         if label in {
             "начальная цена", "начальная цена договора (лота)", "начальная цена лота",
             "начальная (минимальная) цена договора (лота)",
@@ -245,17 +247,17 @@ def extract_detail_fields(html: str, detail_url: str) -> dict[str, object]:
         elif label in {"состояние лота", "статус лота"}:
             fields["status"] = value if value else None
         elif label in {"начало подачи заявок", "дата начала подачи заявок", "дата и время начала подачи заявок"}:
-            if fields["application_start"] not in (None, value):
+            if fields["application_start"] not in (None, date_value):
                 raise AlfalotContractError("conflicting application start on individual detail")
-            fields["application_start"] = value or None
+            fields["application_start"] = date_value or None
         elif label in {"окончание подачи заявок", "дата окончания подачи заявок", "дата и время окончания подачи заявок"}:
-            if fields["application_end"] not in (None, value):
+            if fields["application_end"] not in (None, date_value):
                 raise AlfalotContractError("conflicting application deadline on individual detail")
-            fields["application_end"] = value or None
-        elif label in {"начало торгов", "дата начала торгов", "дата и время начала торгов"}:
-            if fields["auction_start"] not in (None, value):
+            fields["application_end"] = date_value or None
+        elif label in {"начало торгов", "дата начала торгов", "дата и время начала торгов", "начало проведения торгов"}:
+            if fields["auction_start"] not in (None, date_value):
                 raise AlfalotContractError("conflicting auction start on individual detail")
-            fields["auction_start"] = value or None
+            fields["auction_start"] = date_value or None
     procedure = fields["procedure_number"]
     lot_number = fields["lot_number"]
     if isinstance(procedure, str) and isinstance(lot_number, str):

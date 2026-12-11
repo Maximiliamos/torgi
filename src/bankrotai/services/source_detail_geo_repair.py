@@ -119,7 +119,7 @@ def repair_source_details_for_geo(
     ids = [int(item["lot_id"]) for item in accepted]
     processed = {
         int(row.id): row
-        for row in session.scalars(select(ProcessedLot).where(ProcessedLot.id.in_(ids))).all()
+        for row in session.scalars(select(ProcessedLot).where(ProcessedLot.id.in_(ids)).with_for_update()).all()
     }
     source_rows = {
         int(row.processed_lot_id): row
@@ -140,11 +140,18 @@ def repair_source_details_for_geo(
         # Revalidate immutable identity in the write transaction.
         if (
             current.review_status is not None
+            or current.is_archived
+            or current.duplicate_of_id is not None
+            or current.auction_status not in {"active", "scheduled"}
+            or current.current_geo_lat is not None or current.current_geo_lon is not None
             or current.source_system != detail.source_system
             or current.external_id != detail.external_id
         ):
             continue
 
+        before = {"address": current.address, "cadastral_number": current.cadastral_number,
+                  "cadastral_numbers": list(current.cadastral_numbers or []),
+                  "geo_input_hash": current.geo_input_hash, "needs_geo_check": current.needs_geo_check}
         changed = False
         if item["fill_address"] and not (current.address or "").strip() and detail.address:
             current.address = detail.address
@@ -166,6 +173,14 @@ def repair_source_details_for_geo(
         if not changed:
             continue
 
+        from bankrotai.logic import log_action
+        log_action(session, "system", "source_detail_geo_inputs_refresh", "lot", str(lot_id), {
+            "source_system": detail.source_system, "external_id": detail.external_id,
+            "source_url": detail.source_url or detail.lot_url, "checked_at_utc": now.isoformat(),
+            "before": before, "after": {"address": current.address,
+                "cadastral_number": current.cadastral_number, "cadastral_numbers": current.cadastral_numbers},
+        })
+
         current.needs_geo_check = True
         current.geo_input_hash = None
         current.last_update = now
@@ -182,7 +197,17 @@ def repair_source_details_for_geo(
                 source.cadastral_number = detail.cadastral_number
             previous_raw = source.raw_data if isinstance(source.raw_data, dict) else {}
             detail_raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
-            source.raw_data = {**previous_raw, **detail_raw}
+            # A GEO-input repair must not replace newer date/status/price
+            # receipts with the detail parser's whole metadata dictionary.
+            source.raw_data = {**previous_raw, "geo_input_detail_refresh": {
+                "source_system": detail.source_system, "external_id": detail.external_id,
+                "source_url": detail.source_url or detail.lot_url,
+                "checked_at_utc": now.isoformat(),
+                "fields_filled": [name for name, enabled in (
+                    ("address", item["fill_address"]), ("cadastral_number", item["fill_cadastral"])) if enabled],
+                "detail_identity_verified": bool(detail_raw.get("detail_identity_verified")
+                    or detail_raw.get("individual_lot_identity_verified")),
+            }}
             canonical = session.get(CanonicalLot, source.canonical_lot_id)
             if canonical is not None:
                 if not (canonical.address or "").strip() and detail.address:

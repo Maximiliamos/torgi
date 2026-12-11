@@ -97,6 +97,24 @@ def test_source_detail_geo_repair_dry_run_keeps_db_unchanged() -> None:
     session.close()
 
 
+def test_geo_input_refresh_preserves_existing_date_and_price_provenance():
+    from sqlalchemy import select
+    session = _session()
+    lot_id = _seed(session)
+    source = session.scalar(select(SourceLot))
+    original = {"map_auction_dates_refresh": {"status": "completed", "sha256": "a"*64},
+                "verified_source_fields": {"current_price": {"value": "123", "sha256": "b"*64}}}
+    source.raw_data = original
+    session.commit()
+    detail = _detail()
+    detail.raw_data = {"map_auction_dates_refresh": {"status": "old"},
+                       "verified_source_fields": {"current_price": {"value": "999"}}}
+    assert repair_source_details_for_geo(session, details=[(lot_id, detail)], apply=True)["updated"] == 1
+    assert source.raw_data["map_auction_dates_refresh"] == original["map_auction_dates_refresh"]
+    assert source.raw_data["verified_source_fields"] == original["verified_source_fields"]
+    session.close()
+
+
 def test_source_detail_geo_repair_fills_only_geo_inputs_and_requeues() -> None:
     session = _session()
     lot_id = _seed(session)
