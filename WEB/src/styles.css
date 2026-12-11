@@ -73,8 +73,12 @@ button:disabled {
 .coincidentLotsPanel > div > button { display:grid; grid-template-columns:24px minmax(0,1fr) auto; align-items:center; gap:9px; width:100%; padding:9px; border:1px solid #dfe5ec; border-radius:8px; background:#f8fafc; color:#203149; text-align:left; cursor:pointer; }
 .coincidentLotsPanel > div > button.active { border-color:#167c68; background:#eaf7f3; }
 .coincidentLotsPanel > div > button > span { display:grid; place-items:center; width:22px; height:22px; border-radius:50%; background:#e6ebf1; font-size:12px; }
+.coincidentLotsPanel > div > button > span[data-review="approved"] { background:#169b72; color:white; }
+.coincidentLotsPanel > div > button > span[data-review="maybe"] { background:#d99712; color:white; }
+.coincidentLotsPanel > div > button > span[data-review="rejected"] { background:#dc5261; color:white; }
 .coincidentLotsPanel > div > button > div { display:grid; gap:2px; min-width:0; }
 .coincidentLotsPanel > div > button strong,.coincidentLotsPanel > div > button small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.coincidentLotsPanel > div > button strong { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
 .coincidentLotsPanel > div > button small { color:#6a788a; }
 .coincidentLotsPanel > div > button b { white-space:nowrap; font-size:12px; }
 .pageHeader { align-items:center;display:flex;gap:16px;justify-content:space-between;margin:0 auto;max-width:1500px;padding:22px 24px 18px; }

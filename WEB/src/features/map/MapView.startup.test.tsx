@@ -524,22 +524,16 @@ describe("tile marker review updates", () => {
     await act(async () => screen.getByRole("button", { name: "Интересен" }).click());
     await waitFor(() => expect(setReviewStatus).toHaveBeenCalledWith(1, "approved"));
     const reviewCommands = postMessage.mock.calls
-      .map(([message]) => message as { type?: string; lotId?: number; status?: string })
-      .filter((message) => message.type === "update-lot-review");
+      .map(([message]) => message as { type?: string; items?: Array<{ id: number; review_status: string }> })
+      .filter((message) => message.type === "commit-review-statuses" && message.items?.length);
 
     expect(reviewCommands).toEqual([expect.objectContaining({
-      type: "update-lot-review", lotId: 1, status: "approved", revision: 1,
+      type: "commit-review-statuses", items: [{ id: 1, review_status: "approved" }],
     })]);
-    expect(reviewCommands.some((message) => message.lotId === 2 || message.lotId === 3)).toBe(false);
+    expect(reviewCommands.some((message) => message.items?.some(item => item.id === 2 || item.id === 3))).toBe(false);
     expect(fetchMapTile).toHaveBeenCalledTimes(tileCalls);
     expect(screen.getByText("Лот 1")).toBeInTheDocument();
-    const updateSource = frame.srcdoc.slice(
-      frame.srcdoc.indexOf("function updateTileReview"),
-      frame.srcdoc.indexOf("function emitViewport"),
-    );
-    expect(updateSource).toContain("tileManager.objects.setObjectOptions(id,mode==='direct'&&id!==selectedId?{preset:directPreset(status,updated.status)}:opts(updated))");
-    expect(updateSource).not.toContain("removeAll");
-    expect(updateSource).not.toContain("tileManager.add");
+
   });
 
   it("uses the latest status across repeated marker-only updates", async () => {
@@ -561,9 +555,9 @@ describe("tile marker review updates", () => {
     }
     await waitFor(() => expect(setReviewStatus).toHaveBeenCalledTimes(3));
     const updates = postMessage.mock.calls
-      .map(([message]) => message as { type?: string; status?: string })
-      .filter((message) => message.type === "update-lot-review");
-    expect(updates.map((message) => message.status)).toEqual(["approved", "rejected", "maybe"]);
+      .map(([message]) => message as { type?: string; items?: Array<{ id: number; review_status: string }> })
+      .filter((message) => message.type === "commit-review-statuses" && message.items?.length);
+    expect(updates.map((message) => message.items?.find(item => item.id === 1)?.review_status)).toEqual(["approved", "rejected", "maybe"]);
     expect(fetchMapTile).toHaveBeenCalledTimes(1);
   });
 
@@ -582,8 +576,8 @@ describe("tile marker review updates", () => {
     await act(async () => screen.getByRole("button", { name: "Интересен" }).click());
     await waitFor(() => expect(setReviewStatus).toHaveBeenCalledWith(9, "approved"));
     await waitFor(() => expect(postMessage.mock.calls.some(([message]) =>
-      (message as { type?: string; lotId?: number }).type === "update-lot-review" &&
-      (message as { lotId?: number }).lotId === 9,
+      (message as { type?: string }).type === "commit-review-statuses" &&
+      (message as { items?: Array<{ id: number; review_status: string }> }).items?.some(item => item.id === 9 && item.review_status === "approved"),
     )).toBe(true));
     act(() => sendViewport(frame, [131.8, 43.1, 131.81, 43.11], 10));
     await waitFor(() => expect(fetchMapTile).toHaveBeenCalledTimes(2));

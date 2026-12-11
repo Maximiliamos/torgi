@@ -774,7 +774,7 @@ export const fetchPublicYandexMapTile = async (
     credentials: "omit",
     cache: "force-cache",
     headers: { Accept: "application/json" },
-    signal,
+    signal: signal || AbortSignal.timeout(8000),
   });
   if (response.status === 404) {
     return { type: "FeatureCollection", features: [] };
@@ -849,6 +849,7 @@ async function fetchPublicJson(url: URL): Promise<unknown> {
     credentials: "omit",
     cache: "force-cache",
     headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new ApiError(`REG.RU S3 map bundle HTTP ${response.status}`, response.status);
   return response.json();

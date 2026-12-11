@@ -18,11 +18,6 @@ import {
   fetchMapLotDetail,
   fetchMapReviewStatuses,
   fetchMapLotsSWR,
-  fetchMapTile,
-  fetchYandexMapTile,
-  fetchPublicYandexMapTile,
-  fetchPublicYandexMapBundleTile,
-  fetchFilteredYandexMapTile,
   fetchRegions,
   fetchMapSourceOptions,
   fetchNationwideLotSync,
@@ -34,10 +29,8 @@ import {
   MapMarkerLot,
   MapTileFeature,
   MapTilePayload,
-  YandexMapFeature,
   YandexMapTilePayload,
   DirectMapFilterQuery,
-  PublicMapBundleSource,
   OperationsProgress,
   RegionOption,
   CadastreAddressSuggestion,
@@ -49,22 +42,19 @@ import {
   startNationwideLotSync,
 } from "../../lib/api";
 export const MAP_REDUCED_LIMIT = 500;
-// The measured populated tile is small (163 B in the deterministic benchmark),
-// while 512 entries preserve useful pan-back history without unbounded growth.
-export const MAX_MAP_TILE_CACHE_ENTRIES = 512;
-export const DIRECT_MAP_TILES =
-  String(import.meta.env.VITE_DIRECT_MAP_TILES ?? "false").toLowerCase() === "true";
-export const MAX_DIRECT_MAP_TILE_CACHE_ENTRIES = 768;
-export const DIRECT_VISIBLE_TILE_CONCURRENCY = 12;
-export const FILTERED_VISIBLE_TILE_CONCURRENCY = 6;
-export const DIRECT_PREFETCH_TILE_CONCURRENCY = 4;
+import { MAP_MARKER_RUNTIME, MAP_SELECTION_SCRIPT } from "./mapMarkerRuntime";
+export { MAP_SELECTION_SCRIPT } from "./mapMarkerRuntime";
+import { CoincidentLotsPanel } from "./CoincidentLotsPanel";
+import { MapReviewOverlay } from "./mapReviewOverlay";
+import { fetchCachedMapTile, fetchCachedYandexMapTile, fetchVisibleMapTiles, directMapFilterSignature, applyMapTileReviewOverrides } from "./mapTileTransport";
+export { MAX_MAP_TILE_CACHE_ENTRIES, MAX_DIRECT_MAP_TILE_CACHE_ENTRIES, DIRECT_VISIBLE_TILE_CONCURRENCY, FILTERED_VISIBLE_TILE_CONCURRENCY, DIRECT_PREFETCH_TILE_CONCURRENCY, fetchCachedMapTile, fetchCachedYandexMapTile, fetchVisibleMapTiles, directMapFilterSignature, applyMapTileReviewOverrides, yandexFeaturePreview, mapObjectCountLabel } from "./mapTileTransport";
+import { DIRECT_MAP_TILES, MAX_MAP_TILE_CACHE_ENTRIES, mapObjectCountLabel, DIRECT_VISIBLE_TILE_CONCURRENCY, FILTERED_VISIBLE_TILE_CONCURRENCY, DIRECT_PREFETCH_TILE_CONCURRENCY, MAX_DIRECT_MAP_TILE_CACHE_ENTRIES } from "./mapTileTransport";
 
 import {
   yandexMapsApiUrl,
   mapLimitForZoom,
   mapBoundsPrecision,
   visibleTileCoordinates,
-  mapTileCacheKey,
 } from "./mapGeometry";
 import {
   MapFiltersPanel, EMPTY_MAP_FILTERS, mapFilterUiState,
@@ -83,188 +73,10 @@ export {
   mapTileCacheKey,
 } from "./mapGeometry";
 
-export function applyMapTileReviewOverrides(
-  features: MapTileFeature[],
-  overrides: ReadonlyMap<number, string>,
-) {
-  return features.map((feature) => {
-    const status = feature.kind === "lot" ? overrides.get(Number(feature.id)) : undefined;
-    return status === undefined ? feature : { ...feature, review_status: status };
-  });
-}
-
-export function fetchCachedMapTile(
-  completed: Map<string, MapTilePayload>,
-  inflight: Map<string, Promise<MapTilePayload>>,
-  version: string,
-  tile: TileCoordinate,
-  maxEntries = MAX_MAP_TILE_CACHE_ENTRIES,
-  signal?: AbortSignal,
-) {
-  const key = mapTileCacheKey(version, tile);
-  const cached = completed.get(key);
-  if (cached) {
-    completed.delete(key);
-    completed.set(key, cached);
-    return Promise.resolve(cached);
-  }
-  const pending = inflight.get(key);
-  if (pending) return pending;
-
-  const request = fetchMapTile(version, tile.z, tile.x, tile.y, signal).then((payload) => {
-    if (!payload || !Array.isArray(payload.features)) throw new Error(`Некорректный tile ${key}`);
-    completed.set(key, payload);
-    while (completed.size > maxEntries) {
-      const oldest = completed.keys().next().value;
-      if (oldest === undefined) break;
-      completed.delete(oldest);
-    }
-    return payload;
-  }).finally(() => {
-    if (inflight.get(key) === request) inflight.delete(key);
-  });
-  inflight.set(key, request);
-  return request;
-}
-
-export async function fetchVisibleMapTiles(
-  coordinates: TileCoordinate[],
-  load: (tile: TileCoordinate) => Promise<MapTilePayload>,
-  concurrency = 6,
-  onEntry?: (entry: { tile: TileCoordinate; payload: MapTilePayload }) => void,
-  signal?: AbortSignal,
-) {
-  const results: Array<{ tile: TileCoordinate; payload: MapTilePayload } | null> =
-    new Array(coordinates.length).fill(null);
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < coordinates.length) {
-      signal?.throwIfAborted();
-      const index = cursor++;
-      const tile = coordinates[index];
-      try {
-        results[index] = { tile, payload: await load(tile) };
-      } catch {
-        signal?.throwIfAborted();
-        try {
-          results[index] = { tile, payload: await load(tile) };
-        } catch {
-          results[index] = null;
-        }
-      }
-      if (results[index]) onEntry?.(results[index]);
-    }
-  };
-  await Promise.all(Array.from(
-    { length: Math.min(Math.max(1, concurrency), coordinates.length) },
-    worker,
-  ));
-  return {
-    entries: results.filter((value): value is NonNullable<typeof value> => value !== null),
-    failed: results.filter((value) => value === null).length,
-  };
-}
-
-export function yandexFeaturePreview(feature: YandexMapFeature): MapTileFeature | null {
-  if (feature.properties.kind !== "lot") return null;
-  const [lat, lon] = feature.geometry.coordinates;
-  return {
-    kind: "lot",
-    id: feature.id,
-    lat,
-    lon,
-    title: feature.properties.title,
-    current_price: feature.properties.current_price,
-    start_price: feature.properties.start_price,
-    status: feature.properties.status ?? undefined,
-    review_status: feature.properties.review_status,
-  };
-}
-
-export function directMapFilterSignature(filters: DirectMapFilterQuery) {
-  if (
-    filters.region_code == null
-    && filters.min_start_price == null
-    && filters.max_start_price == null
-    && !filters.sources
-  ) return "";
-  const base = [
-    filters.region_code ?? "",
-    filters.min_start_price ?? "",
-    filters.max_start_price ?? "",
-  ].join("|");
-  return filters.sources ? `${base}|${filters.sources.split(",").sort().join(",")}` : base;
-}
-export function fetchCachedYandexMapTile(
-  completed: Map<string, YandexMapTilePayload>,
-  inflight: Map<string, Promise<YandexMapTilePayload>>,
-  version: string,
-  tile: TileCoordinate,
-  filters: DirectMapFilterQuery = {},
-  maxEntries = MAX_DIRECT_MAP_TILE_CACHE_ENTRIES,
-  tileBaseUrl: string | null = null,
-  bundleSource: PublicMapBundleSource = {},
-) {
-  const filterKey = directMapFilterSignature(filters);
-  const sourceKey = filterKey
-    ? "filtered-api"
-    : bundleSource.layout === "regional-bundles-v1"
-      ? `bundle:${bundleSource.rootUrl || ""}:${bundleSource.manifestUrl || ""}`
-      : tileBaseUrl
-        ? `public-tiles:${tileBaseUrl}`
-        : "authenticated-api";
-  const key = `${mapTileCacheKey(version, tile)}:${filterKey}:${sourceKey}`;
-  const cached = completed.get(key);
-  if (cached) {
-    completed.delete(key);
-    completed.set(key, cached);
-    return Promise.resolve(cached);
-  }
-  const pending = inflight.get(key);
-  if (pending) return pending;
-  const publicRequest = (
-    bundleSource.layout === "regional-bundles-v1"
-    && bundleSource.rootUrl
-    && bundleSource.manifestUrl
-  )
-    ? fetchPublicYandexMapBundleTile(bundleSource, version, tile.z, tile.x, tile.y)
-    : tileBaseUrl
-      ? fetchPublicYandexMapTile(tileBaseUrl, tile.z, tile.x, tile.y)
-      : null;
-  const request = (filterKey
-    ? fetchFilteredYandexMapTile(version, tile.z, tile.x, tile.y, filters)
-    : publicRequest
-      ? publicRequest.catch((error) => {
-          if (error instanceof DOMException && error.name === "AbortError") throw error;
-          return fetchYandexMapTile(version, tile.z, tile.x, tile.y);
-        })
-      : fetchYandexMapTile(version, tile.z, tile.x, tile.y))
-    .then((payload) => {
-      completed.set(key, payload);
-      while (completed.size > maxEntries) {
-        const oldest = completed.keys().next().value;
-        if (oldest === undefined) break;
-        completed.delete(oldest);
-      }
-      return payload;
-    })
-    .finally(() => {
-      if (inflight.get(key) === request) inflight.delete(key);
-    });
-  inflight.set(key, request);
-  return request;
-}
-export function mapObjectCountLabel(total: number, returned: number, exact: boolean) {
-  return exact ? `${total} объектов` : `не менее ${returned} объектов в области`;
-}
-
 function isTemporaryMapFailure(error: unknown) {
   return error instanceof ApiError && (error.status == null || [502, 503, 504].includes(error.status));
 }
 
-export const MAP_SELECTION_SCRIPT = `
-function updateSelection(nextId,focus=false){const previous=selectedId;selectedId=nextId==null?null:Number(nextId);[previous,selectedId].forEach(id=>{if(id==null)return;const numericId=Number(id),legacyLot=lots.find(item=>Number(item.id)===numericId),tileLot=tileLots.get(numericId);if((mode==='direct'||mode==='tiles')&&tileLot&&tileManager){if(numericId===selectedId)tileManager.objects.setObjectOptions(numericId,opts(tileLot));else if(mode==='direct')tileManager.objects.setObjectOptions(numericId,{preset:directPreset(tileLot.review_status,tileLot.status)});else tileManager.objects.setObjectOptions(numericId,opts(tileLot));}else if(manager&&legacyLot)manager.objects.setObjectOptions(numericId,opts(legacyLot));});const selected=(mode==='direct'||mode==='tiles')?tileLots.get(Number(selectedId)):lots.find(item=>Number(item.id)===selectedId);if(focus&&selected&&Number.isFinite(selected.lat)&&Number.isFinite(selected.lon))map.setCenter([selected.lat,selected.lon],Math.max(map.getZoom(),16));}
-`;
 
 export const formatMoscowDate = (value: string) => {
   const explicitMoscow = /[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}+03:00`;
@@ -557,51 +369,6 @@ function OperationProgressCard({
   );
 }
 
-function CoincidentLotsPanel({
-  lots,
-  selectedLotId,
-  onSelect,
-  onClose,
-}: {
-  lots: MapMarkerLot[];
-  selectedLotId: number | null;
-  onSelect: (id: number) => void;
-  onClose: () => void;
-}) {
-  return (
-    <section className="coincidentLotsPanel" aria-label="Лоты в выбранной точке">
-      <header>
-        <div>
-          <strong>В этой точке найдено {lots.length} лота</strong>
-          <span>Выберите объект для открытия карточки</span>
-        </div>
-        <button type="button" title="Закрыть список" onClick={onClose}>
-          <X size={17} />
-        </button>
-      </header>
-      <div>
-        {lots.map((lot, index) => (
-          <button
-            type="button"
-            key={lot.id}
-            data-lot-id={lot.id}
-            className={lot.id === selectedLotId ? "active" : ""}
-            onClick={() => onSelect(lot.id)}
-          >
-            <span>{index + 1}</span>
-            <div>
-              <strong>{lot.title}</strong>
-              <small>{lot.address || "Адрес не указан"}</small>
-            </div>
-            <b>{money(lot.current_price)}</b>
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-
 function cadastreValue(value: unknown) {
   if (value === null || value === undefined || value === "") return "";
   if (typeof value === "object") return JSON.stringify(value);
@@ -719,7 +486,7 @@ function YandexDesktopMap({
   mapDataset,
   directTileMode,
   directFilters,
-  reviewMarkerUpdate,
+  reviewMarkerUpdates,
   selectedCadastre,
   showCadastre,
   selectedLotId,
@@ -729,28 +496,31 @@ function YandexDesktopMap({
   onClusterSelect,
   onViewport,
   onRendered,
+  onTileError,
 }: {
   lots: MapMarkerLot[];
   tileEntries: Array<{ key: string; features: MapTileFeature[] }>;
   mapDataset: MapDataset | null;
   directTileMode: boolean;
   directFilters: DirectMapFilterQuery;
-  reviewMarkerUpdate: { lotId: number; status: string; revision: number } | null;
+  reviewMarkerUpdates: Array<{ id: number; review_status: string }>;
   selectedCadastre: CadastreObject | null;
   showCadastre: boolean;
   selectedLotId: number | null;
   selectedLotGeometry: GeoJSON.GeoJsonObject | null;
   active: boolean;
   onSelect: (id: number, preview?: MapTileFeature | null) => void;
-  onClusterSelect: (ids: number[]) => void;
+  onClusterSelect: (ids: number[], previews: MapTileFeature[]) => void;
   onViewport: (bounds: [number, number, number, number], zoom: number) => void;
   onRendered: (durationMs: number, count: number) => void;
+  onTileError: () => void;
 }) {
   const frame = React.useRef<HTMLIFrameElement>(null);
   const channel = "bankrotai-map-v1";
   const [readyRevision, setReadyRevision] = React.useState(0);
   const directCompleted = React.useRef(new Map<string, YandexMapTilePayload>());
   const directInflight = React.useRef(new Map<string, Promise<YandexMapTilePayload>>());
+  const directRequestRevision = React.useRef(0);
   const postCommand = React.useCallback(
     (type: string, payload: Record<string, unknown> = {}) => {
       frame.current?.contentWindow?.postMessage(
@@ -761,6 +531,8 @@ function YandexDesktopMap({
     [channel],
   );
 
+  const reviewOverlay = React.useMemo(() => new MapReviewOverlay(fetchMapReviewStatuses,
+    items => postCommand("apply-review-statuses", { items })), [postCommand]);
   const directFilterKey = directMapFilterSignature(directFilters);
 
   const loadDirectTile = React.useCallback((
@@ -817,28 +589,26 @@ function YandexDesktopMap({
         })
         .filter((item): item is TileCoordinate => item !== null);
 
+    const revision = ++directRequestRevision.current;
     const visible = normalize(data.visible);
     const prefetch = normalize(data.prefetch);
     const runPool = async (items: TileCoordinate[], concurrency: number, publish: boolean) => {
       let cursor = 0;
-      const reviewIds = new Set<number>();
       const worker = async () => {
-        while (cursor < items.length) {
+        while (cursor < items.length && revision === directRequestRevision.current) {
           const tile = items[cursor++];
           try {
             const payload = await loadDirectTile(version, tile);
-            if (publish) {
+            if (publish && revision === directRequestRevision.current) {
               postCommand("install-direct-tile", {
                 generation,
                 key: `${version}/${tile.z}/${tile.x}/${tile.y}`,
                 payload,
               });
               if (!requestedFilterKey && mapDataset.tile_source === "regru-s3") {
-                for (const feature of payload.features) {
-                  if (feature.properties.kind === "lot" && typeof feature.id === "number") {
-                    reviewIds.add(feature.id);
-                  }
-                }
+                reviewOverlay.request(payload.features
+                  .filter(feature => feature.properties.kind === "lot" && typeof feature.id === "number")
+                  .map(feature => Number(feature.id)));
               }
             }
           } catch (error) {
@@ -856,29 +626,17 @@ function YandexDesktopMap({
         { length: Math.min(Math.max(1, concurrency), items.length) },
         worker,
       ));
-      return reviewIds;
     };
 
-    const reviewIds = await runPool(
+    await runPool(
       visible,
       requestedFilterKey ? FILTERED_VISIBLE_TILE_CONCURRENCY : DIRECT_VISIBLE_TILE_CONCURRENCY,
       true,
     );
-    if (reviewIds.size) {
-      const ids = [...reviewIds];
-      for (let offset = 0; offset < ids.length; offset += 500) {
-        try {
-          const overlay = await fetchMapReviewStatuses(ids.slice(offset, offset + 500));
-          postCommand("apply-review-statuses", { items: overlay.items });
-        } catch {
-          // The public map is already visible; review coloring is a non-blocking overlay.
-        }
-      }
-    }
-    if (!requestedFilterKey) {
+    if (!requestedFilterKey && revision === directRequestRevision.current) {
       void runPool(prefetch, DIRECT_PREFETCH_TILE_CONCURRENCY, false);
     }
-  }, [directFilterKey, directTileMode, loadDirectTile, mapDataset, postCommand]);
+  }, [directFilterKey, directTileMode, loadDirectTile, mapDataset, postCommand, reviewOverlay]);
   React.useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (
@@ -899,6 +657,7 @@ function YandexDesktopMap({
           Array.isArray(event.data.lotIds)
             ? event.data.lotIds.map(Number).filter(Number.isFinite)
             : [],
+          Array.isArray(event.data.lots) ? event.data.lots : [],
         );
       if (event.data?.type === "bankrotai-ready")
         setReadyRevision((value) => value + 1);
@@ -906,10 +665,11 @@ function YandexDesktopMap({
         onViewport(event.data.bounds, Number(event.data.zoom));
       if (event.data?.type === "bankrotai-rendered")
         onRendered(Number(event.data.durationMs), Number(event.data.count));
+      if (event.data?.type === "bankrotai-direct-tile-error") onTileError();
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport]);
+  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError]);
 
   React.useEffect(() => {
     if (readyRevision) postCommand("replace-lots", { lots });
@@ -924,10 +684,15 @@ function YandexDesktopMap({
       dataset: directTileMode ? mapDataset : null,
       filterKey: directFilterKey,
     });
-  }, [directFilterKey, directTileMode, mapDataset, postCommand, readyRevision]);
+    if (directTileMode && !directFilterKey && mapDataset?.tile_source === "regru-s3") {
+      reviewOverlay.request((mapDataset.bootstrap_tiles || []).flatMap(tile => tile.payload.features)
+        .filter(feature => feature.properties.kind === "lot").map(feature => Number(feature.id)));
+    }
+  }, [directFilterKey, directTileMode, mapDataset, postCommand, readyRevision, reviewOverlay]);
   React.useEffect(() => {
-    if (readyRevision && reviewMarkerUpdate) postCommand("update-lot-review", reviewMarkerUpdate);
-  }, [postCommand, readyRevision, reviewMarkerUpdate]);
+    reviewOverlay.commit(reviewMarkerUpdates);
+    if (readyRevision) postCommand("commit-review-statuses", { items: reviewMarkerUpdates });
+  }, [postCommand, readyRevision, reviewMarkerUpdates, reviewOverlay]);
   React.useEffect(() => {
     if (readyRevision) postCommand("select-lot", { lotId: selectedLotId });
   }, [postCommand, readyRevision, selectedLotId]);
@@ -954,38 +719,24 @@ html,body,#map{height:100%;margin:0}body{font:13px Arial,sans-serif;overflow:hid
 </style></head><body><div id="map"></div><div id="hint" class="hint">Загрузка Яндекс.Карт…</div><script>
 const channel=${safeScriptJson(channel)};const instanceId=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());let map=null;let manager=null;let legacyManager=null;let tileManager=null;let lots=[];let mode='legacy';const tileObjects=new Map();const tileLots=new Map();let directEnabled=false;let directDataset=null;let directFilterKey='';let directGeneration=0;let directWanted=new Set();let directTimer=null;let cad=null;let selectedGeometry=null;let showCad=true;let selectedId=null;let pending=[];let overlayObjects=[];let viewportTimer=null;
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));}
-function ended(l){return l.is_archived||['closed','completed','cancelled','canceled','failed','annulled','archive','archived'].includes(String(l.status||'').toLowerCase());}
-function color(l){if(ended(l))return '#111111';return l.review_status==='approved'?'#24a269':l.review_status==='maybe'?'#e0aa16':l.review_status==='rejected'?'#d94b4b':'#7d8795';}
-function icon(l){const c=color(l),selected=Number(l.id)===selectedId;return '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="52" viewBox="0 0 38 48"><path d="M19 1C9.1 1 1 9.1 1 19c0 13.2 18 28 18 28s18-14.8 18-28C37 9.1 28.9 1 19 1z" fill="'+c+'" stroke="'+(selected?'#f1a800':'white')+'" stroke-width="'+(selected?'3':'2')+'"/><path d="M12 23V14h14v9M10 23h18M15 18h2m4 0h2" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"/></svg>';}
-function opts(l){return{iconLayout:'default#image',iconImageHref:'data:image/svg+xml;charset=UTF-8,'+encodeURIComponent(icon(l)),iconImageSize:[42,52],iconImageOffset:[-21,-52]};}
 function send(type,payload={}){parent.postMessage({type,channel,...payload},'*');}
 function convert(coords){if(!Array.isArray(coords))return coords;if(coords.length===2&&typeof coords[0]==='number')return[coords[1],coords[0]];return coords.map(convert);}
-function feature(l){const cluster=l.kind==='cluster';return{type:'Feature',id:cluster?String(l.id):Number(l.id),geometry:{type:'Point',coordinates:[l.lat,l.lon]},properties:{hintContent:cluster?esc(l.count+' лотов'):esc(l.title),iconContent:cluster?String(l.count):undefined,lotId:cluster?undefined:Number(l.id),kind:l.kind||'lot',bounds:l.bounds},options:cluster?{preset:'islands#blueCircleIcon'}:opts(l)};}
-function clusterSelection(clusterId,objects){const entries=Array.isArray(objects)?objects:[];const lotIds=entries.map(item=>Number(item.id??item.properties?.lotId)).filter(Number.isFinite);const coords=entries.map(item=>item.geometry?.coordinates).filter(value=>Array.isArray(value)&&value.length===2);const samePoint=coords.length>1&&coords.every(value=>Math.abs(Number(value[0])-Number(coords[0][0]))<1e-9&&Math.abs(Number(value[1])-Number(coords[0][1]))<1e-9);if(lotIds.length>1&&(samePoint||map.getZoom()>=18)){send('bankrotai-cluster-select',{clusterId,lotIds,zoom:map.getZoom()});return true;}return false;}
 function clearOverlays(){overlayObjects.forEach(item=>map.geoObjects.remove(item));overlayObjects=[];}
 function activateManager(next){if(manager===next)return;if(manager)map.geoObjects.remove(manager);manager=next;map.geoObjects.add(manager);}
 function addGeometry(value,style){if(!value||!value.type||!value.coordinates)return[];const sets=value.type==='MultiPolygon'?value.coordinates:[value.coordinates],created=[];sets.forEach(coords=>{const polygon=new ymaps.Polygon(convert(coords),{},style);map.geoObjects.add(polygon);overlayObjects.push(polygon);created.push(polygon);});return created;}
 function mergeBounds(items){const values=items.map(item=>item.geometry?.getBounds?.()).filter(Boolean);if(!values.length)return null;return values.reduce((acc,b)=>[[Math.min(acc[0][0],b[0][0]),Math.min(acc[0][1],b[0][1])],[Math.max(acc[1][0],b[1][0]),Math.max(acc[1][1],b[1][1])]]);}
 function renderOverlays(focus=false){if(!map)return;clearOverlays();let cadPolygons=[];if(cad&&Number.isFinite(cad.lat)&&Number.isFinite(cad.lon)){const point=new ymaps.Placemark([cad.lat,cad.lon],{balloonContent:esc(cad.cadastral_number||cad.address||'Кадастровый объект')},{preset:'islands#violetDotIcon'});map.geoObjects.add(point);overlayObjects.push(point);if(showCad&&cad.geometry)cadPolygons=addGeometry(cad.geometry,{strokeColor:'#7c3aed',strokeWidth:3,fillColor:'#7c3aed22'});if(focus){const bounds=mergeBounds(cadPolygons);if(bounds)map.setBounds(bounds,{checkZoomRange:true,zoomMargin:44});else map.setCenter([cad.lat,cad.lon],Math.max(map.getZoom(),16));}}if(showCad&&selectedGeometry)addGeometry(selectedGeometry,{strokeColor:'#2468d8',strokeWidth:3,fillColor:'#2468d822'});}
+${MAP_MARKER_RUNTIME}
 ${MAP_SELECTION_SCRIPT}
-function renderLots(){if(!map||!legacyManager)return;const started=performance.now();activateManager(legacyManager);manager.removeAll();manager.add({type:'FeatureCollection',features:lots.filter(l=>Number.isFinite(l.lat)&&Number.isFinite(l.lon)).map(feature)});if(selectedId!=null)updateSelection(selectedId);requestAnimationFrame(()=>send('bankrotai-rendered',{durationMs:performance.now()-started,count:lots.length}));}
-function syncTiles(entries){if(!map||!tileManager)return;const started=performance.now();if(!entries.length){if(mode==='tiles'){tileManager.removeAll();tileObjects.clear();tileLots.clear();mode='legacy';renderLots();}return;}if(mode!=='tiles'){activateManager(tileManager);tileManager.removeAll();tileObjects.clear();tileLots.clear();mode='tiles';}const wanted=new Set(entries.map(entry=>entry.key));for(const[key,ids]of tileObjects){if(!wanted.has(key)){tileManager.remove(ids);ids.forEach(id=>tileLots.delete(Number(id)));tileObjects.delete(key);}}for(const entry of entries){if(tileObjects.has(entry.key))continue;const raw=entry.features||[];const features=raw.map(feature);tileManager.add({type:'FeatureCollection',features});raw.forEach(item=>{if(item.kind==='lot')tileLots.set(Number(item.id),item);});tileObjects.set(entry.key,features.map(item=>item.id));}requestAnimationFrame(()=>send('bankrotai-rendered',{durationMs:performance.now()-started,count:[...tileObjects.values()].reduce((n,ids)=>n+ids.length,0)}));}
-function directPreset(status,currentStatus){if(['closed','completed','cancelled','canceled','failed','annulled','archive','archived'].includes(String(currentStatus||'').toLowerCase()))return'islands#blackDotIcon';return status==='approved'?'islands#greenDotIcon':status==='maybe'?'islands#yellowDotIcon':status==='rejected'?'islands#redDotIcon':'islands#grayDotIcon';}
 function directTileXY(lat,lon,z){const scale=2**z,x=Math.max(0,Math.min(scale-1,Math.floor((lon+180)/360*scale))),bounded=Math.max(-85.05112878,Math.min(85.05112878,lat)),rad=bounded*Math.PI/180,y=Math.max(0,Math.min(scale-1,Math.floor((1-Math.asinh(Math.tan(rad))/Math.PI)/2*scale)));return{x,y};}
 function directVisibleTiles(){if(!map)return[];const z=Math.min(14,Math.max(0,Math.floor(map.getZoom()))),scale=2**z,b=map.getBounds(),west=b[0][1],south=b[0][0],east=b[1][1],north=b[1][0],nw=directTileXY(north,west,z),se=directTileXY(south,east,z),ranges=west<=east?[[nw.x,se.x]]:[[nw.x,scale-1],[0,se.x]],items=[];for(const[x0,x1]of ranges)for(let x=x0;x<=x1;x++)for(let y=nw.y;y<=se.y;y++)items.push({z,x,y,key:z+'/'+x+'/'+y});return items;}
 function directNeighborTiles(visible){if(!visible.length)return[];const z=visible[0].z,scale=2**z,existing=new Set(visible.map(t=>t.key)),result=new Map();for(const tile of visible)for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){if(dx===0&&dy===0)continue;const x=(tile.x+dx+scale)%scale,y=Math.max(0,Math.min(scale-1,tile.y+dy)),key=z+'/'+x+'/'+y;if(!existing.has(key))result.set(key,{z,x,y,key});}return[...result.values()];}
-function directPreview(raw){const p=raw?.properties||{},coords=raw?.geometry?.coordinates;if(p.kind!=='lot'||!Array.isArray(coords)||coords.length!==2)return null;return{kind:'lot',id:Number(raw.id),lat:Number(coords[0]),lon:Number(coords[1]),title:p.title,current_price:p.current_price,start_price:p.start_price,status:p.status,review_status:p.review_status};}
-function installDirectPayload(key,payload,generation=directGeneration){if(!directEnabled||generation!==directGeneration||!payload||payload.type!=='FeatureCollection'||!Array.isArray(payload.features)||tileObjects.has(key))return;const started=performance.now();activateManager(tileManager);mode='direct';tileManager.add(payload);const ids=[];for(const item of payload.features){ids.push(item.id);const preview=directPreview(item);if(preview)tileLots.set(Number(item.id),preview);}tileObjects.set(key,ids);requestAnimationFrame(()=>send('bankrotai-rendered',{durationMs:performance.now()-started,count:[...tileObjects.values()].reduce((n,v)=>n+v.length,0)}));}
-function requestDirectTiles(){if(!directEnabled||!directDataset||!map)return;const visible=directVisibleTiles(),version=directDataset.version,generation=++directGeneration;directWanted=new Set(visible.map(t=>version+'/'+t.key));for(const[key,ids]of tileObjects){if(!directWanted.has(key)){tileManager.remove(ids);ids.forEach(id=>tileLots.delete(Number(id)));tileObjects.delete(key);}}const missing=visible.filter(t=>!tileObjects.has(version+'/'+t.key));send('bankrotai-request-tiles',{version,filterKey:directFilterKey,generation,visible:missing.map(({z,x,y})=>({z,x,y})),prefetch:directNeighborTiles(visible).map(({z,x,y})=>({z,x,y}))});if(!missing.length)requestAnimationFrame(()=>send('bankrotai-rendered',{durationMs:0,count:[...tileObjects.values()].reduce((n,v)=>n+v.length,0)}));}
 function scheduleDirectTiles(){if(!directEnabled)return;clearTimeout(directTimer);directTimer=setTimeout(requestDirectTiles,70);}
-function setDirectDataset(enabled,dataset,filterKey=''){directEnabled=Boolean(enabled&&dataset?.version);directDataset=directEnabled?dataset:null;directFilterKey=String(filterKey||'');directGeneration++;directWanted=new Set();tileManager?.removeAll();tileObjects.clear();tileLots.clear();if(!directEnabled){if(mode==='direct'){mode='legacy';renderLots();}return;}activateManager(tileManager);mode='direct';const bootstrap=!directFilterKey&&Array.isArray(dataset.bootstrap_tiles)?dataset.bootstrap_tiles:[];for(const entry of bootstrap){if(entry?.payload)installDirectPayload(dataset.version+'/'+entry.z+'/'+entry.x+'/'+entry.y,entry.payload,directGeneration);}requestDirectTiles();}
-function updateTileReview(lotId,status){if(!tileManager)return false;const id=Number(lotId),lot=tileLots.get(id);if(!lot)return false;const updated={...lot,review_status:status};tileLots.set(id,updated);tileManager.objects.setObjectOptions(id,mode==='direct'&&id!==selectedId?{preset:directPreset(status,updated.status)}:opts(updated));return true;}
-function applyReviewStatuses(items){if(!tileManager||!Array.isArray(items))return;for(const item of items){const id=Number(item?.id),lot=tileLots.get(id);if(!lot)continue;const updated={...lot,review_status:item.review_status??null};tileLots.set(id,updated);tileManager.objects.setObjectOptions(id,mode==='direct'&&id!==selectedId?{preset:directPreset(updated.review_status,updated.status)}:opts(updated));}}
 function emitViewport(){if(!map)return;const bounds=map.getBounds();send('bankrotai-viewport',{bounds:[bounds[0][1],bounds[0][0],bounds[1][1],bounds[1][0]],zoom:map.getZoom()});}
 function scheduleViewport(){clearTimeout(viewportTimer);viewportTimer=setTimeout(emitViewport,180);}
-function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration)send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
+function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
 window.addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;command(event.data);});
-function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl']});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>send('bankrotai-select',{lotId:Number(event.get('objectId'))}));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>{const id=event.get('objectId'),object=tileManager.objects.getById(id);if(object?.properties?.kind==='cluster'&&Array.isArray(object.properties.bounds)){const b=object.properties.bounds;map.setBounds([[b[1],b[0]],[b[3],b[2]]],{checkZoomRange:true,zoomMargin:24});return;}send('bankrotai-select',{lotId:Number(id),preview:directPreview(object)});});manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
+function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl']});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
 if(window.ymaps){ymaps.ready(init);}else{document.getElementById('hint').textContent='Яндекс.Карты недоступны. Проверьте сеть или блокировщик.';}
 </script></body></html>`,
     [channel, yandexMapsUrl],
@@ -1297,7 +1048,8 @@ export function MapView({
   const [mapDatasetStatus, setMapDatasetStatus] = React.useState<"loading" | "ready" | "unavailable">("loading");
   const [tileEntries, setTileEntries] = React.useState<Array<{ key: string; features: MapTileFeature[] }>>([]);
   const [directRenderedCount, setDirectRenderedCount] = React.useState(0);
-  const [reviewMarkerUpdate, setReviewMarkerUpdate] = React.useState<{ lotId: number; status: string; revision: number } | null>(null);
+  const [reviewMarkerUpdates, setReviewMarkerUpdates] = React.useState<Array<{ id: number; review_status: string }>>([]);
+  const reviewWrites = React.useRef(new Map<number, Promise<unknown>>());
   const [viewportLimit, setViewportLimit] = React.useState(250);
   const requestRevision = React.useRef(0);
   const datasetRequestRevision = React.useRef(0);
@@ -1338,6 +1090,7 @@ export function MapView({
   const [showCadastre, setShowCadastre] = React.useState(true);
   const [selectedLotId, setSelectedLotId] = React.useState<number | null>(null);
   const [coincidentLotIds, setCoincidentLotIds] = React.useState<number[]>([]);
+  const [coincidentPreviews, setCoincidentPreviews] = React.useState<MapTileFeature[]>([]);
   const [filters, setFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [appliedFilters, setAppliedFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [syncing, setSyncing] = React.useState(false);
@@ -1497,7 +1250,7 @@ export function MapView({
     setDetailError("");
     let cancelled = false;
     fetchMapLotDetail(selectedLotId)
-      .then((value) => { if (!cancelled) { setSelectedLot(value); setSelectedTilePreview(null); } })
+      .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
       .catch((err) => {
         if (!cancelled)
           setDetailError(
@@ -1634,24 +1387,25 @@ export function MapView({
   }, [directFilterKey, directRenderedCount, directTileMode, mapDataset]);
 
   const review = React.useCallback(async (lotId: number, status: string) => {
+    const write = (reviewWrites.current.get(lotId) || Promise.resolve())
+      .catch(() => undefined).then(() => setReviewStatus(lotId, status));
+    reviewWrites.current.set(lotId, write);
     try {
-      await setReviewStatus(lotId, status);
+      await write;
       reviewOverrides.current.set(lotId, status);
-      if (reviewOverrides.current.size > 500) {
-        const oldest = reviewOverrides.current.keys().next().value;
-        if (oldest !== undefined) reviewOverrides.current.delete(oldest);
-      }
       setLots((items) =>
         items.map((lot) =>
           lot.id === lotId ? { ...lot, review_status: status } : lot,
         ),
       );
-      setReviewMarkerUpdate((value) => ({ lotId, status, revision: (value?.revision ?? 0) + 1 }));
+      setReviewMarkerUpdates([...reviewOverrides.current].map(([id, review_status]) => ({ id, review_status })));
       setSelectedLot((lot) => lot?.id === lotId ? { ...lot, review_status: status } : lot);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Не удалось сохранить оценку",
       );
+    } finally {
+      if (reviewWrites.current.get(lotId) === write) reviewWrites.current.delete(lotId);
     }
   }, []);
 
@@ -1765,15 +1519,17 @@ export function MapView({
         setSelectedLot(markerPreview(marker));
         setSelectedTilePreview(null);
       } else {
-        setSelectedTilePreview(preview ?? null);
+        setSelectedTilePreview(preview ?? coincidentPreviews.find((item) => Number(item.id) === lotId) ?? null);
       }
       setSelectedLotId(lotId);
     },
-    [lots],
+    [coincidentPreviews, lots],
   );
   const coincidentLots = coincidentLotIds
-    .map((id) => lots.find((lot) => lot.id === id))
-    .filter((lot): lot is MapMarkerLot => Boolean(lot));
+    .map((id) => {
+      const lot = lots.find((item) => item.id === id) || coincidentPreviews.find((item) => Number(item.id) === id);
+      return { ...lot, id, title: lot?.title || `Лот №${id}`, review_status: reviewOverrides.current.get(id) ?? lot?.review_status };
+    });
   const selectedTileMarker = directTileMode
     ? selectedTilePreview
     : selectedLotId == null
@@ -1976,22 +1732,23 @@ export function MapView({
           mapDataset={qaMode ? null : mapDataset}
           directTileMode={qaMode ? false : directTileMode}
           directFilters={qaMode ? {} : directFilters}
-          reviewMarkerUpdate={reviewMarkerUpdate}
+          reviewMarkerUpdates={reviewMarkerUpdates}
           selectedCadastre={qaMode ? null : cad}
           showCadastre={!qaMode && showCadastre}
           selectedLotId={qaMode ? qa.qaSelected : selectedLotId}
           selectedLotGeometry={qaMode ? null : selectedLot?.geometry || null}
           active={active}
           onSelect={qaMode ? (id) => qa.setQaSelected(id) : selectLot}
-          onClusterSelect={(ids) => {
+          onClusterSelect={(ids, previews) => {
             if (qaMode) qa.setQaSelected(ids[0] ?? null);
-            else { setCoincidentLotIds(Array.from(new Set(ids))); setSelectedLotId(null); }
+            else { setCoincidentLotIds(Array.from(new Set(ids))); setCoincidentPreviews(previews); setSelectedLotId(null); }
           }}
           onViewport={qaMode ? () => undefined : handleViewport}
           onRendered={(durationMs, count) => {
             if (directTileMode) setDirectRenderedCount(count);
             setTimings((value) => ({ ...value, render: durationMs }));
           }}
+          onTileError={() => setMapNotice("Не удалось загрузить часть меток. Показаны ранее загруженные объекты. Попробуйте обновить карту.")}
         />
         <footer className="mapBottomStatus" aria-label="Состояние карты" aria-live="polite">
           <span>
