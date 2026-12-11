@@ -63,7 +63,7 @@ _NATIONWIDE_BUSY_RETRY_SECONDS = 300
 _PARTIAL_SOURCE_RETRY_DELAY_SECONDS = 60
 _DURABLE_NATIONWIDE_SOFT_TIME_LIMIT_SECONDS = max(
     int(settings.celery_nationwide_soft_time_limit),
-    4 * 60 * 60,
+    8 * 60 * 60,
 )
 _DURABLE_NATIONWIDE_HARD_TIME_LIMIT_SECONDS = max(
     int(settings.celery_nationwide_hard_time_limit),
@@ -410,7 +410,7 @@ def probe_geo_network_health_task() -> dict[str, Any]:
             attempts = payload.get("attempts") if isinstance(payload, dict) else None
             provider = next(
                 (
-                    str(item.get("source"))
+                    str(item.get("provider") or item.get("source"))
                     for item in reversed(attempts or [])
                     if isinstance(item, dict)
                     and item.get("operational")
