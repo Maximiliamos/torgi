@@ -6,11 +6,12 @@ import json
 from sqlalchemy import select
 
 from bankrotai.db import AppSetting, LotSyncRun
-from bankrotai.services.map_auction_dates import candidates, published_map_lot_ids, source_access_error
+from bankrotai.services.map_auction_dates import candidates, source_access_error
 
-REPAIR_KEY = "map_dates_repair_20261210_v4"
-# Only the three existing, explicitly scoped parsers changed in this release.
-REPAIR_SOURCES = ("lot-online.ru", "m-ets.ru", "torgi-russia.ru")
+REPAIR_KEY = "map_dates_repair_20261211_v5"
+from bankrotai.connectors.registry import connector_registry
+
+REPAIR_SOURCES = connector_registry.source_ids()
 
 
 def queue_postdeploy_date_repair(session_factory, *, enqueue) -> dict:
@@ -30,14 +31,13 @@ def queue_postdeploy_date_repair(session_factory, *, enqueue) -> dict:
         ))
         if active_date_run is not None:
             return {"status": "existing_date_run", "run_id": active_date_run}
-        ids = published_map_lot_ids(session)
         counts = {}
         blocked = []
         for source in REPAIR_SOURCES:
             if source_access_error(session, source):
                 blocked.append(source)
                 continue
-            count = len(candidates(session, ids, source))
+            count = len(candidates(session, None, source, include_complete=True))
             if count:
                 counts[source] = count
         if not counts:

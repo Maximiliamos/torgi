@@ -17,6 +17,10 @@ active public map. Vehicles, equipment and claims remain outside this scope.
   Use the same GEO population in P11; preserve the existing failure thresholds.
 - Certify fresh exact closure removals through matching audit/proof identity,
   values and hashes. Preserve all unrelated publication coverage guards.
+- Mark the map dirty when the regular expiry task archives a sale; previously
+  this path could leave old published points until a later GEO or price change.
+- Queue the new v5 repair once after deployment for every registered source with
+  active candidates, respecting pauses/cooldowns and existing ingestion runs.
 - Fill missing GEO inputs from the same exact detail fetch using the existing
   bounded repair service. Keep existing date/status/price metadata and protect
   reviewed, archived, duplicate and already located records during the final write.
@@ -67,7 +71,10 @@ small synthetic numbered cards and corresponding labelled table structures.
   Electro-torgi, HTTP 503 from RTS, and TLS EOF from www.utender.ru. AUSIB's
   catalogue is reachable again. Keep explicit source access/cooldown gates.
 - Complete the fresh isolated backup/restore and retain previous verified backups.
-  The new 1,201,290,808-byte dump was created; verification is running at this entry.
+  Completed at 14:04 Moscow: the new 1,201,290,808-byte dump restored successfully;
+  schema `4ef5a6b7c8d9`, UTF8/en_US.utf8 and five control counts were verified.
+  SHA256: `0955e0d7cc237e9d84e78a07cdeceb3bf692f87f7df920bcdb0638e6eebdf189`.
+  Retention was disabled for this operation; older backups were preserved.
 - Re-audit historical GEO/status/link defects from the preceding integrity report.
   Do not relabel old coordinates as independently verified, fabricate dates,
   erase source history, or automatically split ambiguous canonical asset links.

@@ -199,8 +199,8 @@ def _p7_campaign_is_stale(state: BackgroundTaskState, *, now: datetime | None = 
 
 @celery_app.task(name="bankrotai.tasks.expire_ended_lots_task")
 def expire_ended_lots_task() -> dict[str, int]:
-    service = NationwideIngestionService(SessionLocal)
-    return {"archived": service._expire_elapsed_auctions()}
+    from bankrotai.services.map_lifecycle_jobs import expire_ended_lots_and_mark_map
+    return expire_ended_lots_and_mark_map(SessionLocal, settings=settings, mark_dirty=_mark_map_dirty)
 
 
 @celery_app.task(name="bankrotai.tasks.recalculate_public_offer_prices_task")

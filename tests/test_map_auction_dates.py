@@ -107,6 +107,7 @@ def test_exact_public_offer_observation_keeps_its_timing_semantics_without_a_fak
     with factory() as session:
         row = session.scalar(select(SourceLot))
         row.auction_type = None
+        row.auction_at = datetime(2026, 12, 1, 10)  # Legacy first price interval, not an auction clock.
         detail = make_lot(row.external_id, row.source_system)
         detail.auction_type = "Публичное предложение"
         detail.application_start_at = datetime(2026, 12, 1, 10)
@@ -114,7 +115,9 @@ def test_exact_public_offer_observation_keeps_its_timing_semantics_without_a_fak
         detail.auction_at = None
         apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
         assert has_public_offer_period(row)
-        assert row.auction_at is None and row.auction_type is None
+        assert row.auction_at == datetime(2026, 12, 1, 10)  # Preserve historical storage.
+        assert source_auction_date(row, "auction_at") is None
+        assert row.auction_type is None
 
 
 def test_bulk_waves_resume_without_repeating_processed_publications():

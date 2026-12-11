@@ -393,6 +393,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "primary_auction_url": primary_auction_url,
         "observed": {k: v.isoformat() for k, v in observed.items()},
         "observed_auction_type": detail.auction_type,
+        "auction_at_applicable": not (auction_timing_kind(detail) == "public_offer" and detail.auction_at is None),
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
@@ -423,6 +424,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "status": outcome, "outcome": outcome, "outcome_version": 1,
         "observed_fields": sorted(observed), "sha256": digest,
         "observed_auction_type": detail.auction_type,
+        "auction_at_applicable": evidence["auction_at_applicable"],
         "source_system": row.source_system, "external_id": row.external_id,
         "source_lot_id": row.id, "processed_lot_id": row.processed_lot_id,
         "source_url": source_url, "detail_url": detail_url,

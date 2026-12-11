@@ -74,6 +74,15 @@ def source_auction_date(source, field: str) -> datetime | None:
     if source is None:
         return None
     value = getattr(source, field, None)
+    raw = source.raw_data if isinstance(source.raw_data, dict) else {}
+    receipt = raw.get("map_auction_dates_refresh")
+    if (field == "auction_at" and isinstance(receipt, dict)
+            and receipt.get("source_system") == source.source_system
+            and receipt.get("external_id") == source.external_id
+            and receipt.get("status") in {"completed", "no_date_found"}
+            and receipt.get("auction_at_applicable") is False
+            and auction_timing_kind(source) == "public_offer"):
+        return None
     if source.source_system in {"lot-online.ru", "torgi-russia.ru"} and value is not None:
         raw = source.raw_data if isinstance(source.raw_data, dict) else {}
         proofs = raw.get("verified_source_fields")
