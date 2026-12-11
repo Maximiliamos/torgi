@@ -8,6 +8,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
     fetchCurrentMapDataset: vi.fn(),
     fetchCurrentUser: vi.fn(),
     fetchMapLotDetail: vi.fn(),
+    fetchMapReviewStatuses: vi.fn().mockResolvedValue({ items: [] }),
     fetchMapLotsSWR: vi.fn(),
     fetchMapTile: vi.fn(),
     fetchOperationsProgress: vi.fn(),
@@ -24,6 +25,7 @@ import {
   fetchCurrentMapDataset,
   fetchCurrentUser,
   fetchMapLotDetail,
+  fetchMapReviewStatuses,
   fetchMapLotsSWR,
   fetchMapTile,
   fetchOperationsProgress,
@@ -491,6 +493,19 @@ describe("tile marker review updates", () => {
     vi.mocked(fetchCurrentMapDataset).mockResolvedValue(dataset("v-review"));
     vi.mocked(fetchMapLotDetail).mockImplementation(async (id) => mapLot(id));
     vi.mocked(setReviewStatus).mockImplementation(async (id, status) => ({ lot_id: id, status }));
+  });
+
+  it("hydrates stored API tile reviews without requiring a new map dataset", async () => {
+    vi.mocked(fetchMapTile).mockResolvedValue({ features: [{ kind: "lot", id: 1, lat: 55.6, lon: 37.4, review_status: null }] });
+    vi.mocked(fetchMapReviewStatuses).mockResolvedValueOnce({ items: [{ id: 1, review_status: "rejected" }] });
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    act(() => sendMapMessage(frame, "bankrotai-ready", {}));
+    act(() => sendViewport(frame, [37.4, 55.6, 37.41, 55.61], 10));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "apply-review-statuses", items: [{ id: 1, review_status: "rejected" }],
+    }), "*"));
   });
 
   it("targets only the affected visible marker without refetching its tile", async () => {

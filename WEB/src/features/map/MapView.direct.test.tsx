@@ -547,6 +547,7 @@ describe("direct Yandex tile transport", () => {
     expect(fetchMapTile).not.toHaveBeenCalled();
     expect(fetchPublicYandexMapTile).not.toHaveBeenCalled();
     expect(fetchPublicYandexMapBundleTile).not.toHaveBeenCalled();
+    await waitFor(() => expect(fetchMapReviewStatuses).toHaveBeenCalledWith([88]));
   });
 
   it("opens a direct-tile group in the left list and selects a specific publication", async () => {
@@ -569,6 +570,34 @@ describe("direct Yandex tile transport", () => {
     fireEvent.click(screen.getByText("Помещение 88, Октября 46"));
     await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(88));
     expect(await screen.findByText("Помещение 88")).toBeInTheDocument();
+  });
+
+  it.each(["api", "regru-s3"] as const)("hydrates bootstrap and newly loaded reviews from %s snapshots", async source => {
+    const point = (id: number) => ({
+      type: "Feature" as const, id,
+      geometry: { type: "Point" as const, coordinates: [57.63, 39.86] as [number, number] },
+      properties: { kind: "lot" as const, lotId: id, title: `Лот ${id}`, review_status: null },
+    });
+    vi.mocked(fetchCurrentMapDataset).mockResolvedValue({ ...dataset, tile_source: source,
+      tile_base_url: source === "api" ? null : dataset.tile_base_url,
+      bootstrap_tiles: [{ z: 7, x: 78, y: 39, etag: "boot", payload: { type: "FeatureCollection", features: [point(77)] } }],
+    });
+    vi.mocked(fetchMapReviewStatuses).mockImplementation(async ids => ({ items: ids.map(id => ({ id, review_status: "rejected" })) }));
+    const loaded: YandexMapTilePayload = { type: "FeatureCollection", features: [point(88)] };
+    vi.mocked(fetchYandexMapTile).mockResolvedValue(loaded);
+    vi.mocked(fetchPublicYandexMapTile).mockResolvedValue(loaded);
+    const { MapView } = await import("./MapView");
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    act(() => send(frame, "bankrotai-ready"));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "apply-review-statuses", items: [{ id: 77, review_status: "rejected" }],
+    }), "*"));
+    act(() => send(frame, "bankrotai-request-tiles", { version: dataset.version, generation: 7, visible: [{ z: 12, x: 2501, y: 1301 }], prefetch: [] }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      type: "apply-review-statuses", items: [{ id: 88, review_status: "rejected" }],
+    }), "*"));
   });
 
   it("sends both saved reviews rather than forgetting the previous lot", async () => {

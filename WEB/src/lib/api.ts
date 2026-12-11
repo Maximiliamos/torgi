@@ -739,6 +739,7 @@ export const fetchMapReviewStatuses = (ids: number[]) =>
   requestJson<{ items: Array<{ id: number; review_status: string | null }> }>(
     "/api/map/review-statuses",
     { ids: ids.join(",") },
+    { cache: "no-store" },
   );
 export const fetchCurrentMapDataset = () =>
   requestJson<MapDataset>("/api/map/datasets/current");
