@@ -6,14 +6,15 @@ import json
 from sqlalchemy import select
 
 from bankrotai.db import ProcessedLot, SourceLot
-from bankrotai.logic import log_action, normalize_status
+from bankrotai.logic import log_action
+from bankrotai.services.map_payload import ENDED_STATUSES
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 
 
 def apply_observed_closure(session, *, source_id, detail, fetched_at, run_id):
     # This is deliberately separate from apply_dates: its default contract
     # remains date-only. Never infer closure from elapsed application dates.
-    if normalize_status(detail.auction_status) != "closed":
+    if str(detail.auction_status or "").strip().casefold() not in ENDED_STATUSES:
         return False
     if fetched_at.tzinfo is None:
         raise ValueError("Closure observation requires an explicit timezone")

@@ -42,7 +42,7 @@ def test_fresh_primary_closure_preserves_history_and_certifies_only_its_map_remo
         assert audited_transition_ids(s, **args) == set()
 
 
-@pytest.mark.parametrize("status", ["active", "scheduled", "unknown"])
+@pytest.mark.parametrize("status", ["active", "scheduled", "unknown", "Прием заявок окончен"])
 def test_elapsed_dates_without_explicit_closed_status_never_archive_a_lot(status):
     factory = sessions()
     lot_id = publication(factory)

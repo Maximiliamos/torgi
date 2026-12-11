@@ -66,3 +66,13 @@ def test_closed_source_is_not_part_of_the_active_geo_backlog():
         s.commit()
         progress = geocoding_progress(s)
         assert progress["total"] == 0 and progress["actionable_remaining"] == 0
+
+
+@pytest.mark.parametrize("status", ["Прием заявок окончен", "Приём заявок завершен", "не закрыт"])
+def test_end_of_application_period_is_not_a_terminal_sale_status(status):
+    factory = sessions()
+    publication(factory)
+    with factory() as s:
+        s.scalar(select(SourceLot)).source_status = status
+        s.commit()
+        assert build_map_lots_response(s, city_slug=None, include_archived=False, limit=100)["total"] == 1

@@ -12,9 +12,13 @@ from bankrotai.services.map_payload import ENDED_STATUSES
 def terminal_status_condition(column):
     # Stored source statuses include provider text as well as normalized codes.
     value = func.lower(func.trim(func.coalesce(column, "")))
-    return or_(value.in_(tuple(ENDED_STATUSES)), *(
-        value.contains(token) for token in
-        ("заверш", "закрыт", "несостоя", "архив", "отмен", "прекращ", "окончен")
+    russian = ("окончен", "завершен", "завершён", "завершены", "закрыт", "закрыты",
+               "отменен", "отменён", "отменены", "прекращен", "прекращён", "архив",
+               "не состоялся", "не состоялись")
+    return or_(value.in_(tuple(ENDED_STATUSES) + russian), *(
+        value.like(prefix + "%") for prefix in
+        ("торги заверш", "торги отмен", "торги прекращ", "торги окончены", "торги не состоя",
+         "аукцион заверш", "аукцион отмен", "аукцион не состоя", "лот продан")
     ))
 
 
