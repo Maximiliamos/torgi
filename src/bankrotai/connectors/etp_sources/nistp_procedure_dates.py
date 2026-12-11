@@ -13,6 +13,23 @@ LABELS = {
 }
 
 
+def procedure_auction_type(content):
+    soup = BeautifulSoup(content, 'html.parser')
+    values = set()
+    for cell in soup.select('td.label'):
+        if any(re.fullmatch(r'table_lot_\d+', str(t.get('id') or '')) for t in cell.find_parents('table')):
+            continue
+        name = ' '.join(cell.get_text(' ', strip=True).casefold().split())
+        cells = cell.parent.find_all('td', recursive=False)
+        if name == 'тип торгов' and len(cells) == 2:
+            value = ' '.join(cells[1].get_text(' ', strip=True).split())
+            if value:
+                values.add(value)
+    if len(values) > 1:
+        raise NistpCardError('conflicting_procedure_types')
+    return next(iter(values), None)
+
+
 def procedure_dates(content):
     soup = BeautifulSoup(content, 'html.parser')
     values: dict[str, datetime] = {}

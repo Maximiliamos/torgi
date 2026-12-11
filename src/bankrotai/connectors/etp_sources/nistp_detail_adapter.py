@@ -39,7 +39,7 @@ async def fetch_nistp_lot(connector: HtmlEtpConnector, external_id: str) -> Norm
     )
     if section.external_id != external_id:
         raise SourceSchemaError("nistp.ru: fetched individual lot identity mismatch")
-    from bankrotai.connectors.etp_sources.nistp_procedure_dates import procedure_dates
+    from bankrotai.connectors.etp_sources.nistp_procedure_dates import procedure_dates, procedure_auction_type
     dates = procedure_dates(response.content)
     return NormalizedLot(
         external_id=section.external_id,
@@ -63,6 +63,7 @@ async def fetch_nistp_lot(connector: HtmlEtpConnector, external_id: str) -> Norm
         application_start_at=dates.get('application_start_at'),
         application_deadline=dates.get('application_deadline'),
         auction_at=dates.get('auction_at'), auction_timezone='Europe/Moscow' if dates else None,
+        auction_type=procedure_auction_type(response.content),
         raw_data={
             'detail_dates_verified': bool(dates),
             "trade_id": section.trade_code,

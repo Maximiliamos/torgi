@@ -124,7 +124,7 @@ def test_etpu_public_offer_uses_last_interval_as_application_deadline() -> None:
     )
 
     assert parsed.application_deadline.isoformat() == "2026-11-30T14:00:00"
-    assert parsed.auction_at.isoformat() == "2026-11-09T14:00:00"
+    assert parsed.auction_at is None  # The first price interval is not an auction clock.
 
 
 def test_etpu_public_offer_interval_schedule_stays_separate_from_prices() -> None:

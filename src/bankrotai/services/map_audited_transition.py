@@ -1,7 +1,9 @@
 """One revision transition for independently certified obsolete map members."""
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from bankrotai.db import AuditLog, LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.geo_address_candidates import is_region_only_address
@@ -32,8 +34,10 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
 
     missing = set(old_points) - set(new_ids)
     events = list(session.scalars(select(AuditLog).where(
-        AuditLog.user_id == "operator", AuditLog.entity_type == "lot",
-        AuditLog.action.in_((*GEO_POLICY_AUDITS, "exact_verified_source_source_repair")),
+        AuditLog.entity_type == "lot",
+        or_(and_(AuditLog.user_id == "operator",
+                 AuditLog.action.in_((*GEO_POLICY_AUDITS, "exact_verified_source_source_repair"))),
+            and_(AuditLog.user_id == "system", AuditLog.action == "exact_source_closure_refresh")),
         AuditLog.created_at > previous.published_at,
         AuditLog.created_at <= candidate.created_at,
     )))
@@ -56,7 +60,7 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
     terminal_audits = {}
     for lot_id, event in relevant:
         data = event.metadata_json or {}
-        if event.action == "exact_verified_source_source_repair":
+        if event.action in {"exact_verified_source_source_repair", "exact_source_closure_refresh"}:
             changes = data.get("changes") or {}
             status = changes.get("auction_status") or {}
             if (normalize_status(str(status.get("after") or "")) == "closed"
@@ -106,6 +110,18 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
             except (KeyError, TypeError, ValueError):
                 continue
             sha = proof.get("sha256")
+            if audit.get("evidence_kind") == "parsed_exact_source_closure":
+                # Bind the automatic detail certificate to the current exact
+                # source proof, not just a plausible 64-character hash.
+                evidence = {key: proof.get(key) for key in (
+                    "source_system", "external_id", "source_url", "checked_at_utc", "value", "evidence_kind")}
+                expected_sha = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+                if (sha != expected_sha or audit.get("sha256") != sha
+                        or proof.get("source_system") != source.source_system
+                        or proof.get("external_id") != source.external_id
+                        or proof.get("source_url") not in {source.source_url, source.lot_url}
+                        or proof.get("checked_at_utc") != audit.get("checked_at_utc")):
+                    continue
             if (checked.tzinfo is None or not timedelta(0) <= candidate_time-checked <= timedelta(hours=24)
                     or not isinstance(sha, str) or len(sha) != 64
                     or any(c not in "0123456789abcdef" for c in sha.lower())

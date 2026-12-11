@@ -135,3 +135,16 @@ def test_saved_publication_fetches_current_labelled_dates_without_catalogue():
     assert len(session.calls) == 1
     with pytest.raises(SourceSchemaError, match="lot-number"):
         asyncio.run(connector.fetch_saved_publication(**{**kwargs, "procedure_number": "0012345679DS"}))
+
+
+def test_current_labelled_russian_months_and_nested_auction_settings_are_parsed():
+    content = html().replace(b'</table>', '''
+    <tr><td>Начало подачи заявок</td><td>18 ноя 2026 15:00 МСК</td></tr>
+    <tr><td>Окончание подачи заявок</td><td>16 дек 2026 15:00 МСК</td></tr>
+    <tr><td>Начало проведения торгов</td><td>18 дек 2026 14:00 МСК
+      <span><table><tr><td>Время ожидания ценового предложения</td><td>30 мин.</td></tr></table></span>
+    </td></tr></table>'''.encode())
+    lot = normalize_detail(row(), content, checked_at=datetime.now(timezone.utc))
+    assert lot.application_start_at == datetime(2026, 11, 18, 15)
+    assert lot.application_deadline == datetime(2026, 12, 16, 15)
+    assert lot.auction_at == datetime(2026, 12, 18, 14)

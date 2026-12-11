@@ -254,7 +254,6 @@ def parse_dates(value: str) -> dict[str, datetime | None]:
         "auction_at": _moscow_datetime(
             value,
             r"Дата\s+проведения",
-            r"Дата\s+начала\s+первого\s+интервала",
         ),
     }
 
@@ -363,10 +362,10 @@ def parse_property_fields(value: str) -> EtpuPropertyFields:
 
 def _parse_interval_schedule(soup: BeautifulSoup) -> list[dict[str, str]] | None:
     for table in soup.select("table"):
-        rows = table.find_all("tr")
+        rows = [r for r in table.find_all("tr") if r.find_parent("table") is table]
         if not rows:
             continue
-        headers = [normalize_text(cell.get_text(" ", strip=True)) for cell in rows[0].find_all(["th", "td"])]
+        headers = [normalize_text(cell.get_text(" ", strip=True)) for cell in rows[0].find_all(["th", "td"], recursive=False)]
         lowered = [item.lower() for item in headers]
         if not any("дата начала интервала" in item for item in lowered):
             continue
@@ -374,7 +373,7 @@ def _parse_interval_schedule(soup: BeautifulSoup) -> list[dict[str, str]] | None
             continue
         result: list[dict[str, str]] = []
         for row in rows[1:]:
-            cells = [normalize_text(cell.get_text(" ", strip=True)) for cell in row.find_all(["td", "th"])]
+            cells = [normalize_text(cell.get_text(" ", strip=True)) for cell in row.find_all(["td", "th"], recursive=False)]
             if len(cells) != len(headers) or not any(cells):
                 continue
             result.append(dict(zip(headers, cells)))
@@ -409,6 +408,11 @@ def parse_detail(html: str | bytes, *, detail_url: str, external_id: str | None 
             category = "land" if offered == "land" else "real_estate"
     sale_type = LOT_URL_RE.search(detail_url)
     kind = sale_type.group(1).lower() if sale_type else ""
+    if kind == "public-offers":
+        from bankrotai.connectors.etp_sources.public_offer_period import application_period
+        period = application_period(soup)
+        if period:
+            dates["application_start_at"], dates["application_deadline"] = period
 
     case_match = re.search(
         r"номер дела о банкротстве\s*[:№]?\s*([A-ZА-Я0-9/.-]{4,50})",

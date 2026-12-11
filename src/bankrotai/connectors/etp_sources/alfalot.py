@@ -66,9 +66,22 @@ def _labelled_date(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     match = re.fullmatch(r"\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})(?:\s*\(?МСК\)?)?\s*", value, re.IGNORECASE)
-    if not match:
-        return None
-    return datetime.strptime(match.group(1), "%d.%m.%Y %H:%M")
+    if match:
+        return datetime.strptime(match.group(1), "%d.%m.%Y %H:%M")
+    # Current LotCard renders labelled timestamps with Russian month names.
+    match = re.fullmatch(r"\s*(\d{1,2})\s+([а-яё]{3,8})\.?\s+(\d{4})\s+(\d{2}):(\d{2})\s+МСК\s*",
+                         value, re.IGNORECASE)
+    if match:
+        months = {name: index for index, name in enumerate(
+            ("янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"), 1)}
+        day, month, year, hour, minute = match.groups()
+        month_number = months.get(month.casefold()[:3])
+        if month_number is not None:
+            try:
+                return datetime(int(year), month_number, int(day), int(hour), int(minute))
+            except ValueError:
+                return None
+    return None
 
 
 def normalize_detail(row, content, *, checked_at):

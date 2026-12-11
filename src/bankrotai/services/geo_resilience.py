@@ -351,8 +351,10 @@ def probe_geo_network_health() -> dict[str, Any]:
             address, latency_ms = _probe_tls(host)
             resolved[provider] = address
             record_provider_success(provider, latency_ms=latency_ms)
-            if mirrored := _PROBE_TO_PROVIDER.get(provider):
-                record_provider_success(mirrored, latency_ms=latency_ms)
+            # A TLS handshake proves the route, not a successful cadastral
+            # lookup. Only a real API response may reset that provider's
+            # query failures/cooldown; otherwise the minute probe repeatedly
+            # reopens an API that is still timing out.
             probes[provider] = {
                 "ok": True,
                 "latency_ms": round(latency_ms, 1),
@@ -377,7 +379,7 @@ def probe_geo_network_health() -> dict[str, Any]:
             raise GeoProviderUnavailable("photon", "provider_protocol", "PHOTON_BASE_URL is empty")
         response = requests.get(
             f"{photon_url.rstrip('/')}/api",
-            params={"q": "Ярославль", "limit": 1, "lang": "ru", "countrycode": "RU"},
+            params={"q": "Ярославль", "limit": "1", "lang": "ru", "countrycode": "RU"},
             timeout=(1, 2),
         )
         response.raise_for_status()

@@ -239,6 +239,8 @@ def parse_utpl_detail_fields(html: str | bytes) -> UtplDetailFields:
         full_text,
         re.I,
     )
+    from bankrotai.connectors.etp_sources.public_offer_period import application_period
+    period = application_period(soup) if re.search(r"Информация о публичном предложении", full_text, re.I) else None
 
     return {
         "lot_number": number,
@@ -254,10 +256,10 @@ def parse_utpl_detail_fields(html: str | bytes) -> UtplDetailFields:
         "area": float(area_match.group(1).replace(",", ".")) if area_match else None,
         "vin": vin_match.group(0).upper() if vin_match else None,
         "address": _text(address_match.group(1)) if address_match else None,
-        "application_start": _datetime_after(
+        "application_start": period[0] if period else _datetime_after(
             section, r"Дата начала представления заявок на участие"
         ),
-        "application_deadline": _datetime_after(
+        "application_deadline": period[1] if period else _datetime_after(
             section, r"Дата окончания представления заявок на участие"
         ),
         "auction_at": _datetime_after(section, r"Дата проведения"),

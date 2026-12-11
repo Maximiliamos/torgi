@@ -14,7 +14,15 @@ def auction_timing_kind(source) -> str:
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
-    values = (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm"))
+    receipt = raw.get("map_auction_dates_refresh")
+    refreshed_type = None
+    if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
+            and receipt.get("external_id") == source.external_id
+            and receipt.get("status") in {"completed", "no_date_found"}
+            and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
+        refreshed_type = receipt.get("observed_auction_type")
+    values = ((refreshed_type,) if refreshed_type else
+              (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm")))
     names: list[str] = []
     for value in values:
         if isinstance(value, dict):
@@ -66,6 +74,15 @@ def source_auction_date(source, field: str) -> datetime | None:
     if source is None:
         return None
     value = getattr(source, field, None)
+    raw = source.raw_data if isinstance(source.raw_data, dict) else {}
+    receipt = raw.get("map_auction_dates_refresh")
+    if (field == "auction_at" and isinstance(receipt, dict)
+            and receipt.get("source_system") == source.source_system
+            and receipt.get("external_id") == source.external_id
+            and receipt.get("status") in {"completed", "no_date_found"}
+            and receipt.get("auction_at_applicable") is False
+            and auction_timing_kind(source) == "public_offer"):
+        return None
     if source.source_system in {"lot-online.ru", "torgi-russia.ru"} and value is not None:
         raw = source.raw_data if isinstance(source.raw_data, dict) else {}
         proofs = raw.get("verified_source_fields")

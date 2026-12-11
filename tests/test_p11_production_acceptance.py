@@ -75,7 +75,8 @@ def test_p11_acceptance_bounds_transient_network_wait() -> None:
 
     assert 'GeoFailure.status == "network_wait"' in text
     assert "ProcessedLot.duplicate_of_id.is_(None)" in text
-    assert "ProcessedLot.is_archived.is_(False)" in text
+    assert "from bankrotai.services.map_lifecycle import active_map_condition" in text
+    assert "active_map_condition()" in text
     assert "ProcessedLot.current_geo_lat.is_not(None)" in text
     assert '"P11 active network_wait query diverged from geocoding_progress"' in text
     assert "reported_network_wait = int(geo.get(\"network_wait\") or 0)" in text
