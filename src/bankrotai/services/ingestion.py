@@ -35,7 +35,7 @@ from bankrotai.scrapers import (
     LotOnlineClient, TBankrotClient, TorgiGovClient, is_sale_real_estate_lot,
 )
 from bankrotai.services.trusted_time import trusted_utc_now
-from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence
+from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
 from bankrotai.services.mets_identity_aliases import resolve_mets_alias_lots, source_presence_identities
@@ -771,7 +771,6 @@ class NationwideIngestionService:
             )
         # Detail enrichment can reveal that a catalogue's generic "real_estate"
         # label was wrong. Apply the same contract again before either writer.
-        from bankrotai.services.detail_freshness import without_failed_etp_details
         accepted = partition_sale_lots(result, without_failed_etp_details(accepted, result.source_system))
         persist_exclusions(self.session_factory, result.source_system, evidence_lots, run_id)
         for lot in accepted:
