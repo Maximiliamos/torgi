@@ -735,7 +735,11 @@ jobs:
           # has explicitly refused to stage.
           if test "$GITHUB_EVENT_NAME" = "push"; then
             home_result="missing|"
-            for home_attempt in $(seq 1 60); do
+            # Home builds the image and checks local stability/GEO before
+            # reporting success. Five minutes rejected healthy ten-minute
+            # rollouts. Bound this gate to 45 minutes inside the 120m job.
+            home_max_attempts=540
+            for home_attempt in $(seq 1 "$home_max_attempts"); do
               home_runs_json="$(curl --fail --silent --show-error --max-time 20 \
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H 'Accept: application/vnd.github+json' \
@@ -751,9 +755,9 @@ jobs:
                 echo "Exact-SHA Home deployment completed with conclusion=$home_conclusion; Cloudflare was not changed." >&2
                 exit 1
               fi
-              printf 'waiting for exact-SHA Home deployment: status=%s attempt=%s/60\n' "$home_status" "$home_attempt"
-              if test "$home_attempt" = 60; then
-                echo "Exact-SHA Home deployment did not complete; Cloudflare was not changed." >&2
+              printf 'waiting for exact-SHA Home deployment: status=%s attempt=%s/%s\n' "$home_status" "$home_attempt" "$home_max_attempts"
+              if test "$home_attempt" = "$home_max_attempts"; then
+                echo "Exact-SHA Home deployment did not complete within 45 minutes; Cloudflare was not changed." >&2
                 exit 1
               fi
               sleep 5
