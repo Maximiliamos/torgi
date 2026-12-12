@@ -848,6 +848,9 @@ class HtmlEtpConnector(AuctionConnector):
             lots = parse_listing_html(self.profile, response.content, page=page)
             total = None
             next_cursor = str(page + 1) if lots and _has_next_page(self.profile, response.content, page) else None
+        if self.source_id == "roseltorg.ru" and _parse_soup(response.content).select_one(".search-category__pagination"):
+            from bankrotai.connectors.etp_sources.roseltorg import has_next
+            next_cursor = str(page + 1) if has_next(response.content, page) else None
         structurally_valid_empty_nistp_page = False
         if not lots and self.source_id == "nistp.ru":
             from bankrotai.connectors.registry.direct_etp_catalogue import (
@@ -900,39 +903,16 @@ class HtmlEtpConnector(AuctionConnector):
             raise SourceAccessError(
                 f"{self.source_id}: per-lot detail isolation inside a shared trade card is not proven"
             )
-        template = self.profile.detail_url_template
-        if not template:
-            raise SourceAccessError(f"{self.source_id}: detail URL template is not proven")
-        identity = external_id.removeprefix(self.source_id + ":")
-        if self.source_id == "sistematorg.com":
-            identity = identity.split(":", 1)[0]
-            if not identity.isdigit():
-                raise SourceSchemaError("sistematorg.com: invalid procedure identity")
-        identity_path = identity
-        if self.profile.detail_id_separator:
-            identity_path = identity.replace("-", self.profile.detail_id_separator)
-        sale_type, separator, lot_id = identity.rpartition("-")
-        profit_parts = identity.split("-") if self.source_id == "etp-profit.ru" else []
-        if self.source_id == "etp-profit.ru" and (
-            len(profit_parts) != 3
-            or profit_parts[0] not in {"oaof", "otpp"}
-            or not all(part.isdigit() for part in profit_parts[1:])
-        ):
-            raise SourceSchemaError("etp-profit.ru: invalid kind/trade/lot identity")
-        detail_url = template.format(
-            identity=identity,
-            identity_path=identity_path,
-            sale_type=sale_type if separator else "",
-            lot_id=lot_id if separator else identity,
-            profit_kind=profit_parts[0] if profit_parts else "",
-            profit_trade_id=profit_parts[1] if profit_parts else "",
-            profit_lot_id=profit_parts[2] if profit_parts else "",
-        )
+        from bankrotai.connectors.etp_sources.detail_urls import detail_path
+        detail_url = detail_path(self.profile, external_id)
         detail_url = _safe_provider_url(self.profile, detail_url)
         response = await asyncio.to_thread(
             self._read_request, "get", detail_url,
             timeout=self.timeout, allow_redirects=False,
         )
+        if self.source_id == "roseltorg.ru":
+            from bankrotai.connectors.etp_sources.roseltorg import parse_roseltorg
+            return parse_roseltorg(self.profile, response.content, detail_url, external_id)
         if self.source_id == "etp-profit.ru":
             from bankrotai.connectors.etp_sources.profit import parse_profit
             return parse_profit(self.profile, response.content, detail_url, external_id)
@@ -949,7 +929,7 @@ class HtmlEtpConnector(AuctionConnector):
             return await enrich_nistp_lot(self, lot)
         detail = await self.fetch_lot(lot.external_id)
         enriched = apply_detail(lot, detail, version=self.detail_enrichment_version)
-        if self.source_id == "etp-profit.ru":
+        if self.source_id in {"etp-profit.ru", "roseltorg.ru"}:
             # Never inherit dates or cadastral numbers from surrounding catalogue cards.
             detail.raw_data = {**(enriched.raw_data or {}), **(detail.raw_data or {})}
             return detail
@@ -984,10 +964,10 @@ def connector_type(profile: EtpSourceProfile) -> type[HtmlEtpConnector]:
         pass
 
     ProfiledConnector.profile = profile
-    if profile.source_id == "etp-profit.ru":
+    if profile.source_id in {"etp-profit.ru", "roseltorg.ru"}:
         ProfiledConnector.detail_enrichment_version = 2
     if profile.source_id in {
-        "etp-profit.ru", "ausib.ru", "nistp.ru", "sistematorg.com", "rus-on.ru",
+        "etp-profit.ru", "roseltorg.ru", "ausib.ru", "nistp.ru", "sistematorg.com", "rus-on.ru",
     }:
         ProfiledConnector.capabilities = frozenset({
             "search", "fetch_lot", "healthcheck", "detail_enrichment",
