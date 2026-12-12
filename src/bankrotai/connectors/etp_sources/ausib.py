@@ -1,0 +1,243 @@
+"""Read individual AUSIB lots from the public loader declared by its own page."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+
+from bankrotai.connectors.base import ConnectorPage
+from bankrotai.connectors.etp_sources.common import (
+    HtmlEtpConnector, SourceAccessError, SourceSchemaError, _category, _clean, _parse_soup,
+)
+from bankrotai.domain import NormalizedLot
+from bankrotai.business_time import MOSCOW
+from bankrotai.connectors.etp_sources.status_normalization import _status
+
+BASE = "https://ausib.ru"
+LOADER = BASE + "/etp/trade/inner-view-lots.html"
+_IDENTITY = re.compile(r"ausib\.ru:([1-9]\d{5,12}):([1-9]\d{0,4})")
+_CLOCK = re.compile(r"\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?")
+_CAD = re.compile(r"\b\d{2}:\d{2}:\d{6,7}:\d{1,10}\b")
+_LABELS = frozenset({"начало предоставления заявок на участие", "окончание предоставления заявок на участие",
+    "форма проведения торгов и подачи предложений", "начало подачи предложений о цене имущества",
+    "предмет торгов", "классификатор имущества", "начальная цена продажи имущества", "статус торгов"})
+
+
+def _fields(node):
+    fields = {}
+    for row in node.select("tr"):
+        cells = row.find_all(["td", "th"], recursive=False)
+        if len(cells) != 2 or any(c.select_one("table") for c in cells):
+            continue
+        key = _clean(cells[0].get_text(" ", strip=True)).casefold().replace("ё", "е").rstrip(":")
+        if key not in _LABELS:
+            continue
+        value = _clean(cells[1].get_text(" ", strip=True))
+        if key in fields and fields[key] != value:
+            raise SourceSchemaError("ausib.ru: conflicting labelled fields")
+        fields[key] = value
+    return fields
+
+
+def _date(value):
+    match = _CLOCK.fullmatch(value or "")
+    if not match:
+        return None
+    return datetime.strptime(match.group(), "%d.%m.%Y %H:%M:%S" if match.group().count(":") == 2 else "%d.%m.%Y %H:%M")
+
+
+def _price(value):
+    match = re.fullmatch(r"\s*([\d\s\xa0\u202f]+(?:[,.]\d{1,2})?)\s*руб\.?\s*(?:,.*)?", value or "", re.I)
+    if not match:
+        raise SourceSchemaError("ausib.ru: missing or ambiguous individual initial price")
+    return float(re.sub(r"\s", "", match.group(1)).replace(",", "."))
+
+
+def detail_url(trade, number):
+    return BASE + "/trade/view/purchase/general.html?" + urlencode({"id": trade, "lotNumber": number}) + f"#lotNumber{number}"
+
+
+def _schedule(lot_table):
+    schedules = []
+    for table in lot_table.select("table"):
+        rows = [r for r in table.select("tr") if r.find_parent("table") is table]
+        if not rows:
+            continue
+        headers = [_clean(c.get_text(" ", strip=True)).casefold().replace("ё", "е")
+                   for c in rows[0].find_all(["td", "th"], recursive=False)]
+        names = ("дата начала приема заявок", "дата окончания приема заявок", "цена на периоде, руб.")
+        if not all(name in headers for name in names):
+            continue
+        indexes = [headers.index(name) for name in names]
+        periods = []
+        for row in rows[1:]:
+            cells = row.find_all(["td", "th"], recursive=False)
+            if len(cells) != len(headers):
+                raise SourceSchemaError("ausib.ru: malformed public-offer period row")
+            values = [_clean(cells[i].get_text(" ", strip=True)) for i in indexes]
+            start, end = _date(values[0]), _date(values[1])
+            price = _price(values[2] + " руб")
+            if not start or not end or start >= end or price <= 0:
+                raise SourceSchemaError("ausib.ru: invalid public-offer period")
+            # Explicit offsets keep the shared UTC pricing/expiry jobs from
+            # shifting a Moscow boundary by three hours.
+            item = {"starts_at": start.replace(tzinfo=MOSCOW).isoformat(),
+                    "ends_at": end.replace(tzinfo=MOSCOW).isoformat(),
+                    "price": price, "source_timezone": "Europe/Moscow", "source_currency": "RUB"}
+            if periods and periods[-1]["ends_at"] > item["starts_at"]:
+                raise SourceSchemaError("ausib.ru: overlapping public-offer periods")
+            periods.append(item)
+        schedules.append(periods)
+    if len(schedules) != 1 or not schedules[0]:
+        raise SourceSchemaError("ausib.ru: exact public-offer schedule is absent or ambiguous")
+    return schedules[0]
+
+
+def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=None, observed_at=None):
+    """Keep every price/status/cadastre inside its numbered lot table."""
+    if not re.fullmatch(r"[1-9]\d{5,12}", str(trade)):
+        raise SourceSchemaError("ausib.ru: invalid trade identity")
+    main, lots = _parse_soup(general), _parse_soup(fragment)
+    scripts = " ".join(s.get_text() for s in main.select("script:not([src])"))
+    if not re.search(r"changeLotsPage\(\s*" + re.escape(str(trade)) + r"\s*,\s*1\s*,", scripts):
+        raise SourceSchemaError("ausib.ru: general page does not bind the requested lot loader")
+    if not re.search(r"время\s+московское", main.get_text(" ", strip=True), re.I):
+        raise SourceSchemaError("ausib.ru: source clock is not established")
+    procedure = _fields(main)
+    start = _date(procedure.get("начало предоставления заявок на участие"))
+    deadline = _date(procedure.get("окончание предоставления заявок на участие"))
+    if start and deadline and start > deadline:
+        raise SourceSchemaError("ausib.ru: inverted application interval")
+    kind = procedure.get("форма проведения торгов и подачи предложений", "")
+    public_offer = bool(re.search(r"публичн\w*\s+предлож", kind, re.I))
+    auction = None if public_offer else _date(procedure.get("начало подачи предложений о цене имущества"))
+    tables = lots.select("table[id^=lotNumber]")
+    if not tables:
+        raise SourceSchemaError("ausib.ru: numbered lot tables are absent")
+    callbacks = re.findall(r"changeLotsPage\(\s*['\"]?(\d+)['\"]?\s*,\s*(\d+)\s*,", lots.decode())
+    if any(t != str(trade) for t, _ in callbacks):
+        raise SourceSchemaError("ausib.ru: pagination belongs to another trade")
+    pages = {int(p) for _, p in callbacks}
+    controls = re.findall(r"Страницы\s*:\s*\[([^\]]*)\]", lots.get_text(" ", strip=True), re.I)
+    if len(controls) != 1 or str(page) not in re.findall(r"\b\d+\b", controls[0]):
+        raise SourceSchemaError("ausib.ru: individual-lot pagination proof is absent")
+    displayed_pages = {int(p) for p in re.findall(r"\b\d+\b", controls[0])}
+    if any(p > page for p in displayed_pages) and page + 1 not in pages:
+        raise SourceSchemaError("ausib.ru: unrecognized next-page control")
+    if any(p > page + 1 for p in pages) and page + 1 not in pages:
+        raise SourceSchemaError("ausib.ru: non-contiguous individual-lot pagination")
+    result, seen = [], set()
+    evidence = hashlib.sha256(general + b"\n" + fragment).hexdigest()
+    for table in tables:
+        number_match = re.fullmatch(r"lotNumber([1-9]\d{0,4})", str(table.get("id")))
+        if not number_match or number_match.group(1) in seen:
+            raise SourceSchemaError("ausib.ru: ambiguous individual lot identity")
+        number = number_match.group(1)
+        seen.add(number)
+        if selected_number is not None and number != str(selected_number):
+            continue
+        fields = _fields(table)
+        subject = fields.get("предмет торгов", "")
+        heading = table.find("thead", recursive=False)
+        heading_text = _clean(heading.get_text(" ", strip=True)) if heading else ""
+        title_match = re.fullmatch(r"Лот\s*№\s*" + number + r"\s*:\s*(.+)", heading_text, re.I)
+        if "№" in heading_text and not title_match:
+            raise SourceSchemaError("ausib.ru: lot heading and table identity disagree")
+        if not subject and title_match:
+            subject = title_match.group(1)
+        if not subject:
+            raise SourceSchemaError("ausib.ru: individual subject is absent")
+        # The description immediately follows the subject header on this template.
+        own_text = _clean(table.get_text(" ", strip=True))
+        classification = fields.get("классификатор имущества", "")
+        category = _category(subject + " " + classification + " " + own_text)
+        price = _price(fields.get("начальная цена продажи имущества"))
+        raw_status = fields.get("статус торгов")
+        if not raw_status:
+            raise SourceSchemaError("ausib.ru: individual status is absent")
+        status = _status("торги " + raw_status)
+        if raw_status.casefold() == "в стадии проведения":
+            status = "active"
+        schedule = _schedule(table) if public_offer else None
+        active = None
+        if schedule:
+            from bankrotai.services.price_schedule import active_schedule_period
+            now = observed_at or datetime.now(timezone.utc)
+            now = now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now
+            active = active_schedule_period(schedule, now=now)
+        external_id = f"ausib.ru:{trade}:{number}"
+        cadastres = list(dict.fromkeys(_CAD.findall(own_text)))
+        raw = {"detail_identity_verified": True, "detail_external_id": external_id,
+               "detail_enrichment_status": "success", "detail_enrichment_version": 1,
+               "source_status": raw_status, "source_auction_process": kind,
+               "detail_evidence_sha256": evidence, "trade_id": str(trade), "lot_number": int(number),
+               "cadastral_numbers": cadastres, "reconcile_missing": False,
+               "complete_source_inventory": False, "safe_for_archival": False}
+        item = NormalizedLot(external_id=external_id, source="ausib", source_system="ausib.ru",
+            title=subject[:500], description=own_text, category=category, region_slug=None,
+            region_name=None, address=None, cadastral_number=cadastres[0] if cadastres else None, vin=None, area=None,
+            start_price=price, current_price=float(active[0]) if active else None, auction_status=status,
+            lot_url=detail_url(trade, number), source_url=detail_url(trade, number), detail_level="detail",
+            application_start_at=start, application_deadline=deadline, auction_at=auction,
+            auction_type=kind or None, auction_timezone="Europe/Moscow", raw_data=raw,
+            public_offer_schedule=schedule, next_price_reduction_at=active[1] if active else None,
+            next_interval_price=float(active[2]) if active and active[2] is not None else None,
+            platform_name=profile.platform_name, platform_code=profile.platform_code)
+        raw["detail_observed_fields"] = [name for name in (
+            "application_start_at", "application_deadline", "auction_at", "start_price",
+            "cadastral_number", "auction_status") if getattr(item, name) is not None]
+        result.append(item)
+    if selected_number is not None and len(result) != 1:
+        raise SourceSchemaError("ausib.ru: requested numbered lot was not returned")
+    return result, page + 1 in pages
+
+
+class AusibConnector(HtmlEtpConnector):
+    safe_for_reconciliation = False
+    detail_enrichment_version = 1
+    capabilities = frozenset({"search", "fetch_lot", "healthcheck", "detail_enrichment"})
+
+    async def _read(self, url, **kwargs):
+        if self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason)
+        return await asyncio.to_thread(self._read_request, "get", url,
+            timeout=self.timeout, allow_redirects=False, **kwargs)
+
+    async def _trade(self, trade, *, selected_number=None):
+        response = await self._read(BASE + "/trade/view/purchase/general.html", params={"id": trade})
+        general = response.content
+        items, seen, fingerprints = [], set(), set()
+        for page in range(1, 1001):
+            fragment = (await self._read(LOADER, params={"perspective": "inline", "id": trade,
+                "page": page, "lotNumber": selected_number or ""})).content
+            digest = hashlib.sha256(fragment).hexdigest()
+            if digest in fingerprints:
+                raise SourceSchemaError("ausib.ru: repeated individual-lot page")
+            fingerprints.add(digest)
+            batch, has_next = parse_lots(self.profile, general, fragment, trade=trade,
+                page=page, selected_number=selected_number)
+            if any(l.external_id in seen for l in batch):
+                raise SourceSchemaError("ausib.ru: repeated individual lot across pages")
+            seen.update(l.external_id for l in batch)
+            items.extend(batch)
+            if selected_number is not None or not has_next:
+                return items
+        raise SourceSchemaError("ausib.ru: individual-lot page budget exhausted before source end")
+
+    async def search(self, filters, cursor=None):
+        procedures = await super().search(filters, cursor)
+        items = []
+        for procedure in procedures.items:
+            trade = procedure.external_id.removeprefix("ausib.ru:")
+            items.extend(await self._trade(trade))
+        return ConnectorPage(items=items, next_cursor=procedures.next_cursor,
+            metadata={**procedures.metadata, "items_on_page": len(items),
+                      "procedure_count": len(procedures.items), "individual_lot_identity_verified": True})
+
+    async def fetch_lot(self, external_id):
+        match = _IDENTITY.fullmatch(external_id)
+        if not match:
+            raise SourceSchemaError("ausib.ru: trade and numbered lot are required")
+        return (await self._trade(match.group(1), selected_number=match.group(2)))[0]
