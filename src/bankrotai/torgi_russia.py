@@ -24,7 +24,7 @@ from bankrotai.torgi_russia_title_recovery import classify_rejections, recover_e
 from bankrotai.torgi_russia_payload import extract_next_flight_text, extract_named_json_value
 BASE_URL = "https://xn----etbpba5admdlad.xn--p1ai"
 PUBLIC_SEARCH_PATH = "/search"
-PUBLIC_API_SEARCH_URL = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/search"
+PUBLIC_API_SEARCH_URL = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/v2/search"
 PUBLIC_PAGE_SIZE = 24
 REAL_ESTATE_CATEGORY_IDS = (7, 33, 343, 9, 18, 17, 16)
 # The public catalog's regions[] parameter is an internal sequential filter ID,
