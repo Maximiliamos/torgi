@@ -137,6 +137,7 @@ def fetch_verified_cdtrf_lot(trade_id: str, lot_id: str,
         "Complete": "completed",  # Торги завершены
         "SignContract": "completed",  # Подписан договор
         "Cancel": "cancelled",  # Торги отменены
+        "Suspend": "paused",  # Explicit suspension is not a completed sale.
     }.get(status)
     if category not in PROPERTY:
         raise CdtrfCanaryError("CDTRF_CATEGORY_UNVERIFIED")
