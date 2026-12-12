@@ -158,3 +158,14 @@ def test_shared_moscow_dates_survive_individual_lot_enrichment():
     assert enriched.application_deadline==datetime(2026,12,25,18,30)
     assert enriched.auction_at==datetime(2026,12,29,15) and enriched.auction_timezone=='Europe/Moscow'
 
+
+
+def test_results_pending_does_not_inherit_active_listing_or_prove_final_closure():
+    html = shared_html().replace("Торги объявлены".encode(), "Подведение итогов".encode())
+    connector = SOURCE_CONNECTOR_TYPES["nistp.ru"](session=FakeSession(FakeResponse(html)))
+    item = listing(lot_number=4)
+    item.auction_status = "active"
+    detail = asyncio.run(connector.enrich_lot(item))
+    assert detail.auction_status == "unknown"
+    assert detail.raw_data["detail_status_text"] == "Подведение итогов"
+    assert detail.cadastral_number == "77:01:0004002:6614"

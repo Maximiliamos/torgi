@@ -184,7 +184,8 @@ def parse_nistp_shared_trade_card(
         deposit_text = fields.get("размер задатка, руб.", "")
         deposit = _money(deposit_text, allow_zero=True) if deposit_text else None
         status = _field(fields, "Статус торгов")
-        if not re.search(r"\b(торги|при[её]м заявок)\b", status, re.IGNORECASE):
+        if (status.casefold() != "подведение итогов"
+                and not re.search(r"\b(торги|при[её]м заявок)\b", status, re.IGNORECASE)):
             raise NistpCardError("invalid_individual_lot_status")
         cadastre = _CADASTRE.search(description)
         from bankrotai.services.property_address_evidence import (

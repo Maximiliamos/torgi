@@ -957,99 +957,33 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
     now = utc_now()
     excluded = ("terminal", *_DEFERRED_STATUSES)
 
-    total = int(session.scalar(select(func.count()).select_from(ProcessedLot).where(*population)) or 0)
-    geocoded = int(session.scalar(select(func.count()).select_from(ProcessedLot).where(*population, has_geo)) or 0)
-
-    def _status_count(status: str) -> int:
-        return int(
-            session.scalar(
-                select(func.count())
-                .select_from(ProcessedLot)
-                .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-                .where(
-                    *population,
-                    pending,
-                    GeoFailure.status == status,
-                    *(
-                        (ProcessedLot.geo_input_hash.is_not(None),)
-                        if status in _DEFERRED_STATUSES
-                        else ()
-                    ),
-                )
-            )
-            or 0
-        )
-
-    terminal = _status_count("terminal")
-    deferred_no_match = _status_count("deferred_no_match")
-    deferred_validation = _status_count("deferred_validation")
-    network_wait = _status_count("network_wait")
-    p7_held = int(
-        session.scalar(
-            select(func.count())
-            .select_from(ProcessedLot)
-            .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-            .where(
-                *population,
-                pending,
-                GeoFailure.status == "p7_queued",
-                GeoFailure.next_retry_at.is_not(None),
-                GeoFailure.next_retry_at > now,
-            )
-        )
-        or 0
-    )
-
-    eligible_now = int(
-        session.scalar(
-            select(func.count())
-            .select_from(ProcessedLot)
-            .outerjoin(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-            .where(
-                *population,
-                pending,
-                or_(
-                    GeoFailure.id.is_(None),
-                    and_(
-                        GeoFailure.status.not_in(excluded),
-                        or_(GeoFailure.next_retry_at.is_(None), GeoFailure.next_retry_at <= now),
-                    ),
-                    and_(
-                        GeoFailure.status.in_(_DEFERRED_STATUSES),
-                        ProcessedLot.geo_input_hash.is_(None),
-                    ),
-                ),
-            )
-        )
-        or 0
-    )
-    waiting_for_retry = int(
-        session.scalar(
-            select(func.count())
-            .select_from(ProcessedLot)
-            .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-            .where(
-                *population,
-                pending,
-                GeoFailure.status.not_in((*excluded, "network_wait", "p7_queued")),
-                GeoFailure.next_retry_at.is_not(None),
-                GeoFailure.next_retry_at > now,
-            )
-        )
-        or 0
-    )
-    next_retry_at = session.scalar(
-        select(func.min(GeoFailure.next_retry_at))
-        .select_from(ProcessedLot)
-        .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-        .where(
-            *population,
-            pending,
-            GeoFailure.status.not_in((*excluded, "network_wait", "p7_queued")),
-            GeoFailure.next_retry_at.is_not(None),
-            GeoFailure.next_retry_at > now,
-        )
-    )
+    # GeoFailure.lot_id is unique. One outer join counts each property once
+    # and avoids ten repeated lifecycle scans during a map page load.
+    deferred = ProcessedLot.geo_input_hash.is_not(None)
+    future = and_(GeoFailure.next_retry_at.is_not(None), GeoFailure.next_retry_at > now)
+    waiting = and_(pending, future, GeoFailure.status.not_in((*excluded, "network_wait", "p7_queued")))
+    eligible = and_(pending, or_(
+        GeoFailure.id.is_(None),
+        and_(GeoFailure.status.not_in(excluded),
+             or_(GeoFailure.next_retry_at.is_(None), GeoFailure.next_retry_at <= now)),
+        and_(GeoFailure.status.in_(_DEFERRED_STATUSES), ProcessedLot.geo_input_hash.is_(None)),
+    ))
+    (total, geocoded, terminal, deferred_no_match, deferred_validation, network_wait,
+     p7_held, eligible_now, waiting_for_retry, next_retry_at) = session.execute(
+        select(
+            func.count(),
+            func.count().filter(has_geo),
+            func.count().filter(pending, GeoFailure.status == "terminal"),
+            func.count().filter(pending, deferred, GeoFailure.status == "deferred_no_match"),
+            func.count().filter(pending, deferred, GeoFailure.status == "deferred_validation"),
+            func.count().filter(pending, GeoFailure.status == "network_wait"),
+            func.count().filter(pending, future, GeoFailure.status == "p7_queued"),
+            func.count().filter(eligible),
+            func.count().filter(waiting),
+            func.min(GeoFailure.next_retry_at).filter(waiting),
+        ).select_from(ProcessedLot).outerjoin(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
+        .where(*population)
+    ).one()
 
     latest = session.scalar(
         select(BackgroundTaskState)
