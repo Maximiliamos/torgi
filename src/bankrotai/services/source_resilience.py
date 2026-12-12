@@ -24,6 +24,7 @@ SOURCE_GLOBAL_FAILURE_THRESHOLD = 2
 _SOURCE_RETRY_STEPS_SECONDS = (60, 180, 300, 900)
 
 _SOURCE_PROBE_URLS = {
+    "etp-profit.ru": "https://etp-profit.ru/lots",
     "ausib.ru": "https://ausib.ru/etp/trade/list.html",
     "torgi.gov.ru": "https://torgi.gov.ru/",
     "lot-online.ru": "https://lot-online.ru/",

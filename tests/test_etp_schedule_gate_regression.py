@@ -14,11 +14,11 @@ def test_scheduled_nistp_detail_cap_matches_deployed_readonly_gate() -> None:
     from bankrotai.tasks import celery_app
 
     specs = {spec.source_id: spec for spec in default_source_specs()}
-    wanted = {"m-ets.ru", "cdtrf.ru", "nistp.ru", "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru",
+    wanted = {"m-ets.ru", "cdtrf.ru", "nistp.ru", "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru", "etp-profit.ru",
               "centerr.ru", "etpu.ru", "fabrikant.ru", "rus-on.ru", "sberbank-ast.ru",
               "sistematorg.com", "utpl.ru", "vertrades.ru", "zakazrf.ru"}
     assert wanted <= set(specs)
-    assert len(specs) == len(default_source_specs()) == 22
+    assert len(specs) == len(default_source_specs()) == 23
     assert specs["fedresurs.ru"].filters.full_catalogue is True
     assert specs["fedresurs.ru"].require_source_end is True
     assert specs["fedresurs.ru"].reconcile_missing is False
@@ -26,7 +26,7 @@ def test_scheduled_nistp_detail_cap_matches_deployed_readonly_gate() -> None:
         specs[source].reconcile_missing is False
         and specs[source].max_batches == (
             2000 if source == "ausib.ru" else 6000 if source in {"arbbitlot.ru", "etpu.ru", "utpl.ru"}
-            else 3500 if source in {"rus-on.ru", "sistematorg.com"} else 500
+            else 3500 if source in {"etp-profit.ru", "rus-on.ru", "sistematorg.com"} else 500
         )
         and specs[source].require_source_end is True
         for source in wanted

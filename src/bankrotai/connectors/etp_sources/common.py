@@ -933,6 +933,9 @@ class HtmlEtpConnector(AuctionConnector):
             self._read_request, "get", detail_url,
             timeout=self.timeout, allow_redirects=False,
         )
+        if self.source_id == "etp-profit.ru":
+            from bankrotai.connectors.etp_sources.profit import parse_profit
+            return parse_profit(self.profile, response.content, detail_url, external_id)
         return parse_detail_html(
             self.profile,
             response.content,
@@ -946,6 +949,10 @@ class HtmlEtpConnector(AuctionConnector):
             return await enrich_nistp_lot(self, lot)
         detail = await self.fetch_lot(lot.external_id)
         enriched = apply_detail(lot, detail, version=self.detail_enrichment_version)
+        if self.source_id == "etp-profit.ru":
+            # Never inherit dates or cadastral numbers from surrounding catalogue cards.
+            detail.raw_data = {**(enriched.raw_data or {}), **(detail.raw_data or {})}
+            return detail
         if self.source_id == "rus-on.ru":
             from bankrotai.connectors.etp_sources.ruson import enrich_ruson_lot
             return enrich_ruson_lot(enriched, detail)
@@ -977,6 +984,8 @@ def connector_type(profile: EtpSourceProfile) -> type[HtmlEtpConnector]:
         pass
 
     ProfiledConnector.profile = profile
+    if profile.source_id == "etp-profit.ru":
+        ProfiledConnector.detail_enrichment_version = 2
     if profile.source_id in {
         "etp-profit.ru", "ausib.ru", "nistp.ru", "sistematorg.com", "rus-on.ru",
     }:

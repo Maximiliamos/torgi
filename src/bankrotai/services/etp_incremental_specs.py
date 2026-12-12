@@ -8,7 +8,7 @@ from bankrotai.connectors.etp_sources.common import EtpSearchFilters
 from bankrotai.services.ingestion import SourceSyncSpec
 
 ADDITIONAL_ETP_SOURCE_IDS = (
-    "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru", "centerr.ru", "etpu.ru",
+    "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru", "etp-profit.ru", "centerr.ru", "etpu.ru",
     "fabrikant.ru", "nistp.ru", "rus-on.ru", "sberbank-ast.ru", "sistematorg.com",
     "utpl.ru", "vertrades.ru", "zakazrf.ru",
 )
@@ -75,7 +75,7 @@ def scheduled_etp_source_specs() -> tuple[SourceSyncSpec, ...]:
             # These providers expose more than 500 real catalogue pages. The
             # budget remains bounded; success still requires their actual end.
             max_batches=(2000 if source == "ausib.ru" else 6000 if source in LARGE_ASPNET_SOURCE_IDS else
-                         3500 if source in {"rus-on.ru", "sistematorg.com"} else 500),
+                         3500 if source in {"etp-profit.ru", "rus-on.ru", "sistematorg.com"} else 500),
             require_source_end=True,
         ) for source in ADDITIONAL_ETP_SOURCE_IDS),
     )
