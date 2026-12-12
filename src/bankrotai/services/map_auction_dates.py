@@ -18,10 +18,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from bankrotai.business_time import to_moscow_datetime
-from bankrotai.db import AppSetting, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
+from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import log_action
 from bankrotai.services.fedresurs_access import automatic_access_error
@@ -646,5 +646,14 @@ def date_refresh_specs(session_factory, *, sources=None, include_unmapped=False)
             & (ProcessedLot.external_id == SourceLot.external_id)).where(
             *([ProcessedLot.id.in_(ids)] if ids is not None else []),
             active_map_condition(recheck=True)).distinct()).all()
+        # A global deadline can leave the alphabetical tail with no requests
+        # on every wave. Zero-page checkpoints must not count as a turn.
+        recent = {name: stamp for name, stamp in session.execute(
+            select(LotSyncSourceRun.source_system, func.max(LotSyncSourceRun.started_at))
+            .join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
+            .where(LotSyncRun.trigger_type == "auction_dates", LotSyncSourceRun.pages_scanned > 0)
+            .group_by(LotSyncSourceRun.source_system)
+        )}
     allowed = set(sources) if sources is not None else set(found)
-    return tuple(SourceSyncSpec(source, {}, reconcile_missing=False) for source in sorted(set(found) & allowed))
+    ordered = sorted(set(found) & allowed, key=lambda source: (recent.get(source) or datetime.min, source))
+    return tuple(SourceSyncSpec(source, {}, reconcile_missing=False) for source in ordered)

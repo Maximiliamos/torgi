@@ -1,0 +1,62 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from bankrotai.connectors.etp_sources.common import SourceSchemaError
+from bankrotai.connectors.etp_sources.roseltorg import has_next
+from bankrotai.connectors.registry import connector_registry
+from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+
+
+def card():
+    return """<div class="lot__content">
+      <div data-feature-favorite-lots-procedure-number="SALE-12" data-feature-favorite-lots-lot-number="1"></div>
+      <h1 class="lot__title-text">Нежилое помещение</h1><a class="lot__category">Покупка</a>
+      <div class="lot__text">Месторасположение: г. Москва, ул. Садовая, дом 5; Категория имущества: Нежилое</div>
+      <span class="field-copyable">77:02:0020008:2010</span>
+      <div class="lot-sidebar__price"><div class="lot-price__title">Начальная цена</div>
+      <div class="lot-sidebar__price-nums">28 205 000 ,00 ₽</div><div>500 ₽ за м²</div></div>
+      <div class="lot-sidebar__status--acceptance">Прием заявок</div>
+    </div><div class="card-lot">11:11:123456:123</div>""" + "".join(
+        f'<div><div><span class="data-table__title">{k}</span></div><div class="data-table__info">{v}</div></div>'
+        for k, v in [("Публикация извещения", "11.12.26 20:00 (МСК)"),
+                     ("Дата и время окончания приёма заявок", "до 25.01.27 15:00 (МСК)"),
+                     ("Проведение торгов", "03.02.27 10:00 (МСК)")])
+
+
+def fetch(monkeypatch, html):
+    connector = connector_registry.create("roseltorg.ru")
+    def request(method, url, **kwargs):
+        assert url == "https://www.roseltorg.ru/procedure/SALE-12/1"
+        return SimpleNamespace(content=html.encode())
+    monkeypatch.setattr(connector, "_read_request", request)
+    return asyncio.run(connector.fetch_lot("roseltorg.ru:SALE-12-1"))
+
+
+def test_individual_sale_is_scoped_and_publication_is_not_application_start(monkeypatch):
+    item = fetch(monkeypatch, card())
+    assert item.start_price == 28205000 and item.application_start_at is None
+    assert item.application_deadline.isoformat() == "2027-01-25T15:00:00"
+    assert item.auction_at.isoformat() == "2027-02-03T10:00:00"
+    assert item.cadastral_number == "77:02:0020008:2010"
+    assert is_sale_real_estate_lot(item)
+    assert not is_sale_real_estate_lot(fetch(monkeypatch, card().replace("Покупка", "Аренда")))
+
+
+@pytest.mark.parametrize("old,new", [("SALE-12", "SALE-13"), ("МСК", "UTC"), ("Покупка", "Нет данных")])
+def test_bad_proof_rejected(monkeypatch, old, new):
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, card().replace(old, new))
+
+
+def test_button_cursor_is_zero_based_and_bound_to_current_page():
+    html = """<div class="search-category__pagination"><nav class="pagination">
+    <button class="pagination__link--active">Текущая страница 1</button>
+    <button class="pagination__btn--next" data-href="?sale=2&amp;page=1">Следующая</button>
+    </nav></div>"""
+    assert has_next(html.encode(), 1)
+    with pytest.raises(SourceSchemaError):
+        has_next(html.encode(), 2)
+    with pytest.raises(SourceSchemaError):
+        has_next(html.replace("page=1", "page=4").encode(), 1)

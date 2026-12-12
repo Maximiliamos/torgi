@@ -752,3 +752,20 @@ def test_hidden_source_can_be_rechecked_but_not_automatically_republished():
         assert certified() == {ids[0]}
         previous.version = "old-r15"
         assert not certified()
+
+
+def test_date_waves_give_unvisited_sources_a_turn_before_recent_scans():
+    from bankrotai.db import LotSyncRun, LotSyncSourceRun
+
+    factory = sessions()
+    with factory() as session:
+        for name in ("bidexpert.ru", "utpl.ru", "lot-online.ru"):
+            persist_lot(session, make_lot(f"{name}:1", name))
+        session.add(LotSyncRun(id="wave", trigger_type="auction_dates", status="partial"))
+        session.flush()
+        for name, pages in (("bidexpert.ru", 10), ("utpl.ru", 0)):
+            session.add(LotSyncSourceRun(sync_run_id="wave", source_system=name,
+                                         started_at=datetime(2026, 12, 12), pages_scanned=pages))
+        session.commit()
+    specs = date_refresh_specs(factory, sources=["bidexpert.ru", "utpl.ru"], include_unmapped=True)
+    assert [spec.source_id for spec in specs] == ["utpl.ru", "bidexpert.ru"]

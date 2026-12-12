@@ -71,6 +71,7 @@ async def fetch_nistp_lot(connector: HtmlEtpConnector, external_id: str) -> Norm
             "native_lot_nid": section.native_lot_nid,
             "individual_lot_identity_verified": True,
             "detail_start_price_verified": True,
+            "detail_status_text": section.status_text,
             "detail_status_normalized": _status(section.status_text),
             "detail_deposit_verified": section.deposit_rub is not None,
             "complete_source_inventory": False,
@@ -109,6 +110,9 @@ async def enrich_nistp_lot(
             and listing.cadastral_number != detail.cadastral_number):
         raise SourceSchemaError("nistp.ru: listing and detail cadastre differ")
     enriched = apply_detail(listing, detail, version=connector.detail_enrichment_version)
+    if (detail.raw_data or {}).get("detail_status_text", "").casefold() == "подведение итогов":
+        # Results pending is neither an open sale nor proof of final closure.
+        enriched.auction_status = "unknown"
     enriched.deposit_amount = detail.deposit_amount
     raw = dict(enriched.raw_data or {})
     raw.update(detail.raw_data)

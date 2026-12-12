@@ -396,7 +396,7 @@ def test_torgi_russia_page_two_uses_hydration_api_not_repeated_ssr() -> None:
     page_two_item = _new_site_lot(lot_id=7254906, region_title="Республика Адыгея")
 
     class Response:
-        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/search?page=2"
+        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/v2/search?page=2"
         text = ""
 
         def raise_for_status(self):
@@ -430,7 +430,7 @@ def test_torgi_russia_page_two_uses_hydration_api_not_repeated_ssr() -> None:
         TorgiRussiaSearchFilters(page=2, region_id=1)
     )
 
-    assert session.called_url.endswith("/api/search")
+    assert session.called_url.endswith("/api/v2/search")
     assert session.called_json == {
         "search": "",
         "history_only": 0,
@@ -508,7 +508,7 @@ def test_torgi_russia_page_two_ids_differ_from_ssr_page_one() -> None:
 
 def test_torgi_russia_page_api_rejects_wrong_page() -> None:
     class Response:
-        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/search?page=2"
+        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/v2/search?page=2"
         text = ""
 
         def raise_for_status(self):
@@ -542,7 +542,7 @@ def test_torgi_russia_page_api_proves_partial_terminal_page() -> None:
     ]
 
     class Response:
-        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/search?page=4"
+        url = "https://xn--80aqu.xn----etbpba5admdlad.xn--p1ai/api/v2/search?page=4"
         text = ""
 
         def raise_for_status(self):
