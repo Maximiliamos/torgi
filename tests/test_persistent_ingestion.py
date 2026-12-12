@@ -1074,8 +1074,8 @@ def test_operator_nonreconciling_accepts_proven_last_page(sessions) -> None:
 def test_fast_source_specs_are_bounded_and_gis_uses_overlap_date() -> None:
     specs = fast_source_specs(gis_publish_date_from="2026-08-22")
 
-    assert len(specs) == 21
-    assert len({spec.source_id for spec in specs}) == 21
+    assert len(specs) == 22
+    assert len({spec.source_id for spec in specs}) == 22
     assert {"m-ets.ru", "cdtrf.ru", "nistp.ru", "fedresurs.ru"} <= {spec.source_id for spec in specs}
     fedresurs, = (spec for spec in specs if spec.source_id == "fedresurs.ru")
     assert fedresurs.filters.full_catalogue is False
