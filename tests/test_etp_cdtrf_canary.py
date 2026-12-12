@@ -59,7 +59,7 @@ def test_rejects_unbounded_pages_and_untrusted_lot_ids():
 @pytest.mark.parametrize(("status", "expected"), [
     ("Declare", "scheduled"), ("NotHeld", "failed"), ("Complete", "completed"),
     ("SignContract", "completed"), ("Cancel", "cancelled"),
-    ("Suspend", None), ("FutureStatus", None),
+    ("Suspend", "paused"), ("FutureStatus", None),
 ])
 def test_exact_detail_verified_against_requested_trade_lot(monkeypatch, status, expected):
     import bankrotai.services.etp_cdtrf_canary as module
@@ -72,7 +72,7 @@ def test_exact_detail_verified_against_requested_trade_lot(monkeypatch, status, 
             "trade_lot_id": "390899", "title": "Земельный участок, кадастр 32:10:0010101:42",
             "cadastral_number": "32:10:0010101:42",
             "initial_price_rub": "675000.00", "source_status_code": status,
-            "source_status_text": "Торги объявлены", "region_label": "Брянская область",
+            "source_status_text": "Торги приостановлены" if status == "Suspend" else "Торги объявлены", "region_label": "Брянская область",
             "region_id": 32, "price_periods": [],
         }
     monkeypatch.setattr(module, "_http_get", fake_get)
