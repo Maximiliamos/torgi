@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import event, or_, select, update
+from sqlalchemy import Text, cast, event, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -336,8 +336,7 @@ class NationwideIngestionService:
         an expiry used to archive live auctions shortly after they began.
         """
         observed_at = now or trusted_utc_now().replace(tzinfo=None)
-        archived = 0
-        last_id = 0
+        archived = last_id = 0
         while True:
             # Bounded PK windows avoid a production statement_timeout on large JSON rows.
             with self.session_factory() as session:
@@ -351,7 +350,8 @@ class NationwideIngestionService:
                             SourceLot.source_status.in_(
                                 ("closed", "completed", "finished", "cancelled", "failed", "expired")
                             ),
-                            SourceLot.public_offer_schedule.isnot(None),
+                            # JSON null is a non-NULL SQL value on PostgreSQL and SQLite.
+                            cast(SourceLot.public_offer_schedule, Text).notin_(("null", "[]")),
                         ),
                     )
                     .order_by(SourceLot.id)
@@ -372,7 +372,7 @@ class NationwideIngestionService:
                         for parsed in [_to_datetime(period.get("ends_at") or period.get("end_at") or period.get("end"))]
                         if parsed is not None
                     ]
-                    if ends and max(ends) < observed_at:
+                    if ends and len(ends) == len(schedule) and max(ends) < observed_at:
                         rows.append((row, "public_offer_schedule_ended"))
                 for row, reason in rows:
                     row.is_active = False

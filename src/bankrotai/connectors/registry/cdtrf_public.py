@@ -222,6 +222,16 @@ def parse_detail(html: str, url: str) -> dict:
         raise CdtrfEvidenceError("No stable CDTRF lot identity")
     initial = money(str(lot.get("priceBegin") or ""))
     price_container = soup.select_one(".lot-sidebar__price-val")
+    # Completed trades can show the winning bid first. Compare priceBegin
+    # only against a unique, separately labelled initial amount.
+    if price_container and _text(price_container.find_previous_sibling()) == "Итоговая цена":
+        initial_nodes = [
+            node for node in soup.select(".lot-sidebar__min-price")
+            if _text(node.find_previous_sibling()) == "Начальная цена"
+        ]
+        if len(initial_nodes) != 1:
+            raise CdtrfEvidenceError("Ambiguous HTML individual lot price")
+        price_container = initial_nodes[0]
     # The sidebar can also contain a promotional badge ("minimum price").
     # Keep the literal numeric HTML/SSR comparison, scoped to its price node.
     price_nodes = price_container.select(".price") if price_container else []

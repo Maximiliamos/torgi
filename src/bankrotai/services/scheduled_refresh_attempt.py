@@ -52,6 +52,7 @@ class ScheduledRefreshAttempt:
         resolve_specs: Callable[[], tuple[Any, ...]],
         required_sources: set[str] | frozenset[str],
         preflight_runner: Callable[[tuple[Any, ...]], dict[str, Any]],
+        allow_partial_cohort: bool = False,
     ) -> tuple[dict[str, Any] | None, tuple[Any, ...] | None, dict[str, Any] | None]:
         if global_network_blocked():
             return self.finalize_skip(reason="global_source_network_circuit"), None, None
@@ -67,7 +68,7 @@ class ScheduledRefreshAttempt:
                 None,
             )
         missing = sorted(set(required_sources) - {str(spec.source_id) for spec in specs})
-        if missing:
+        if missing and (not allow_partial_cohort or not specs):
             return (
                 self.finalize_skip(
                     reason="required_source_not_runnable",
@@ -76,7 +77,13 @@ class ScheduledRefreshAttempt:
                 None,
                 None,
             )
+        if allow_partial_cohort and not specs:
+            return self.finalize_skip(reason="no_runnable_sources"), None, None
         preflight = preflight_runner(specs)
+        if allow_partial_cohort:
+            preflight = {**preflight, "required_sources": sorted(required_sources),
+                         "probe_success": bool(preflight.get("success")), "deferred_sources": missing}
+            preflight["success"] = preflight["probe_success"] and not missing
         self.persist_preflight(preflight)
         return None, specs, preflight
 
@@ -85,6 +92,15 @@ class ScheduledRefreshAttempt:
         result: dict[str, Any],
         preflight: dict[str, Any],
     ) -> dict[str, Any]:
+        if "required_sources" in preflight:
+            observed = {str(row.get("source_system")) for row in result.get("sources", [])
+                        if isinstance(row, dict)}
+            deferred = sorted(set(preflight["required_sources"]) - observed)
+            preflight = {**preflight, "deferred_sources": deferred,
+                         "success": bool(preflight.get("probe_success")) and not deferred}
+            result["deferred_sources"] = deferred
+            if deferred and result.get("status") == "success":
+                result["status"] = "partial"
         warning = not bool(preflight.get("success"))
         self.attach_preflight(preflight, warning=warning)
         result["preflight"] = preflight
@@ -158,6 +174,15 @@ class ScheduledRefreshAttempt:
                 return
             result = dict(run.result_json or {})
             result["preflight"] = preflight
+            if "required_sources" in preflight:
+                run.total_sources = len(preflight["required_sources"])
+            if "deferred_sources" in preflight:
+                result["deferred_sources"] = preflight["deferred_sources"]
+                if preflight["deferred_sources"]:
+                    if run.status == "success":
+                        run.status = "partial"
+                    if result.get("status") == "success":
+                        result["status"] = "partial"
             if warning:
                 result["preflight_warning"] = "source_preflight_failed"
             run.result_json = result

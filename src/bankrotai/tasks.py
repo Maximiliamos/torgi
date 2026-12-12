@@ -32,7 +32,7 @@ from bankrotai.services.ingestion import (
     run_nationwide_sync,
 )
 from bankrotai.services.scheduled_ingestion_modes import (
-    SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation,
+    SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation, required_scheduled_source_ids,
 )
 from bankrotai.services.scheduled_source_preflight import run_scheduled_source_preflight
 from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt
@@ -107,7 +107,7 @@ celery_app.conf.update(
     beat_schedule={
         "expire-ended-lots": {
             "task": "bankrotai.tasks.expire_ended_lots_task",
-            "schedule": 60.0,
+            "schedule": 60.0, "options": {"expires": 55},
         },
         "geocode-pending-lots": {
             "task": "bankrotai.tasks.geocode_pending_lots_task",
@@ -1057,7 +1057,7 @@ def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
     skipped, scheduled_run_specs, preflight = attempt.prepare(
         global_network_blocked=_global_source_network_blocked,
         resolve_specs=lambda: scheduled_specs(mode, _unpaused_source_specs),
-        required_sources=SCHEDULED_SOURCE_IDS, preflight_runner=run_scheduled_source_preflight,
+        required_sources=required_scheduled_source_ids(_source_is_paused), preflight_runner=run_scheduled_source_preflight, allow_partial_cohort=True,
     )
     if skipped is not None:
         from bankrotai.services.fedresurs_access import queue_scheduled_fallback

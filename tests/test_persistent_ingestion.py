@@ -964,6 +964,18 @@ def test_public_offer_archives_only_after_final_schedule_period(sessions) -> Non
 
     service = NationwideIngestionService(sessions)
 
+    with sessions() as session:
+        row = session.scalar(select(SourceLot))
+        assert row is not None
+        complete = row.public_offer_schedule
+        row.public_offer_schedule = [*complete, {"ends_at": None}]
+        session.commit()
+    assert service._expire_elapsed_auctions(now=now) == 0
+    with sessions() as session:
+        row = session.scalar(select(SourceLot))
+        assert row is not None and row.is_active
+        row.public_offer_schedule = complete
+        session.commit()
     assert service._expire_elapsed_auctions(now=now) == 1
     with sessions() as session:
         row = session.scalar(select(SourceLot))

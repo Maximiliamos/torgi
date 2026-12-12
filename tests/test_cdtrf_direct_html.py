@@ -265,3 +265,17 @@ def test_cdtrf_actual_property_description_beats_region_badge() -> None:
     )
     assert result["cadastral_number"] == "44:11:080105:59"
     assert result["region_label"] == "Костромская область"
+
+
+def test_final_bid_does_not_replace_initial_price_or_hide_completion():
+    final = '<div><span>Итоговая цена</span><div class="lot-sidebar__price-val">900 000,00 ₽</div></div>'
+    initial = '<div><span>Начальная цена</span><div class="lot-sidebar__min-price"><div class="price up">675 000,00 ₽</div></div></div>'
+    html = build_detail().replace('"Declare"', '"Complete"').replace(
+        '<div class="lot-sidebar__price-val">675 000,00 ₽</div>', final + initial,
+    )
+    detail = parse_detail(html, URL)
+    assert detail["initial_price_rub"] == "675000.00"
+    assert detail["source_status_code"] == "Complete"
+    for replacement in ("", initial * 2, initial.replace("675 000", "675 001")):
+        with pytest.raises(CdtrfEvidenceError):
+            parse_detail(html.replace(initial, replacement), URL)
