@@ -418,6 +418,29 @@ def _parse_date_after(text: str, label: str) -> datetime | None:
     return None
 
 
+def _stage_window(text: str) -> tuple[datetime | None, datetime | None]:
+    labels = list(re.finditer(
+        r"дата\s+(начала|завершения)\s+этапа\s+при[её]ма\s+заявок", text, re.I
+    ))
+    if not labels or len(labels) % 2:
+        return None, None
+    dates: list[datetime] = []
+    for i, label in enumerate(labels):
+        if label[1].lower() != ("начала", "завершения")[i % 2]:
+            return None, None
+        stamp = re.match(r"\s*:?\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})", text[label.end():])
+        if not stamp:
+            return None, None
+        try:
+            date = datetime.strptime(stamp[1], "%d.%m.%Y %H:%M")
+        except ValueError:
+            return None, None
+        if dates and (date < dates[-1] or (i % 2 and date == dates[-1])):
+            return None, None
+        dates.append(date)
+    return dates[0], dates[-1]
+
+
 def _structured_category(text: str) -> str | None:
     value = _label_segment(
         text,
@@ -477,7 +500,8 @@ def parse_detail_fields(html: str | bytes) -> FabrikantDetailFields:
         heading = re.search(
             r"лот\s*№\s*\d+\s*\.\s*(.{8,800}?)\s+-\s+"
             r"(?:при[её]м\s+заявок|закончено|отказ\s+организатора|"
-            r"приостановлено|рассмотрение\s+заявок)",
+            r"приостановлено|рассмотрение\s+заявок|ожидается\s+начало\s+"
+            r"(?:нового\s+этапа|при[её]ма\s+заявок))",
             text,
             re.I,
         )
@@ -508,6 +532,10 @@ def parse_detail_fields(html: str | bytes) -> FabrikantDetailFields:
     if address_match:
         address = _clean(address_match.group(1))
 
+    start = _parse_date_after(text, r"дата\s+и\s+время\s+начала\s+при[её]ма\s+заявок")
+    deadline = _parse_date_after(text, r"дата\s+и\s+время\s+окончания\s+при[её]ма\s+заявок")
+    if start is None and deadline is None:
+        start, deadline = _stage_window(text)
     return FabrikantDetailFields(
         title=title[:500] if title else None,
         source_status_text=status_text,
@@ -519,12 +547,8 @@ def parse_detail_fields(html: str | bytes) -> FabrikantDetailFields:
         address=address,
         cadastral_number=cadastral.group(1) if cadastral else None,
         area=area,
-        application_start_at=_parse_date_after(
-            text, r"дата\s+и\s+время\s+начала\s+при[её]ма\s+заявок"
-        ),
-        application_deadline=_parse_date_after(
-            text, r"дата\s+и\s+время\s+окончания\s+при[её]ма\s+заявок"
-        ),
+        application_start_at=start,
+        application_deadline=deadline,
         auction_at=_parse_date_after(
             text, r"дата\s+и\s+время\s+начала\s+аукциона"
         ),
@@ -605,7 +629,8 @@ def resolve_catalogue_page_lots(
     procedures = procedure_urls(
         response.content, base_url=response.url or profile.listing_url
     )
-    if not procedures:
+    direct = lot_urls(response.content, base_url=response.url or profile.listing_url)
+    if not procedures and not direct:
         raise FabrikantContractError(
             "no procedure cards matched the verified catalogue schema"
         )
@@ -613,12 +638,14 @@ def resolve_catalogue_page_lots(
     lots: list[NormalizedLot] = []
     seen: set[str] = set()
     unresolved: list[str] = []
-    for procedure_url in procedures:
+    for procedure_url in [*procedures, *direct]:
         if seen_procedures is not None and procedure_url in seen_procedures:
             continue
         from bankrotai.connectors.etp_sources.fabrikant_pagination import read_procedure_lot_urls
         try:
-            urls = read_procedure_lot_urls(procedure_url, read_get=read_get, extract_lot_urls=lot_urls)
+            urls = [procedure_url] if procedure_url in direct else read_procedure_lot_urls(
+                procedure_url, read_get=read_get, extract_lot_urls=lot_urls
+            )
         except ValueError as exc:
             raise FabrikantContractError(str(exc)) from exc
         if not urls:
@@ -629,7 +656,7 @@ def resolve_catalogue_page_lots(
             if identity is None:
                 continue
             external_id = f"fabrikant.ru:{identity[0]}:{identity[1]}"
-            if external_id in seen:
+            if external_id in seen or (seen_procedures is not None and detail_url in seen_procedures):
                 continue
             seen.add(external_id)
             detail_response = read_get(detail_url)
@@ -641,12 +668,14 @@ def resolve_catalogue_page_lots(
             )
             detail.raw_data.update({
                 "listing_page": page,
-                "catalogue_procedure_url": procedure_url,
+                "catalogue_procedure_url": None if procedure_url in direct else procedure_url,
                 "trade_id": identity[0],
                 "lot_id": identity[1],
                 "trade_level_listing": False,
             })
             lots.append(detail)
+            if seen_procedures is not None:
+                seen_procedures.add(detail_url)
         if seen_procedures is not None:
             seen_procedures.add(procedure_url)
 
