@@ -144,7 +144,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
               & (ProcessedLot.source_system == SourceLot.source_system)
               & (ProcessedLot.external_id == SourceLot.external_id))
         .where(*([ProcessedLot.id.in_(published_ids)] if published_ids is not None else []),
-               SourceLot.source_system == source, active_map_condition())
+               SourceLot.source_system == source, active_map_condition(recheck=True))
         .order_by(SourceLot.id).execution_options(yield_per=100))
     result: list[tuple[datetime, int, int]] = []
     for row in rows:
@@ -645,6 +645,6 @@ def date_refresh_specs(session_factory, *, sources=None, include_unmapped=False)
             & (ProcessedLot.source_system == SourceLot.source_system)
             & (ProcessedLot.external_id == SourceLot.external_id)).where(
             *([ProcessedLot.id.in_(ids)] if ids is not None else []),
-            active_map_condition()).distinct()).all()
+            active_map_condition(recheck=True)).distinct()).all()
     allowed = set(sources) if sources is not None else set(found)
     return tuple(SourceSyncSpec(source, {}, reconcile_missing=False) for source in sorted(set(found) & allowed))

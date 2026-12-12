@@ -720,3 +720,35 @@ def test_empty_detail_does_not_increment_provider_circuit_failures():
         assert not list(session.scalars(select(SourceHealthState)))
         for row in session.scalars(select(SourceLot)):
             assert row.raw_data[RECEIPT]["outcome"] == "detail_empty"
+
+def test_hidden_source_can_be_rechecked_but_not_automatically_republished():
+    from bankrotai.services.map_lifecycle import active_map_condition
+    from bankrotai.services.map_audited_transition import audited_transition_ids
+
+    factory = sessions()
+    ids = mapped(factory)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        for row in rows[:2]:
+            row.is_active = False
+            row.last_seen_at = now - timedelta(days=1)
+        rows[0].archive_reason = "source_status_unverified"
+        rows[0].source_status = "unknown"
+        rows[1].is_archived = True
+        rows[1].archived_at = now - timedelta(hours=2)
+        rows[1].archive_reason = "missing_after_two_complete_syncs"
+        session.commit()
+        assert list(session.scalars(select(ProcessedLot.id).where(active_map_condition()))) == [ids[2]]
+        assert candidates(session, None, "bidexpert.ru") == [rows[0].id, rows[2].id]
+        previous = MapDataset(version="old-r14", published_at=now)
+        candidate = MapDataset(version="new-r15", created_at=now + timedelta(minutes=1))
+        def certified():
+            return audited_transition_ids(session, previous=previous, candidate=candidate,
+                                          old_points=dict.fromkeys(ids), new_ids=set())
+        assert certified() == set(ids[:2])
+        rows[1].archive_reason = "other"
+        session.flush()
+        assert certified() == {ids[0]}
+        previous.version = "old-r15"
+        assert not certified()
