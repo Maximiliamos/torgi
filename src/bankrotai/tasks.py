@@ -107,7 +107,7 @@ celery_app.conf.update(
     beat_schedule={
         "expire-ended-lots": {
             "task": "bankrotai.tasks.expire_ended_lots_task",
-            "schedule": 60.0,
+            "schedule": 60.0, "options": {"expires": 55},
         },
         "geocode-pending-lots": {
             "task": "bankrotai.tasks.geocode_pending_lots_task",
