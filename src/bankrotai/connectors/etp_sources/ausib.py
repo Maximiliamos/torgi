@@ -6,15 +6,16 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from bankrotai.connectors.base import ConnectorPage
 from bankrotai.connectors.etp_sources.common import (
-    HtmlEtpConnector, SourceAccessError, SourceSchemaError, _category, _clean, _parse_soup,
+    HtmlEtpConnector, SourceAccessError, SourceSchemaError, _category, _clean, _parse_soup, parse_listing_html,
 )
 from bankrotai.domain import NormalizedLot
 from bankrotai.business_time import MOSCOW
 from bankrotai.connectors.etp_sources.status_normalization import _status
+from bankrotai.connectors.transient_http import request_with_retries
 
 BASE = "https://ausib.ru"
 LOADER = BASE + "/etp/trade/inner-view-lots.html"
@@ -200,6 +201,28 @@ class AusibConnector(HtmlEtpConnector):
     detail_enrichment_version = 1
     capabilities = frozenset({"search", "fetch_lot", "healthcheck", "detail_enrichment"})
 
+    def _read_request(self, method, url, **kwargs):
+        parsed = urlsplit(url)
+        public_paths = {"/etp/trade/list.html", "/trade/view/purchase/general.html", "/etp/trade/inner-view-lots.html"}
+        if (method.lower() != "get" or parsed.scheme != "https" or parsed.netloc != "ausib.ru"
+                or parsed.path not in public_paths):
+            raise SourceSchemaError("ausib.ru: request is outside the public GET contract")
+        if self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason)
+        kwargs["allow_redirects"] = False
+        response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
+        location = response.headers.get("Location")
+        actual = response.url or url
+        actual_url = urlsplit(actual)
+        if (response.status_code == 302 and response.cookies and location
+                and actual_url.scheme == "https" and actual_url.netloc == "ausib.ru"
+                and actual_url.path in public_paths and urljoin(actual, location) == actual):
+            # The public site issues an anonymous cookie and redirects to the
+            # identical HTTPS URL. Replay that GET once with the same Session;
+            # never follow another destination or derive a cookie ourselves.
+            response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
+        return self._check_response(response)
+
     async def _read(self, url, **kwargs):
         if self.profile.blocked_reason:
             raise SourceAccessError(self.profile.blocked_reason)
@@ -244,3 +267,28 @@ class AusibConnector(HtmlEtpConnector):
         if not match:
             raise SourceSchemaError("ausib.ru: trade and numbered lot are required")
         return (await self._trade(match.group(1), selected_number=match.group(2)))[0]
+
+
+def probe_public_catalogue(*, timeout_seconds=5.0):
+    """Verify actual public catalogue content, rather than a cookie-less HEAD."""
+    from bankrotai.connectors.etp_sources.profiles import PROFILES
+    from bankrotai.services.source_resilience import classify_source_error
+
+    class Probe(AusibConnector):
+        profile = next(p for p in PROFILES if p.source_id == "ausib.ru")
+
+    connector = Probe(timeout=float(timeout_seconds))
+    try:
+        response = connector._request(1)
+        procedures = parse_listing_html(connector.profile, response.content, page=1)
+        if not procedures:
+            raise SourceSchemaError("ausib.ru: no verified public catalogue procedures")
+        return {"success": True, "source_system": "ausib.ru", "http_status": response.status_code,
+                "catalogue_procedures": len(procedures), "verified_details": 0,
+                "complete_source_inventory": False, "safe_for_archival": False}
+    except Exception as exc:
+        failure = classify_source_error(exc)
+        return {"success": False, "source_system": "ausib.ru", "error": str(exc),
+                "classification": failure.to_dict()}
+    finally:
+        connector.session.close()

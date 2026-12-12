@@ -35,3 +35,13 @@ completeness and missing-lot reconciliation remain disabled. A completed full
 production run, resulting dates/GEO and map membership are still required before
 claiming the owner's all-source goal is complete. These examples prove parser
 contracts, not full production catalogue coverage.
+
+The first live connector-page test also exposed anonymous session initialization:
+the public catalogue returned HTTP 302, supplied a cookie and named the identical
+HTTPS URL as its destination. An unchanged requests.Session then received HTTP
+200 at that same URL. The adapter now repeats that public GET at most once using
+only the server-issued cookie. Other paths/hosts, HTTP downgrades, changed queries,
+login destinations, repeated redirects and HTTP 401/403/429 still fail. No cookie
+is computed, no user agent is disguised and no authentication step is attempted.
+Recovery checks parse an actual catalogue rather than using a cookie-less HEAD;
+an HTTP 200 interstitial cannot certify source health or individual lot details.
