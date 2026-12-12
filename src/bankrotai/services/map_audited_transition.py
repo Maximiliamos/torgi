@@ -57,6 +57,26 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
             LotGeoSnapshot.id.in_(ids[start:start+1000])))})
     accepted = confirmed_source_closure_ids(session, lot_ids=missing,
         previous_published_at=previous.published_at, candidate_created_at=candidate.created_at)
+    # Only the initial migration may discount pre-existing exact publications
+    # excluded by the new visibility rule. This is not a closure certificate.
+    if (dataset_pipeline_revision(previous.version) == "r14"
+            and dataset_pipeline_revision(candidate.version) == "r15"):
+        ids = sorted(missing)
+        for offset in range(0, len(ids), 1000):
+            accepted.update(session.scalars(select(ProcessedLot.id).join(
+                SourceLot, and_(SourceLot.processed_lot_id == ProcessedLot.id,
+                                SourceLot.source_system == ProcessedLot.source_system,
+                                SourceLot.external_id == ProcessedLot.external_id),
+            ).where(
+                ProcessedLot.id.in_(ids[offset:offset+1000]),
+                SourceLot.is_active.is_(False), SourceLot.last_seen_at <= previous.published_at,
+                or_(and_(SourceLot.is_archived.is_(False),
+                         SourceLot.archive_reason == "source_status_unverified",
+                         SourceLot.source_status.in_(("unknown", "paused"))),
+                    and_(SourceLot.is_archived.is_(True),
+                         SourceLot.archive_reason == "missing_after_two_complete_syncs",
+                         SourceLot.archived_at <= previous.published_at)),
+            )))
     terminal_audits = {}
     for lot_id, event in relevant:
         data = event.metadata_json or {}

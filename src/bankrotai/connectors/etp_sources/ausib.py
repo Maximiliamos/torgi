@@ -13,6 +13,7 @@ from bankrotai.connectors.etp_sources.common import (
     HtmlEtpConnector, SourceAccessError, SourceSchemaError, _category, _clean, _parse_soup, parse_listing_html,
 )
 from bankrotai.domain import NormalizedLot
+from bankrotai.extractors import extract_address
 from bankrotai.business_time import MOSCOW
 from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.connectors.transient_http import request_with_retries
@@ -21,7 +22,7 @@ BASE = "https://ausib.ru"
 LOADER = BASE + "/etp/trade/inner-view-lots.html"
 _IDENTITY = re.compile(r"ausib\.ru:([1-9]\d{5,12}):([1-9]\d{0,4})")
 _CLOCK = re.compile(r"\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?")
-_CAD = re.compile(r"\b\d{2}:\d{2}:\d{6,7}:\d{1,10}\b")
+_CAD = re.compile(r"(?<![\d:])\d{2}:\d{2}:\d{6,7}:\d{1,10}\b")
 _LABELS = frozenset({"начало предоставления заявок на участие", "окончание предоставления заявок на участие",
     "форма проведения торгов и подачи предложений", "начало подачи предложений о цене имущества",
     "предмет торгов", "классификатор имущества", "начальная цена продажи имущества", "статус торгов"})
@@ -34,7 +35,9 @@ def _fields(node):
         if len(cells) != 2 or any(c.select_one("table") for c in cells):
             continue
         key = _clean(cells[0].get_text(" ", strip=True)).casefold().replace("ё", "е").rstrip(":")
-        if key not in _LABELS:
+        if re.fullmatch(r"[сc]ведения об имуществе .*должника, .*описание", key):
+            key = "описание имущества"
+        elif key not in _LABELS:
             continue
         value = _clean(cells[1].get_text(" ", strip=True))
         if key in fields and fields[key] != value:
@@ -171,6 +174,15 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
             active = active_schedule_period(schedule, now=now)
         external_id = f"ausib.ru:{trade}:{number}"
         cadastres = list(dict.fromkeys(_CAD.findall(own_text)))
+        # Inspection instructions may point to a different office or city.
+        # Only the subject and labelled property description supply addresses.
+        addresses = set()
+        for text in (subject, fields.get("описание имущества", "")):
+            text = re.sub(r"(?i)по адресу\s+(?=[а-яё0-9])", "по адресу: ", text)
+            address = extract_address(text)
+            if address:
+                addresses.add(address)
+        property_address = next(iter(addresses)) if len(addresses) == 1 and len(cadastres) <= 1 else None
         raw = {"detail_identity_verified": True, "detail_external_id": external_id,
                "detail_enrichment_status": "success", "detail_enrichment_version": 1,
                "source_status": raw_status, "source_auction_process": kind,
@@ -179,7 +191,7 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
                "complete_source_inventory": False, "safe_for_archival": False}
         item = NormalizedLot(external_id=external_id, source="ausib", source_system="ausib.ru",
             title=subject[:500], description=own_text, category=category, region_slug=None,
-            region_name=None, address=None, cadastral_number=cadastres[0] if cadastres else None, vin=None, area=None,
+            region_name=None, address=property_address, cadastral_number=cadastres[0] if cadastres else None, vin=None, area=None,
             start_price=price, current_price=float(active[0]) if active else None, auction_status=status,
             lot_url=detail_url(trade, number), source_url=detail_url(trade, number), detail_level="detail",
             application_start_at=start, application_deadline=deadline, auction_at=auction,
@@ -189,7 +201,7 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
             platform_name=profile.platform_name, platform_code=profile.platform_code)
         raw["detail_observed_fields"] = [name for name in (
             "application_start_at", "application_deadline", "auction_at", "start_price",
-            "cadastral_number", "auction_status") if getattr(item, name) is not None]
+            "cadastral_number", "address", "auction_status") if getattr(item, name) is not None]
         result.append(item)
     if selected_number is not None and len(result) != 1:
         raise SourceSchemaError("ausib.ru: requested numbered lot was not returned")

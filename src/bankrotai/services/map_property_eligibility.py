@@ -17,6 +17,8 @@ def map_property_evidence_columns() -> tuple:
         ProcessedLot.external_id.label("identity_external_id"),
         ProcessedLot.title, ProcessedLot.category, ProcessedLot.description, ProcessedLot.address,
         SourceLot.auction_type,
+        SourceLot.is_active.label("primary_source_active"),
+        SourceLot.is_archived.label("primary_source_archived"),
         SourceLot.source_status.label("primary_source_status"),
         SourceLot.raw_data["typeTransaction"].as_string().label("source_transaction"),
         SourceLot.raw_data["raw"]["typeTransaction"].as_string().label("official_transaction"),

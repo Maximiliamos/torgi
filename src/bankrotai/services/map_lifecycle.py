@@ -24,17 +24,19 @@ def terminal_status_condition(column):
     return or_(value.in_(tuple(ENDED_STATUSES)), value.regexp_match(russian))
 
 
-def primary_source_terminal_condition():
+def primary_source_excluded_condition(*, recheck=False):
     return select(SourceLot.id).where(
         SourceLot.source_system == ProcessedLot.source_system,
         SourceLot.external_id == ProcessedLot.external_id,
-        terminal_status_condition(SourceLot.source_status),
+        or_(terminal_status_condition(SourceLot.source_status),
+            SourceLot.is_archived.is_(True),
+            False if recheck else SourceLot.is_active.is_(False)),
     ).correlate(ProcessedLot).exists()
 
 
-def active_map_condition():
+def active_map_condition(*, recheck=False):
     return and_(
         ProcessedLot.is_archived.is_(False),
         ~terminal_status_condition(ProcessedLot.auction_status),
-        ~primary_source_terminal_condition(),
+        ~primary_source_excluded_condition(recheck=recheck),
     )

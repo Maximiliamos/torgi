@@ -142,3 +142,16 @@ def test_loader_refusal_is_preserved_instead_of_using_procedure_facts():
             return response
     with pytest.raises(SourceAccessError, match="403"):
         asyncio.run(Connector().fetch_lot(f"ausib.ru:{TRADE}:1"))
+
+
+def test_property_address_excludes_inspection_office_and_handles_joined_number():
+    lot = table().replace(
+        '<td colspan="2">Участок 571 м², кадастровый номер 76:23:011401:1001</td>',
+        '<td>Cведения об имуществе (предприятии) должника, его составе, описание</td>'
+        '<td>Квартира, кадастровый номер42:24:0101030:8050, по адресу г. Кемерово, ул. Садовая, дом 3</td>'
+        '</tr><tr><td>Порядок ознакомления</td><td>Адрес: г. Москва, ул. Другая, дом 6</td>',
+    )
+    items, _ = parse_lots(PROFILE, general(), fragment(lot, table(2)), trade=TRADE)
+    assert items[0].cadastral_number == "42:24:0101030:8050"
+    assert items[0].address == "г. Кемерово, ул. Садовая, дом 3"
+    assert items[1].address is None
