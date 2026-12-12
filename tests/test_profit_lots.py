@@ -65,3 +65,13 @@ def test_profit_rejects_unproven_facts(monkeypatch, old, new):
 def test_profit_never_expires_on_incomplete_schedule(monkeypatch):
     with pytest.raises(SourceSchemaError):
         fetch(monkeypatch, fixture("otpp").replace("<td>27.01.2027", "<td>26.01.2027"), "otpp")
+
+
+def test_overlap_preserves_explicit_application_window_without_price_projection(monkeypatch):
+    html = fixture("otpp").replace("<td>27.01.2027 14:00:00</td>",
+        "<td>19.01.2027 09:02:30</td><td>222 750.00</td><td>10 000.00</td></tr>"
+        "<tr><td>2</td><td>19.01.2027 09:00:00</td><td>27.01.2027 14:00:00</td>")
+    item = fetch(monkeypatch, html, "otpp")
+    assert item.raw_data["schedule_overlap"]
+    assert not item.public_offer_schedule and item.current_price is None
+    assert item.application_deadline.isoformat() == "2027-01-27T14:00:00"

@@ -29,6 +29,7 @@ def _amount(text):
 def _periods(soup, start, deadline):
     periods: list[dict[str, str | float]] = []
     previous = start
+    overlap = False
     for table in soup.select("table"):
         labels = [_clean(x.get_text(" ", strip=True)) for x in table.select("th")]
         if labels[:4] != ["№", "Начало периода", "Окончание периода", "Цена на периоде, руб."]:
@@ -42,8 +43,9 @@ def _periods(soup, start, deadline):
             if len(cells) != len(labels) or cells[0] != str(len(periods)+1):
                 raise SourceSchemaError("Invalid Profit schedule row")
             begin, end = _clock(cells[1]), _clock(cells[2])
-            if begin >= end or begin < start or end > deadline or begin < previous:
+            if begin >= end or begin < start or end > deadline:
                 raise SourceSchemaError("Invalid Profit period boundaries")
+            overlap |= begin < previous
             previous = end
             periods.append({"starts_at": begin.replace(tzinfo=MOSCOW).isoformat(),
                             "ends_at": end.replace(tzinfo=MOSCOW).isoformat(),
@@ -51,7 +53,9 @@ def _periods(soup, start, deadline):
                             "source_timezone": "Europe/Moscow"})
     if not periods or previous != deadline:
         raise SourceSchemaError("Missing or incomplete Profit schedule")
-    return periods
+    # Keep independently labelled application dates. An overlapping table
+    # cannot authorize either live pricing or automatic expiry.
+    return None if overlap else periods
 
 
 def parse_profit(profile, content, url, external_id):
@@ -99,5 +103,6 @@ def parse_profit(profile, content, url, external_id):
         raw_data={"detail_identity_verified": True, "detail_external_id": external_id,
                   "detail_evidence_sha256": hashlib.sha256(content).hexdigest(),
                   "cadastral_numbers": numbers, "source_status": fields["Статус торгов по лоту"],
+                  "schedule_overlap": offer and periods is None,
                   "detail_enrichment_status": "success", "detail_enrichment_version": 2,
                   "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False})

@@ -67,7 +67,10 @@ def parse_roseltorg(profile, content, url, external_id):
               "дата и время окончания подачи заявок": "end",
               "проведение торгов": "auction"}
     for node in soup.select(".data-table__title"):
-        label = labels.get(_text(node).casefold().replace("ё", "е"))
+        name = _text(node).casefold().replace("ё", "е")
+        label = labels.get(name)
+        if name == "прием заявок" and _text(node.parent.parent.select_one(".data-table__info")).startswith("до "):
+            label = "end"
         if not label:
             continue
         value = _text(node.parent.parent.select_one(".data-table__info")).removeprefix("до ")
