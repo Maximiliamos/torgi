@@ -570,6 +570,13 @@ describe("direct Yandex tile transport", () => {
     fireEvent.click(screen.getByText("Помещение 88, Октября 46"));
     await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(88));
     expect(await screen.findByText("Помещение 88")).toBeInTheDocument();
+    expect(screen.getByText("Лоты в этой точке: 2")).toBeInTheDocument();
+    act(() => send(frame, "bankrotai-select", {lotId: 99}));
+    expect(screen.queryByText("Лоты в этой точке: 2")).not.toBeInTheDocument();
+    expect(await screen.findByText("Помещение 99")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name: "Закрыть"}));
+    expect(screen.queryByText("Лоты в этой точке: 2")).not.toBeInTheDocument();
+
   });
 
   it.each(["api", "regru-s3"] as const)("hydrates bootstrap and newly loaded reviews from %s snapshots", async source => {

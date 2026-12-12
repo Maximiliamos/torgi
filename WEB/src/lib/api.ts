@@ -520,6 +520,7 @@ export type MapDataset = {
   priority_regions?: string[];
 };
 export type MapTileFeature = {
+  publication_ids?: number[];
   kind: "cluster" | "lot";
   id: string | number;
   lat: number;

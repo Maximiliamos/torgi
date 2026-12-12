@@ -32,7 +32,7 @@ function engine() {
     function esc(value){return String(value??'');}
     ${MAP_MARKER_RUNTIME}
     ${MAP_SELECTION_SCRIPT}
-    globalThis.engine={installDirectPayload,updateTileReview,applyReviewStatuses,commitReviewStatuses,updateSelection,clearTileMarkers,removeTile,selectMapObject,clusterSelection,
+    globalThis.engine={installDirectPayload,updateTileReview,applyReviewStatuses,commitReviewStatuses,updateSelection,clearTileMarkers,removeTile,selectMapObject,clusterSelection,applyPublicationGroups,
       getReview:id=>tileLots.get(id)?.review_status,legacy:items=>{lots=items;mode='legacy';renderLots();}};
   `, context);
   const api = context.engine as {
@@ -44,6 +44,7 @@ function engine() {
     clearTileMarkers: () => void;
     removeTile: (key: string) => void;
     selectMapObject: (id: string | number) => void;
+    applyPublicationGroups: (groups: Array<{primaryId: number; lotIds: number[]}>) => void;
     getReview: (id: number) => string | null;
     legacy: (values: unknown[]) => void;
   };
@@ -97,6 +98,22 @@ describe("map marker state and coincident publications", () => {
     }));
     e.removeTile("b"); e.flush();
     expect([...e.objects.values()][0].properties.count).toBe(2);
+  });
+
+  it("counts distinct sales rather than source copies and preserves every publication", () => {
+    const e = engine(); e.install("a", [lot(1), lot(2), lot(3)]); e.flush();
+    e.updateTileReview(2, "rejected");
+    e.applyPublicationGroups([{primaryId: 2, lotIds: [1, 2]}]); e.flush();
+    const group = [...e.objects.values()][0];
+    expect(group.properties.count).toBe(2);
+    e.selectMapObject(group.id);
+    expect(e.send).toHaveBeenLastCalledWith("bankrotai-cluster-select", expect.objectContaining({lotIds: [2, 3], lots: expect.arrayContaining([expect.objectContaining({id: 2, publication_ids: [1, 2]})])}));
+    e.removeTile("a"); e.install("b", [lot(1), lot(2)]); e.flush();
+    expect([...e.objects.keys()]).toEqual([2]);
+    expect(e.image(2)).not.toContain('</text>');
+    expect(e.image(2)).toContain('#dc5261');
+    e.selectMapObject(2);
+    expect(e.send).toHaveBeenLastCalledWith("bankrotai-select", expect.objectContaining({lotId: 2, preview: expect.objectContaining({publication_ids: [1, 2]})}));
   });
 
   it("does not group nearby separate buildings or merge publications in the data", () => {
