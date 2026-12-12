@@ -689,6 +689,9 @@ jobs:
             )
             Write-Host "Starting $Label with a $TimeoutSeconds second timeout"
             $process = Start-Process -FilePath 'docker.exe' -ArgumentList $Arguments -PassThru -NoNewWindow
+            # Cache the handle before waiting: Windows PowerShell can otherwise
+            # lose the exit code after a short-lived native process exits.
+            $null = $process.Handle
             if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
               Write-Warning "$Label timed out after $TimeoutSeconds seconds; terminating docker client"
               & taskkill.exe /PID $process.Id /T /F *> $null
@@ -701,6 +704,10 @@ jobs:
             try {
               $process.WaitForExit()
               $process.Refresh()
+              if ($null -eq $process.ExitCode) {
+                Write-Warning "$Label completed but its process ExitCode was unavailable"
+                return 255
+              }
               return [int]$process.ExitCode
             } catch {
               Write-Warning "$Label completed but its process ExitCode was unavailable"
