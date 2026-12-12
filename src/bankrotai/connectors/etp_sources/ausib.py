@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import re
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlencode
 
 from bankrotai.connectors.base import ConnectorPage
@@ -26,7 +27,7 @@ _LABELS = frozenset({"начало предоставления заявок н�
 
 
 def _fields(node):
-    fields = {}
+    fields: dict[str, str] = {}
     for row in node.select("tr"):
         cells = row.find_all(["td", "th"], recursive=False)
         if len(cells) != 2 or any(c.select_one("table") for c in cells):
@@ -71,7 +72,7 @@ def _schedule(lot_table):
         if not all(name in headers for name in names):
             continue
         indexes = [headers.index(name) for name in names]
-        periods = []
+        periods: list[dict[str, Any]] = []
         for row in rows[1:]:
             cells = row.find_all(["td", "th"], recursive=False)
             if len(cells) != len(headers):
@@ -208,7 +209,9 @@ class AusibConnector(HtmlEtpConnector):
     async def _trade(self, trade, *, selected_number=None):
         response = await self._read(BASE + "/trade/view/purchase/general.html", params={"id": trade})
         general = response.content
-        items, seen, fingerprints = [], set(), set()
+        items: list[NormalizedLot] = []
+        seen: set[str] = set()
+        fingerprints: set[str] = set()
         for page in range(1, 1001):
             fragment = (await self._read(LOADER, params={"perspective": "inline", "id": trade,
                 "page": page, "lotNumber": selected_number or ""})).content
