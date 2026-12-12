@@ -390,6 +390,34 @@ def test_missing_application_start_is_repairable_after_core_gaps():
         assert candidates(session, ids, rows[0].source_system) == [rows[1].id, rows[0].id]
 
 
+def test_never_checked_start_is_not_starved_by_old_unrepairable_core_gap():
+    factory = sessions()
+    ids = mapped(factory, count=2)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        rows[0].application_deadline = datetime(2026, 12, 15, 18)
+        rows[0].auction_at = datetime(2026, 12, 16, 12)
+        rows[0].application_start_at = None
+        rows[1].raw_data = {RECEIPT: {"version": 1, "source_system": rows[1].source_system,
+            "external_id": rows[1].external_id, "checked_at_utc": (now-timedelta(hours=13)).isoformat()}}
+        session.commit()
+        assert candidates(session, ids, rows[0].source_system, now=now) == [rows[0].id, rows[1].id]
+
+
+def test_legacy_procedure_ids_do_not_block_refresh_of_exact_numbered_lots():
+    factory = sessions()
+    ids = mapped(factory, count=2, source="aukcioncenter.ru")
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row, identity in zip(rows, ("aukcioncenter.ru:103551652", "aukcioncenter.ru:103551652:4")):
+            row.external_id = identity
+            session.get(ProcessedLot, row.processed_lot_id).external_id = identity
+        session.commit()
+        assert candidates(session, ids, "aukcioncenter.ru") == [rows[1].id]
+        assert session.get(SourceLot, rows[0].id).external_id == "aukcioncenter.ru:103551652"
+
+
 def test_pause_activated_during_wave_stops_before_next_request():
     from bankrotai.db import AppSetting
 

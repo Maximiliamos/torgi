@@ -135,6 +135,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     if published_ids == []:
         return []
     from bankrotai.services.map_lifecycle import active_map_condition
+    from bankrotai.services.individual_lot_identity import unscoped_procedure_identity
     current = now or datetime.now(timezone.utc)
     rows = session.execute(select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
         SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
@@ -145,8 +146,12 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         .where(*([ProcessedLot.id.in_(published_ids)] if published_ids is not None else []),
                SourceLot.source_system == source, active_map_condition())
         .order_by(SourceLot.id).execution_options(yield_per=100))
-    result: list[tuple[int, datetime, int]] = []
+    result: list[tuple[datetime, int, int]] = []
     for row in rows:
+        # A known legacy procedure ID cannot address an individual card. Keep
+        # its stored history, but do not let three such refusals stop valid lots.
+        if unscoped_procedure_identity(row.source_system, row.external_id):
+            continue
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         receipt = raw.get(RECEIPT)
         if not isinstance(receipt, dict):
@@ -163,10 +168,11 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         item.raw_data = raw
         core_missing = needs_date_refresh(item)
         if core_missing or source_auction_date(item, "application_start_at") is None or include_complete:
-            # Preserve the deadline/auction priority, then repair missing
-            # application starts. Within each group, never-checked first.
-            result.append((0 if core_missing else 1,
-                           checked or datetime.min.replace(tzinfo=timezone.utc), row.id))
+            # Never-checked/oldest observations must advance across the whole
+            # source. Otherwise persistent core gaps can starve application
+            # starts and closure checks whenever their 12-hour retry expires.
+            result.append((checked or datetime.min.replace(tzinfo=timezone.utc),
+                           0 if core_missing else 1, row.id))
     return [row_id for _, _, row_id in sorted(result)]
 
 
