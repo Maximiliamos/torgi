@@ -162,7 +162,20 @@ class LotOnlineClient:
             raise error from exc
         fields = self.parse_detail_fields(response.content, response.url or url,
                                         expected_external_id=expected_external_id, requested_url=url)
+        reference = fields.pop("sales_reference", None)
         primary = fields.get("primary_auction_url")
+        if (not primary and reference and "публичн" in str(fields.get("auction_type")).casefold()
+                and (not fields.get("application_start_at") or not fields.get("application_deadline"))):
+            from bankrotai.connectors.rad_sales import sales_period_dates
+            linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
+            if 300 <= linked.status_code < 400:
+                raise LotOnlineClientError("RAD sales redirect refused")
+            linked.raise_for_status()
+            dates = sales_period_dates(linked.content, reference=reference, http_date=linked.headers.get("Date"))
+            if any(fields.get(k) and fields[k] != dates.get(k) for k in (
+                "application_start_at", "application_deadline") if k in dates):
+                raise LotOnlineClientError("RAD sales dates conflict with catalogue")
+            fields.update(dates)
         if primary and any(fields.get(field) is None for field in (
             "application_start_at", "application_deadline", "auction_at"
         )):
@@ -370,6 +383,7 @@ class LotOnlineClient:
         # the exact opened asset, before any generic labelled fallback.
         title_text = self._detail_text(title_node)
         from bankrotai.connectors.lot_online_dates import primary_lot_url
+        from bankrotai.connectors.rad_sales import sales_reference
         primary_url = primary_lot_url(soup)
         address = self._compact_property_address(
             extract_address(description)
@@ -407,6 +421,7 @@ class LotOnlineClient:
             "application_deadline": application_deadline,
             "auction_at": auction_at,
             "primary_auction_url": primary_url,
+            "sales_reference": sales_reference(soup),
             "auction_type": labelled_value("вид процедуры"),
             "url": page_url,
             "requested_url": requested_url or page_url,
