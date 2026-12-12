@@ -13,6 +13,7 @@ from bankrotai.connectors.etp_sources.fabrikant import (
     parse_catalogue_page,
     parse_detail_lot,
     procedure_urls,
+    resolve_catalogue_page_lots,
 )
 
 
@@ -67,6 +68,32 @@ class RouteSession:
 
 def fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def test_direct_lot_catalogue_with_stage_dates_and_duplicate_links():
+    url = "https://www.fabrikant.ru/v2/trades/procedure/lot/view/PROC/LOT"
+    links = f'<a href="{url}#first">1</a><a href="{url}?other">2</a>'
+    catalogue = FakeResponse(links.encode(), FABRIKANT_PROFILE.listing_url)
+    html = """Лот №1. Земельный участок - Ожидается начало нового этапа
+    Дата начала этапа приема заявок 14.12.2026 10:00
+    Дата завершения этапа приема заявок 19.12.2026 10:00
+    Дата начала этапа приема заявок 19.12.2026 10:00
+    Дата завершения этапа приема заявок 24.12.2026 10:00"""
+    session = RouteSession({url: FakeResponse(html.encode(), url)})
+    seen = set()
+    lot, = resolve_catalogue_page_lots(
+        FABRIKANT_PROFILE, catalogue, page=1, read_get=session.get, seen_procedures=seen
+    )
+    assert lot.external_id == "fabrikant.ru:PROC:LOT"
+    assert lot.application_start_at.isoformat() == "2026-12-14T10:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-24T10:00:00"
+    assert lot.auction_at is None
+    assert not resolve_catalogue_page_lots(
+        FABRIKANT_PROFILE, catalogue, page=2, read_get=session.get, seen_procedures=seen
+    )
+    assert session.requested_urls == [url]
+    broken = parse_detail_lot(FABRIKANT_PROFILE, html.split("24.12")[0], detail_url=url)
+    assert broken.application_deadline is None and broken.application_start_at is None
 
 
 def test_procedure_route_is_not_an_individual_fabrikant_lot() -> None:
