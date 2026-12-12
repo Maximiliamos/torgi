@@ -1,3 +1,4 @@
+import { MapPublicationResolver, publicationSources } from "./mapPublications";
 import React from "react";
 import {
   Check,
@@ -531,6 +532,8 @@ function YandexDesktopMap({
     [channel],
   );
 
+  const publicationResolver = React.useMemo(() => new MapPublicationResolver(fetchMapLotDetail, groups => postCommand("set-publication-groups", { groups })), [postCommand]);
+  React.useEffect(() => { publicationResolver.activate(); return () => publicationResolver.dispose(); }, [publicationResolver]);
   const reviewOverlay = React.useMemo(() => new MapReviewOverlay(fetchMapReviewStatuses,
     items => postCommand("apply-review-statuses", { items })), [postCommand]);
   const directFilterKey = directMapFilterSignature(directFilters);
@@ -642,6 +645,7 @@ function YandexDesktopMap({
         event.data?.channel !== channel
       )
         return;
+      if (event.data?.type === "bankrotai-publication-candidates") void publicationResolver.resolve(event.data.lots || []);
       if (event.data?.type === "bankrotai-select") {
         const preview = event.data.preview && typeof event.data.preview === "object"
           ? event.data.preview as MapTileFeature
@@ -667,7 +671,7 @@ function YandexDesktopMap({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError]);
+  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError, publicationResolver]);
 
   React.useEffect(() => {
     if (readyRevision) postCommand("replace-lots", { lots });
@@ -736,7 +740,7 @@ function directNeighborTiles(visible){if(!visible.length)return[];const z=visibl
 function scheduleDirectTiles(){if(!directEnabled)return;clearTimeout(directTimer);directTimer=setTimeout(requestDirectTiles,70);}
 function emitViewport(){if(!map)return;const bounds=map.getBounds();send('bankrotai-viewport',{bounds:[bounds[0][1],bounds[0][0],bounds[1][1],bounds[1][0]],zoom:map.getZoom()});}
 function scheduleViewport(){clearTimeout(viewportTimer);viewportTimer=setTimeout(emitViewport,180);}
-function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
+function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='set-publication-groups'){applyPublicationGroups(data.groups);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
 window.addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;command(event.data);});
 function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl']});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
 if(window.ymaps){ymaps.ready(init);}else{document.getElementById('hint').textContent='Яндекс.Карты недоступны. Проверьте сеть или блокировщик.';}
@@ -930,7 +934,7 @@ function LotPreview({
                 </div>
                 <div className="mapPublicationActions">
                   <SourceButton label="Открыть" url={source.url} />
-                  {isAdmin && !source.is_primary && (
+                  {isAdmin && !source.is_primary && !lot.display_publication_ids?.includes(source.processed_lot_id) && (
                     <button
                       className="mapSplitButton"
                       onClick={() => onSplit(source.processed_lot_id)}
@@ -1092,6 +1096,7 @@ export function MapView({
   const [showCadastre, setShowCadastre] = React.useState(true);
   const [selectedLotId, setSelectedLotId] = React.useState<number | null>(null);
   const [coincidentLotIds, setCoincidentLotIds] = React.useState<number[]>([]);
+  const [selectedPublicationIds, setSelectedPublicationIds] = React.useState<number[]>([]);
   const [coincidentPreviews, setCoincidentPreviews] = React.useState<MapTileFeature[]>([]);
   const [filters, setFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [appliedFilters, setAppliedFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
@@ -1251,7 +1256,11 @@ export function MapView({
     setDetailLoading(true);
     setDetailError("");
     let cancelled = false;
-    fetchMapLotDetail(selectedLotId)
+    Promise.all([
+      fetchMapLotDetail(selectedLotId),
+      Promise.allSettled(selectedPublicationIds.filter(id => id !== selectedLotId).map(id => fetchMapLotDetail(id))),
+    ])
+      .then(([primary, copies]) => publicationSources(primary, copies.flatMap(item => item.status === "fulfilled" ? [item.value] : [])))
       .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
       .catch((err) => {
         if (!cancelled)
@@ -1265,7 +1274,7 @@ export function MapView({
       })
       .finally(() => { if (!cancelled) setDetailLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedLotId]);
+  }, [selectedLotId, selectedPublicationIds]);
   React.useEffect(() => {
     Promise.all([fetchRegions(), fetchCurrentUser()])
       .then(([values, user]) => {
@@ -1513,6 +1522,10 @@ export function MapView({
 
   const selectLot = React.useCallback(
     (lotId: number, preview?: MapTileFeature | null) => {
+      const pointPreview = preview ?? coincidentPreviews.find(item => Number(item.id) === lotId);
+      setSelectedPublicationIds(pointPreview?.publication_ids || []);
+      if (!coincidentLotIds.includes(lotId)) { setCoincidentLotIds([]); setCoincidentPreviews([]); }
+      setSelectedLot(null);
       setCadSearch(null);
       setCad(null);
       setCadDetailsOpen(false);
@@ -1525,9 +1538,9 @@ export function MapView({
       }
       setSelectedLotId(lotId);
     },
-    [coincidentPreviews, lots],
+    [coincidentLotIds, coincidentPreviews, lots],
   );
-  const coincidentLots = coincidentLotIds
+  const coincidentLots = (selectedLotId == null || coincidentLotIds.includes(selectedLotId) ? coincidentLotIds : [])
     .map((id) => {
       const lot = lots.find((item) => item.id === id) || coincidentPreviews.find((item) => Number(item.id) === id);
       return { ...lot, id, title: lot?.title || `Лот №${id}`, review_status: reviewOverrides.current.get(id) ?? lot?.review_status };
@@ -1743,7 +1756,7 @@ export function MapView({
           onSelect={qaMode ? (id) => qa.setQaSelected(id) : selectLot}
           onClusterSelect={(ids, previews) => {
             if (qaMode) qa.setQaSelected(ids[0] ?? null);
-            else { setCoincidentLotIds(Array.from(new Set(ids))); setCoincidentPreviews(previews); setSelectedLotId(null); }
+            else { setSelectedLot(null); setSelectedPublicationIds([]); setCoincidentLotIds(Array.from(new Set(ids))); setCoincidentPreviews(previews); setSelectedLotId(null); }
           }}
           onViewport={qaMode ? () => undefined : handleViewport}
           onRendered={(durationMs, count) => {

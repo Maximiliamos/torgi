@@ -1,4 +1,5 @@
 export type MapLot = {
+  display_publication_ids?: number[];
   id: number;
   external_id: string;
   title: string;
