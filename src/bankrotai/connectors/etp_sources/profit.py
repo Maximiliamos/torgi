@@ -27,7 +27,7 @@ def _amount(text):
 
 
 def _periods(soup, start, deadline):
-    periods = []
+    periods: list[dict[str, str | float]] = []
     previous = start
     for table in soup.select("table"):
         labels = [_clean(x.get_text(" ", strip=True)) for x in table.select("th")]
@@ -61,7 +61,7 @@ def parse_profit(profile, content, url, external_id):
     if (canonical != [url] or not match or external_id != "etp-profit.ru:" + "-".join(match.groups())
             or "(МСК)" not in soup.get_text(" ", strip=True)):
         raise SourceSchemaError("Profit lot identity or time zone mismatch")
-    fields = {}
+    fields: dict[str, str] = {}
     for row in soup.select(".table_row"):
         cells = row.find_all("div", recursive=False)
         if len(cells) == 2:
