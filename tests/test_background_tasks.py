@@ -357,7 +357,8 @@ def test_scheduled_incremental_persists_preflight_and_continues_on_one_source_fa
         run_id = "scheduled-incremental"
         trigger_type = "scheduled_incr"
 
-        def prepare(self, *, global_network_blocked, resolve_specs, required_sources, preflight_runner):
+        def prepare(self, *, global_network_blocked, resolve_specs, required_sources, preflight_runner, allow_partial_cohort=False):
+            assert allow_partial_cohort is True
             assert global_network_blocked() is False
             specs = resolve_specs()
             assert {x.source_id for x in specs} == set(required_sources)

@@ -22,6 +22,11 @@ SEVEN_SOURCE_IDS = frozenset({
 SCHEDULED_SOURCE_IDS = SEVEN_SOURCE_IDS | frozenset(ADDITIONAL_ETP_SOURCE_IDS) | {"fedresurs.ru"}
 
 
+def required_scheduled_source_ids(paused: Callable[[str], bool]) -> frozenset[str]:
+    """Owner-paused sources are outside the requested scheduled cohort."""
+    return frozenset(source for source in SCHEDULED_SOURCE_IDS if not paused(source))
+
+
 def production_scheduled_specs() -> tuple[Any, ...]:
     specs = tuple(spec for spec in default_source_specs() if str(spec.source_id) in SCHEDULED_SOURCE_IDS)
     observed = [str(spec.source_id) for spec in specs]
