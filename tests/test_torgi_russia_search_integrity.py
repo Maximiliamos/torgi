@@ -51,6 +51,34 @@ class FakeResponse:
         return None
 
 
+def test_search_preserves_explicit_lot_clocks_before_enrichment():
+    rows = [
+        {"id": 11, "title": "Дом", "begin_offer_time": "2027-01-21 10:30:00",
+         "stages": {"begin_bid_time": "2026-12-10 09:00:00", "end_bid_time": "2027-01-19 18:00:00"}},
+        {"id": 12, "title": "Здание", "days_remaining": 5, "begin_offer_time": ""},
+        {"id": 13, "title": "Склад", "stages": {
+            "begin_bid_time": "2026-12-10 09:00:00", "end_bid_time": "2026-12-09 18:00:00"}},
+    ]
+    first, empty, inverted = TorgiRussiaClient.parse_search_payload({"data": rows})
+    assert first.application_start_at.isoformat() == "2026-12-10T09:00:00"
+    assert first.application_deadline.isoformat() == "2027-01-19T18:00:00"
+    assert first.auction_at.isoformat() == "2027-01-21T10:30:00"
+    assert first.auction_timezone == "Europe/Moscow"
+    assert empty.auction_at is empty.application_deadline is empty.application_start_at is None
+    assert inverted.application_start_at is inverted.application_deadline is None
+
+
+def test_detail_conflict_cannot_be_filled_from_search(monkeypatch):
+    row = {"id": 11, "title": "Дом", "begin_offer_time": "2027-01-21 10:30:00"}
+    lot, = TorgiRussiaClient.parse_search_payload({"data": [row]})
+    html = html_with_detail_lot(row).replace(
+        "</main>", '<div class="lot-data__text"><span>Дата аукциона:</span> 22.01.2027 10:30</div></main>'
+    )
+    connector = TorgiRussiaConnector()
+    monkeypatch.setattr(connector.client, "fetch_lot_page", lambda _: (html, lot.lot_url))
+    assert asyncio.run(connector.enrich_lot(lot)).auction_at is None
+
+
 class FakeSession:
     def __init__(self, html):
         self.headers = {}

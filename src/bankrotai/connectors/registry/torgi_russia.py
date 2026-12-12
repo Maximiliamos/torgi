@@ -110,13 +110,15 @@ class TorgiRussiaConnector(AuctionConnector):
             if detail.cadastral_numbers
             else lot.cadastral_number
         )
-        lot.application_start_at = (
-            detail.application_start_at or lot.application_start_at
-        )
-        lot.application_deadline = (
-            detail.application_deadline or lot.application_deadline
-        )
-        lot.auction_at = detail.auction_at or lot.auction_at
+        # A conflicting primary timeline must not silently fall back to
+        # potentially older listing clocks.
+        for field in ("application_start_at", "application_deadline", "auction_at"):
+            value = None if field in detail.date_conflicts else getattr(detail, field) or getattr(lot, field)
+            setattr(lot, field, value)
+        if (lot.application_start_at and lot.application_deadline
+                and lot.application_start_at > lot.application_deadline):
+            lot.application_start_at = lot.application_deadline = None
+            raw["application_start_at"] = raw["application_deadline"] = None
         if detail.auction_status not in {None, "", "unknown"}:
             lot.auction_status = detail.auction_status
         lot.procedure_number = detail.procedure_number or lot.procedure_number

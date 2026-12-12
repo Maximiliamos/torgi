@@ -58,6 +58,7 @@ class RuntimeMapIndex:
 
 
 _runtime_lock = RLock()
+_build_lock = RLock()
 _runtime_index: RuntimeMapIndex | None = None
 _warming_versions: set[str] = set()
 
@@ -144,8 +145,8 @@ def _dataset_points(session: Session, dataset: MapDataset) -> list[RuntimePoint]
         select(MapTile.payload_json).where(
             MapTile.dataset_id == dataset.id,
             MapTile.z == POINT_ZOOM,
-        )
-    ).all()
+        ).execution_options(yield_per=512)
+    )
 
     for payload in payloads:
         value = payload if isinstance(payload, dict) else {}
@@ -199,7 +200,7 @@ def _dataset_points(session: Session, dataset: MapDataset) -> list[RuntimePoint]
     sources_by_root: dict[int, set[str]] = defaultdict(set)
     for lot_id, duplicate_of_id, source_system, is_archived in session.execute(
         select(ProcessedLot.id, ProcessedLot.duplicate_of_id,
-               ProcessedLot.source_system, ProcessedLot.is_archived)
+               ProcessedLot.source_system, ProcessedLot.is_archived).execution_options(yield_per=4096)
     ):
         root_id = duplicate_of_id if duplicate_of_id is not None else lot_id
         if root_id in points_by_id and source_system and not is_archived:
@@ -245,7 +246,9 @@ def get_runtime_index(
     version: str,
 ) -> RuntimeMapIndex:
     global _runtime_index
-    with _runtime_lock:
+    # Serialize builders only. The descriptor endpoint must be able to check
+    # warmup state while a cold build reads the entire published dataset.
+    with _build_lock:
         if _runtime_index is not None and _runtime_index.version == version:
             return _runtime_index
 
@@ -261,7 +264,8 @@ def get_runtime_index(
                 raise LookupError("Map dataset not found")
             built = build_runtime_index(session, dataset)
 
-        _runtime_index = built
+        with _runtime_lock:
+            _runtime_index = built
         logger.info(
             "Map runtime index ready: version=%s points=%s",
             built.version,

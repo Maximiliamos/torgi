@@ -68,6 +68,7 @@ class TorgiRussiaDetails:
     auction_at: datetime | None = None
     detail_identity_verified: bool = False
     detail_external_id: str | None = None
+    date_conflicts: set[str] = field(default_factory=set)
 
     def as_dict(self) -> dict:
         return {
@@ -645,6 +646,14 @@ class TorgiRussiaClient:
             lot_url = urljoin(BASE_URL, f"/lot/{external_id}")
             start_price = parse_money(str(item.get("start_price") or ""))
             current_price = parse_money(str(item.get("current_price") or ""))
+            # The catalogue is itself lot-scoped. Preserve explicit clocks
+            # even if enrichment is skipped, delayed or unavailable.
+            stage_fields = detail_stage_fields(item)
+            start = parse_detail_datetime(stage_fields["application_start_at"])
+            deadline = parse_detail_datetime(stage_fields["application_deadline"])
+            auction = parse_detail_datetime(stage_fields["auction_at"])
+            if start and deadline and start > deadline:
+                start = deadline = None
             trade_type_value = item.get("trade_type") or item.get("trade_type_title")
             if isinstance(trade_type_value, dict):
                 auction_type = str(
@@ -673,6 +682,10 @@ class TorgiRussiaClient:
                     current_price=current_price,
                     auction_status=public_auction_status(status, history_only=history_only),
                     auction_type=auction_type,
+                    application_start_at=start,
+                    application_deadline=deadline,
+                    auction_at=auction,
+                    auction_timezone="Europe/Moscow" if start or deadline or auction else None,
                     lot_url=lot_url,
                     source_url=lot_url,
                     detail_level="search",
