@@ -1,4 +1,4 @@
-export type MapReview = { id: number; review_status: string | null };
+export type MapReview = { id: number; review_status: string | null; inactive?: boolean };
 
 /** Personal data stays in this map instance; public tile caches stay anonymous. */
 export class MapReviewOverlay {
@@ -17,17 +17,17 @@ export class MapReviewOverlay {
   commit(items: MapReview[]) {
     for (const item of items) {
       this.saved.set(item.id, item);
-      this.cache.set(item.id, { item, at: this.now() });
+      const previous = this.cache.get(item.id);
+      this.cache.set(item.id, { item: { ...previous?.item, review_status: item.review_status, id: item.id }, at: previous?.at ?? this.now() });
     }
   }
 
   request(ids: number[]) {
     const cached: MapReview[] = [];
     for (const id of new Set(ids)) {
-      const saved = this.saved.get(id);
       const entry = this.cache.get(id);
-      if (saved || (entry && this.now() - entry.at < 30_000)) {
-        cached.push(saved || entry!.item);
+      if (entry && this.now() - entry.at < 30_000) {
+        cached.push(entry.item);
       } else if (!this.queued.has(id)) {
         this.pending.add(id);
         this.queued.add(id);
@@ -50,7 +50,10 @@ export class MapReviewOverlay {
         try {
           const response = await this.load(ids);
           const requested = new Set(ids);
-          const items = response.items.filter(item => requested.has(item.id)).map(item => this.saved.get(item.id) || item);
+          const items = response.items.filter(item => requested.has(item.id)).map(item => {
+            const saved = this.saved.get(item.id);
+            return saved ? { ...item, review_status: saved.review_status } : item;
+          });
           items.forEach(item => this.cache.set(item.id, { item, at: this.now() }));
           this.publish(items);
         } catch {
