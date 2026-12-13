@@ -737,7 +737,7 @@ export const fetchMapLots = (query: MapViewportQuery = {}) =>
 export const fetchMapLotDetail = (lotId: number) =>
   requestJson<MapLot>(`/api/map/lots/${lotId}`);
 export const fetchMapReviewStatuses = (ids: number[]) =>
-  requestJson<{ items: Array<{ id: number; review_status: string | null }> }>(
+  requestJson<{ items: Array<{ id: number; review_status: string | null; inactive?: boolean }> }>(
     "/api/map/review-statuses",
     { ids: ids.join(",") },
     { cache: "no-store" },

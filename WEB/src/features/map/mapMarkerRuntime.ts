@@ -3,6 +3,7 @@
 export const MAP_MARKER_RUNTIME = String.raw`
 const savedReviews = new Map(), markerImages = new Map(), tilePayloads = new Map(), renderedMarkers = new Map(), legacyRenderedMarkers = new Map();
 const publicationGroups = new Map(), inspectedPoints = new Set();
+const inactiveLotIds = new Set();
 let markerFrame = null, lastDirectSignature = '';
 function ended(l) { return l.is_archived || ['closed', 'completed', 'cancelled', 'canceled', 'failed', 'annulled', 'archive', 'archived'].includes(String(l.status || '').toLowerCase()); }
 function reviewed(l) { const status = savedReviews.get(Number(l.id)); return status === undefined ? l : { ...l, review_status: status }; }
@@ -22,7 +23,7 @@ function groupedFeatures(features) { const ordinary = [], points = new Map(), se
         ordinary.push(raw);
         continue;
     }
-    if (seen.has(lot.id))
+    if (inactiveLotIds.has(Number(lot.id)) || seen.has(lot.id))
         continue;
     seen.add(lot.id);
     const key = lot.lat.toFixed(6) + ',' + lot.lon.toFixed(6);
@@ -192,6 +193,8 @@ else
 function applyReviewStatuses(items) { if (!Array.isArray(items))
     return; for (const item of items) {
     const id = Number(item?.id);
+    if (item.inactive === true) inactiveLotIds.add(id);
+    else inactiveLotIds.delete(id);
     if (savedReviews.has(id))
         continue;
     const lot = tileLots.get(id);
@@ -201,7 +204,7 @@ function applyReviewStatuses(items) { if (!Array.isArray(items))
         for (const f of payload)
             if (Number(f.id) === id && f.properties?.kind === 'lot')
                 f.properties = { ...f.properties, review_status: item.review_status ?? null };
-} scheduleMarkers(); }
+} if (mode === 'legacy') renderLots(); else scheduleMarkers(); }
 `;
 
 export const MAP_SELECTION_SCRIPT = String.raw`

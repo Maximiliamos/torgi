@@ -38,7 +38,7 @@ function engine() {
   const api = context.engine as {
     installDirectPayload: (key: string, value: unknown) => void;
     updateTileReview: (id: number, status: string) => void;
-    applyReviewStatuses: (values: Array<{ id: number; review_status: string | null }>) => void;
+    applyReviewStatuses: (values: Array<{ id: number; review_status: string | null; inactive?: boolean }>) => void;
     commitReviewStatuses: (values: Array<{ id: number; review_status: string }>) => void;
     updateSelection: (id: number | null, focus?: boolean) => void;
     clearTileMarkers: () => void;
@@ -57,6 +57,17 @@ function engine() {
 }
 
 describe("map marker state and coincident publications", () => {
+  it("removes a closed publication without hiding an active neighbor or losing its saved review", () => {
+    const e = engine();
+    e.install("a", [lot(1), lot(2)]); e.flush();
+    e.commitReviewStatuses([{ id: 1, review_status: "approved" }]);
+    e.applyReviewStatuses([{ id: 1, review_status: null, inactive: true }]); e.flush();
+    expect([...e.objects.keys()]).toEqual([2]);
+    e.removeTile("a"); e.install("a", [lot(1)]); e.flush();
+    expect(e.objects.size).toBe(0);
+    e.applyReviewStatuses([{ id: 1, review_status: null }]); e.flush();
+    expect(e.image(1)).toContain("#169b72");
+  });
   it("centers a selected direct marker using tile coordinates without a legacy list", () => {
     const e = engine(); e.install("a", [lot(1)]); e.flush();
     e.updateSelection(1, true); e.flush();

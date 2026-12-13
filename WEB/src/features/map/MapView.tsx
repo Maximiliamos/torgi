@@ -654,6 +654,8 @@ function YandexDesktopMap({
       }
       if (event.data?.type === "bankrotai-request-tiles")
         void fulfillDirectTileRequest(event.data as Record<string, unknown>);
+      if (event.data?.type === "bankrotai-visible-lots" && Array.isArray(event.data.ids))
+        reviewOverlay.request(event.data.ids.filter((id: unknown) => Number.isSafeInteger(id)));
       if (event.data?.type === "bankrotai-cluster-select")
         onClusterSelect(
           Array.isArray(event.data.lotIds)
@@ -671,7 +673,7 @@ function YandexDesktopMap({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError, publicationResolver]);
+  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError, publicationResolver, reviewOverlay]);
 
   React.useEffect(() => {
     if (readyRevision) postCommand("replace-lots", { lots });
@@ -743,6 +745,11 @@ function scheduleViewport(){clearTimeout(viewportTimer);viewportTimer=setTimeout
 function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='set-publication-groups'){applyPublicationGroups(data.groups);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
 window.addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;command(event.data);});
 function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl']});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
+window.setInterval(() => {
+  if (!map || document.hidden) return;
+  const ids = mode === 'legacy' ? lots.map(l => Number(l.id)) : [...tileLots.keys()];
+  if (ids.length) send('bankrotai-visible-lots', {ids});
+}, 60000);
 if(window.ymaps){ymaps.ready(init);}else{document.getElementById('hint').textContent='Яндекс.Карты недоступны. Проверьте сеть или блокировщик.';}
 </script></body></html>`,
     [channel, yandexMapsUrl],

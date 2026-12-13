@@ -28,4 +28,17 @@ describe("personal map review overlay", () => {
     expect(new Set(requested).size).toBe(601);
     expect(load.mock.calls.every(([ids]) => ids.length <= 500)).toBe(true);
   });
+
+  it("refreshes lifecycle even when a review was saved locally", async () => {
+    let now = 0;
+    const publish = vi.fn();
+    const load = vi.fn(async () => ({ items: [{ id: 1, inactive: true, review_status: null }] }));
+    const overlay = new MapReviewOverlay(load, publish, () => now);
+    overlay.commit([{ id: 1, review_status: "approved" }]);
+    now = 60_000;
+    overlay.request([1]);
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledWith(
+      [{ id: 1, inactive: true, review_status: "approved" }],
+    ));
+  });
 });

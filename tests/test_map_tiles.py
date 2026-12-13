@@ -819,6 +819,13 @@ def test_legacy_tile_api_remains_private_while_yandex_tiles_are_public_immutable
     assert review_overlay.status_code == 200
     assert review_overlay.headers["cache-control"] == "private, max-age=5"
     assert review_overlay.json() == {"items": [{"id": 1, "review_status": None}]}
+    with factory.begin() as session:
+        session.get(ProcessedLot, 1).is_archived = True
+    assert client.get("/api/map/review-statuses?ids=1").json() == {
+        "items": [{"id": 1, "review_status": None, "inactive": True}]
+    }
+    with factory.begin() as session:
+        session.get(ProcessedLot, 1).is_archived = False
 
     current = client.get("/api/map/datasets/current")
     assert current.status_code == 200

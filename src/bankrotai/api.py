@@ -1887,6 +1887,7 @@ def get_current_map_dataset(request: Request):
 
 @app.get("/api/map/review-statuses")
 def get_map_review_statuses(ids: str = Query(..., min_length=1, max_length=6000)):
+    from bankrotai.services.map_lifecycle import active_map_condition
     parsed: list[int] = []
     seen: set[int] = set()
     for raw in ids.split(","):
@@ -1906,14 +1907,15 @@ def get_map_review_statuses(ids: str = Query(..., min_length=1, max_length=6000)
         return JSONResponse({"items": []}, headers={"Cache-Control": "private, max-age=5"})
     with read_session_scope() as session:
         rows = session.execute(
-            select(ProcessedLot.id, ProcessedLot.review_status)
+            select(ProcessedLot.id, ProcessedLot.review_status, active_map_condition().label("active"))
             .where(ProcessedLot.id.in_(parsed))
         ).all()
-    by_id = {int(row.id): row.review_status for row in rows}
+    by_id = {int(row.id): row for row in rows}
     return JSONResponse(
         {
             "items": [
-                {"id": lot_id, "review_status": by_id.get(lot_id)}
+                {"id": lot_id, "review_status": by_id[lot_id].review_status,
+                 **({} if by_id[lot_id].active else {"inactive": True})}
                 for lot_id in parsed
                 if lot_id in by_id
             ]
