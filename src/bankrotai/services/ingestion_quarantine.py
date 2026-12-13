@@ -98,10 +98,19 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
 
 def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) -> bool:
     """Only known content errors qualify. Identity and network failures remain fatal."""
-    if result.source_system != "aukcioncenter.ru" or not isinstance(exc, ValueError):
-        return False
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+
     reason = str(exc)
-    if reason not in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class"}:
+    isolated_content = (
+        result.source_system == "aukcioncenter.ru" and isinstance(exc, ValueError)
+        and reason in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class"}
+    )
+    price_disagreement = (
+        result.source_system == "arbbitlot.ru" and isinstance(exc, SourceSchemaError)
+        and reason in {"arbbitlot_catalogue_detail_start_price_mismatch",
+                       "arbbitlot_catalogue_detail_current_price_mismatch"}
+    )
+    if not (isolated_content or price_disagreement):
         return False
     merge_page_quarantine(result, {
         "quarantined_records": 1,

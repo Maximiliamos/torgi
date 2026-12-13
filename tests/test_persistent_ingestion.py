@@ -2158,22 +2158,27 @@ def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_
         assert (p.start_price, p.current_price, p.review_status, p.rating) == (45900, 45900, 'approved', 7.5)
 
 
-@pytest.mark.parametrize("reason, expected", [
-    ("aukcioncenter_inner_lot_payload_too_short", "partial"),
-    ("aukcioncenter_detail_mixed_asset_class", "partial"),
-    ("aukcioncenter_detail_identity_mismatch", "failed"),
+@pytest.mark.parametrize("source_id_value, reason, expected", [
+    ("aukcioncenter.ru", "aukcioncenter_inner_lot_payload_too_short", "partial"),
+    ("aukcioncenter.ru", "aukcioncenter_detail_mixed_asset_class", "partial"),
+    ("aukcioncenter.ru", "aukcioncenter_detail_identity_mismatch", "failed"),
+    ("arbbitlot.ru", "arbbitlot_catalogue_detail_start_price_mismatch", "partial"),
+    ("arbbitlot.ru", "arbbitlot_catalogue_detail_current_price_mismatch", "partial"),
+    ("arbbitlot.ru", "arbbitlot_catalogue_detail_lot_number_mismatch", "failed"),
 ])
-def test_auctioncenter_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, reason, expected):
+def test_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, source_id_value, reason, expected):
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+
     class DetailConnector(FakeConnector):
-        source_id = "aukcioncenter.ru"
+        source_id = source_id_value
         capabilities = frozenset({"search", "detail_enrichment"})
 
         async def enrich_lot(self, candidate):
             if candidate.external_id.endswith(":1"):
-                raise ValueError(reason)
+                raise SourceSchemaError(reason) if self.source_id == "arbbitlot.ru" else ValueError(reason)
             candidate.raw_data = {"detail_enrichment_status": "success"}
 
-    items = [lot(f"aukcioncenter.ru:103550011:{n}") for n in (1, 2)]
+    items = [lot(f"{source_id_value}:103550011:{n}") for n in (1, 2)]
     for item in items:
         item.source_system = DetailConnector.source_id
     connector = DetailConnector([[items[0]], [items[1]]])
