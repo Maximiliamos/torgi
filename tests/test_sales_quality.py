@@ -38,5 +38,24 @@ def test_last_complete_is_independent_of_current_progress():
         session.flush()
         row = next(r for r in sales_quality(session)["items"] if r["source"] == "bidexpert.ru")
         assert row["last_complete"] == now
+        assert not row["complete"]
         assert row["added"] == 7
         assert row["status"] == "running"
+
+
+def test_success_does_not_imply_full_catalogue():
+    with sessions()() as session:
+        session.add(LotSyncRun(id="nation", trigger_type="scheduled_incr", status="success"))
+        session.flush()
+        for source, full, quarantined in (("torgi.gov.ru", True, 0), ("torgi-russia.ru", False, 0),
+                                         ("bidexpert.ru", True, 1)):
+            session.add(LotSyncSourceRun(sync_run_id="nation", source_system=source, status="success",
+                                         complete_source_run=full, checkpoint_json={
+                                             "items_rejected": 42, "quarantined_records": quarantined}))
+        session.flush()
+        items = {r["source"]: r for r in sales_quality(session)["items"]}
+        assert items["torgi.gov.ru"]["complete"]
+        assert items["torgi.gov.ru"]["rejected"] == 42
+        assert not items["torgi-russia.ru"]["complete"]
+        assert not items["bidexpert.ru"]["complete"]
+        assert items["bidexpert.ru"]["quarantined"] == 1

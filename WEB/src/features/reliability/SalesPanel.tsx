@@ -14,7 +14,7 @@ const metrics: Array<[keyof SaleCounts, string]> = [
   ["price_missing", "Нет положительной начальной цены"], ["cadastre_missing", "Нет кадастрового номера"],
   ["offer", "Публичные предложения"], ["inverted", "Обратный интервал"],
 ];
-const columns = [["source", "Площадка"], ...metrics, ["status", "Загрузка"], ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
+const columns = [["source", "Площадка"], ["status", "Загрузка"], ["coverage", "Полнота прохода"], ...metrics, ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["rejected", "Отсеяно"], ["quarantined", "В карантине"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "coverage" | "rejected" | "quarantined" | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
 type Key = typeof columns[number][0];
 const number = new Intl.NumberFormat("ru-RU");
 const labels: Record<string, string> = {
@@ -24,6 +24,8 @@ const labels: Record<string, string> = {
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
 function value(row: Item, key: Key) {
+  if (key === "coverage") return row.complete ? "Подтверждена" : row.status === "running" ? "Проверяется" : "Не подтверждена";
+  if (key === "rejected" || key === "quarantined") return row[key] ?? null;
   if (key === "status") return labels[row.status] || "Нет данных";
   if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;
   if (key === "pages" || key === "added" || key === "source" || key === "errors" || key === "seen") return row[key];
@@ -41,8 +43,16 @@ function download(rows: Item[]) {
 export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; sources: ReliabilitySource[] }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const [section, setSection] = useState("summary");
   const [sort, setSort] = useState<{ key: Key; asc: boolean }>({ key: "active", asc: false });
   if (!snapshot) return null;
+  const visible = columns.filter(([key]) => {
+    if (section === "all" || key === "source") return true;
+    if (section === "load") return !metrics.some(([metric]) => metric === key);
+    if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "cadastre_missing"].includes(key);
+    if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "inverted"].includes(key);
+    return ["active", "status", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing"].includes(key);
+  });
   const registry = new Map(sources.map(s => [s.canonical_id, s]));
   const rows = snapshot.items.map(row => {
     const source = registry.get(row.source);
@@ -51,7 +61,10 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
   }).filter(row => {
     const name = registry.get(row.source)?.display_name_ru ?? "";
     if (!(row.source + " " + name).toLowerCase().includes(query.trim().toLowerCase())) return false;
-    if (filter === "bad") return trouble.has(row.status) || Boolean(row.errors);
+    if (filter === "full") return row.complete;
+    if (filter === "incomplete") return !row.complete;
+    if (filter === "running") return row.status === "running";
+    if (filter === "bad") return trouble.has(row.status) || Boolean(row.errors || row.quarantined);
     if (filter === "empty") return row.counts?.active === 0;
     if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted));
     return filter === "all" || Boolean(row.counts?.geo_missing);
@@ -70,6 +83,13 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Загрузка {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
     {snapshot.error ? <p role="alert">Не удалось обновить показатели. {snapshot.as_of ? "Показан предыдущий срез." : "Расчёт повторится автоматически."}</p>
       : snapshot.refreshing && <p role="status">Идёт фоновый расчёт. Показатели появятся автоматически.</p>}
+    <div className="sales-switch" aria-label="Ход общероссийской загрузки" role="group">
+      {([["full", "Полный проход", snapshot.items.filter(r => r.complete).length],
+         ["running", "В работе", snapshot.items.filter(r => r.status === "running").length],
+         ["incomplete", "Полнота не подтверждена", snapshot.items.filter(r => !r.complete).length]] as const)
+        .map(([id, title, count]) => <button key={id} type="button" aria-pressed={filter === id}
+          onClick={() => setFilter(filter === id ? "all" : id)}>{title} · {count}</button>)}
+    </div>
     <div className="sales-metrics">{metrics.slice(0, 5).map(([key, title]) =>
       <div key={key}><span>{title}</span><strong>{ready && rows.length ? number.format(rows.reduce((n,r) => n + (r.counts?.[key] ?? 0), 0)) : "—"}</strong></div>)}</div>
     <div className="rel-toolbar">
@@ -77,17 +97,26 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <label className="rel-sort"><select aria-label="Фильтр продаж" value={filter} onChange={e => setFilter(e.target.value)}>
         <option value="all">Все площадки</option><option value="dates">Проблемы с датами</option>
         <option value="geo">Нет координат</option><option value="empty">Нет продаж в срезе</option>
+        <option value="full">Полный проход</option><option value="running">В работе</option>
+        <option value="incomplete">Полнота не подтверждена</option>
         <option value="bad">Ошибки и ограничения</option>
       </select></label>
       <span aria-live="polite">Показано {rows.length} из {snapshot.items.length}</span>
     </div>
+    <div className="sales-switch" role="group" aria-label="Столбцы отчёта">
+      {[["summary","Сводка"],["load","Загрузка"],["dates","Даты"],["geo","География"],["all","Все столбцы"]].map(([id, title]) =>
+        <button key={id} type="button" aria-pressed={section === id} onClick={() => {
+          setSection(id);
+          setSort({ key: id === "load" ? "seen" : "active", asc: false });
+        }}>{title}</button>)}
+    </div>
     <div className="sales-table" tabIndex={0} role="region" aria-label="Показатели по площадкам">
-      <table><thead><tr>{columns.map(([key, title]) =>
+      <table><thead><tr>{visible.map(([key, title]) =>
         <th key={key} scope="col" aria-sort={sort.key !== key ? "none" : sort.asc ? "ascending" : "descending"}>
           <button type="button" onClick={() => setSort({key, asc: key === sort.key ? !sort.asc : key === "source" || key === "status"})}>{title}
           {sort.key === key && (sort.asc ? <ArrowUp size={13}/> : <ArrowDown size={13}/>)}</button>
         </th>)}</tr></thead>
-        <tbody>{rows.map(row => <tr key={row.source}>{columns.map(([key]) => {
+        <tbody>{rows.map(row => <tr key={row.source}>{visible.map(([key]) => {
           const v = value(row, key);
           return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : ""}>
             {typeof v === "number" ? number.format(v) : v ?? "—"}</td>;
@@ -95,6 +124,6 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       </table>
       {!rows.length && <p>Площадок с такими условиями нет.</p>}
     </div>
-    <p>Итоги по выбранным площадкам включают активные продажи без дублей. Пустая ячейка или прочерк означает отсутствие данных. Число просмотренных записей относится ко всем категориям последней загрузки и не подтверждает полноту охвата. Публичные предложения без отдельного аукциона не входят в число аукционов без даты.</p>
+    <p>Полный проход означает, что загрузчик подтвердил обход каталога без ошибок и карантина. В CSV входят все столбцы выбранных строк. Итоги по выбранным площадкам включают активные продажи без дублей. Пустая ячейка или прочерк означает отсутствие данных. Число просмотренных записей относится ко всем категориям последней загрузки и не подтверждает полноту охвата. Публичные предложения без отдельного аукциона не входят в число аукционов без даты.</p>
   </section>;
 }
