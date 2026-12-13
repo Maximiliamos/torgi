@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Text, cast, event, or_, select, update
+from sqlalchemy import Text, cast, event, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,6 +35,7 @@ from bankrotai.scrapers import (
     LotOnlineClient, TBankrotClient, TorgiGovClient, is_sale_real_estate_lot,
 )
 from bankrotai.services.trusted_time import trusted_utc_now
+from bankrotai.services.ingestion_recovery import fail_expired_runs
 from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
@@ -166,18 +167,7 @@ class NationwideIngestionService:
     def create_run(self, *, triggered_by: str | None, trigger_type: str, total_sources: int) -> str:
         now = utc_now()
         with self.session_factory() as session:
-            session.execute(
-                update(LotSyncRun)
-                .where(
-                    LotSyncRun.status.in_(("queued", "running")),
-                    (LotSyncRun.lease_expires_at.is_(None) | (LotSyncRun.lease_expires_at <= now)),
-                )
-                .values(
-                    status="failed",
-                    finished_at=now,
-                    error_message="Synchronization lease expired before a new run was created",
-                )
-            )
+            fail_expired_runs(session, now)
             active = session.scalar(
                 select(LotSyncRun)
                 .where(

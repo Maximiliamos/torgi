@@ -1428,10 +1428,16 @@ def test_expired_sync_run_is_failed_before_replacement(sessions) -> None:
                 id="expired",
                 trigger_type="manual",
                 status="running",
-                total_sources=1,
+                total_sources=3,
                 lease_expires_at=datetime(2000, 1, 1),
             )
         )
+        session.flush()
+        for state in ("queued", "running", "success"):
+            session.add(LotSyncSourceRun(
+                sync_run_id="expired", source_system=state, status=state,
+                items_seen=42, complete_source_run=state == "success",
+            ))
         session.commit()
 
     replacement = NationwideIngestionService(sessions).create_run(
@@ -1442,6 +1448,14 @@ def test_expired_sync_run_is_failed_before_replacement(sessions) -> None:
         expired = session.get(LotSyncRun, "expired")
         assert expired.status == "failed"
         assert expired.finished_at is not None
+        children = {s.source_system: s for s in session.scalars(select(LotSyncSourceRun))}
+        for state in ("queued", "running"):
+            assert children[state].status == "failed"
+            assert children[state].finished_at == expired.finished_at
+            assert children[state].items_seen == 42
+            assert not children[state].complete_source_run
+        assert children["success"].status == "success"
+        assert children["success"].complete_source_run
         assert session.get(LotSyncRun, replacement).status == "queued"
 
 
