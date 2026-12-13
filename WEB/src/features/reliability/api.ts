@@ -44,6 +44,7 @@ export type ReliabilitySource = SourceHealth & {
 };
 
 export type ReliabilitySourcesResponse = {
+  sales?: SalesSnapshot;
   generated_at: string;
   configured_total: number;
   scheduled_total?: number;
@@ -169,3 +170,15 @@ export const fetchReliabilitySummary = () =>
 
 export const fetchReliabilitySources = () =>
   requestJson<ReliabilitySourcesResponse>("/api/reliability/sources");
+
+export type SaleCounts = Record<"active" | "start_missing" | "end_missing" | "auction_missing" |
+  "unknown_no_clock" | "offer" | "geo_missing" | "input_missing" | "inverted" | "price_missing" |
+  "cadastre_missing" | "geo_no_match" | "geo_validation" | "geo_network" | "geo_terminal" | "geo_pending", number>;
+export type SalesSnapshot = {
+  as_of: string | null;
+  refreshing: boolean;
+  error: boolean;
+  run_at: string | null;
+  run_status: string | null;
+  items: Array<{ source: string; status: string; last_complete: string | null; pages: number | null; added: number | null; seen: number | null; errors: number | null; counts: SaleCounts | null }>;
+};

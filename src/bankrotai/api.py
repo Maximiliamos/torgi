@@ -2460,9 +2460,10 @@ def get_reliability_summary(response: Response):
 @app.get("/api/reliability/sources")
 def get_reliability_sources():
     from bankrotai.services.reliability import reliability_sources
+    from bankrotai.services.sales_quality import sales_quality
 
     with read_session_scope() as session:
-        return jsonable_encoder(reliability_sources(session))
+        return jsonable_encoder({**reliability_sources(session), "sales": sales_quality(session)})
 
 
 @app.get("/api/quality/operational", dependencies=[Depends(require_admin)])
