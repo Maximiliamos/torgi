@@ -97,7 +97,7 @@ def expected_locality_name(address: str | None) -> str:
 
 def nominatim_address_matches(
     item: dict, label: str, address: str, expected_locality: str | None,
-    expected_house: str | None, expected_street: str | None,
+    expected_house: str | None, expected_street: tuple[str, str] | None,
 ) -> bool:
     """Check provider evidence before ranking a geocoding candidate."""
     if expected_locality and not whole_locality_match(expected_locality, label):
