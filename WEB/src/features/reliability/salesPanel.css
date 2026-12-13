@@ -17,3 +17,8 @@
 .sales-table tr:hover td{background:#f3f8ff}
 .sales-table p{padding:10px}
 @media(max-width:600px){.sales-metrics{grid-template-columns:1fr 1fr}.sales-metrics>div:first-child{grid-column:span 2}.sales-table td,.sales-table th{font-size:12px;padding:8px;min-width:92px}.rel-sales .rel-search,.rel-sales .rel-sort{max-width:100%}}
+
+.sales-switch{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.sales-switch button{cursor:pointer;background:white;border:1px solid var(--rel-line);color:var(--rel-ink);padding:8px 12px;border-radius:8px;font:inherit;font-size:13px;font-weight:600}
+.sales-switch button:hover{border-color:var(--rel-blue)}
+.sales-switch button[aria-pressed=true]{color:white;background:#2257b8;border-color:#2257b8}

@@ -40,3 +40,18 @@ it("distinguishes an unfinished count from zero sales", () => {
   expect(screen.getByRole("status")).toBeTruthy();
   expect(screen.getByText("Скачать CSV")).toBeDisabled();
 });
+
+
+it("separates successful scans from confirmed full passes", () => {
+  const data = snapshot();
+  data.items[0].complete = true;
+  data.items.forEach(row => { row.status = "success"; });
+  render(<SalesPanel snapshot={data} sources={[]} />);
+  fireEvent.click(screen.getByText("Полнота не подтверждена · 1"));
+  expect(screen.queryByText("first.ru")).toBeNull();
+  expect(screen.getByText("second.ru")).toBeTruthy();
+  fireEvent.click(screen.getByText("Даты"));
+  expect(screen.getByText("Обратный интервал")).toBeTruthy();
+  fireEvent.click(screen.getByText("География"));
+  expect(screen.getByText("Ожидают сети")).toBeTruthy();
+});

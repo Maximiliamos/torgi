@@ -103,7 +103,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
     successes = dict(session.execute(
         select(history.source_system, func.max(history.finished_at))
         .join(LotSyncRun, LotSyncRun.id == history.sync_run_id)
-        .where(history.status == "success", history.complete_source_run.is_(True),
+        .where(history.status == "success", history.complete_source_run.is_(True), history.items_failed == 0,
                LotSyncRun.trigger_type.in_(("scheduled_incr", "scheduled_retry")))
         .group_by(history.source_system)
     ).all())
@@ -115,7 +115,10 @@ def sales_quality(session: Session) -> dict[str, Any]:
         progress = {r.source_system: r for r in session.execute(
             select(LotSyncSourceRun.source_system, LotSyncSourceRun.status,
                    LotSyncSourceRun.items_seen, LotSyncSourceRun.items_failed,
-                   LotSyncSourceRun.pages_scanned, LotSyncSourceRun.items_inserted)
+                   LotSyncSourceRun.pages_scanned, LotSyncSourceRun.items_inserted,
+                   LotSyncSourceRun.complete_source_run,
+                   LotSyncSourceRun.checkpoint_json["items_rejected"].as_integer().label("rejected"),
+                   LotSyncSourceRun.checkpoint_json["quarantined_records"].as_integer().label("quarantined"))
             .where(LotSyncSourceRun.sync_run_id == run.id))}
     if session.get_bind().dialect.name == "sqlite":
         snapshot, refreshing, error = scan(session), False, False
@@ -134,9 +137,14 @@ def sales_quality(session: Session) -> dict[str, Any]:
             status = "preflight_failed"
         if record:
             status = record.status
-            if run and run.status == "failed" and status in {"queued", "running"}:
+            if run and run.status not in {"queued", "running"} and status in {"queued", "running"}:
                 status = "interrupted"
+        complete = bool(record and status == "success" and record.complete_source_run
+                        and not record.items_failed and not record.quarantined)
         items.append({"source": source, "status": status,
+                      "complete": complete,
+                      "rejected": record.rejected if record else None,
+                      "quarantined": record.quarantined if record else None,
                       "last_complete": successes.get(source),
                       "pages": record.pages_scanned if record else None,
                       "added": record.items_inserted if record else None,

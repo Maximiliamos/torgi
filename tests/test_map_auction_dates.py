@@ -769,3 +769,16 @@ def test_date_waves_give_unvisited_sources_a_turn_before_recent_scans():
         session.commit()
     specs = date_refresh_specs(factory, sources=["bidexpert.ru", "utpl.ru"], include_unmapped=True)
     assert [spec.source_id for spec in specs] == ["utpl.ru", "bidexpert.ru"]
+
+
+def test_missing_start_precedes_complete_card_during_closure_refresh():
+    factory = sessions()
+    ids = mapped(factory, count=2)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows:
+            row.application_deadline = datetime(2026, 12, 15, 18)
+            row.auction_at = datetime(2026, 12, 16, 12)
+        rows[0].application_start_at = datetime(2026, 12, 1)
+        session.commit()
+        assert candidates(session, ids, rows[0].source_system, include_complete=True) == [rows[1].id, rows[0].id]

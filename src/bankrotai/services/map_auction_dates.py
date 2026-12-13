@@ -167,12 +167,13 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
         core_missing = needs_date_refresh(item)
-        if core_missing or source_auction_date(item, "application_start_at") is None or include_complete:
+        start_missing = source_auction_date(item, "application_start_at") is None
+        if core_missing or start_missing or include_complete:
             # Never-checked/oldest observations must advance across the whole
             # source. Otherwise persistent core gaps can starve application
             # starts and closure checks whenever their 12-hour retry expires.
             result.append((checked or datetime.min.replace(tzinfo=timezone.utc),
-                           0 if core_missing else 1, row.id))
+                           0 if core_missing else (1 if start_missing else 2), row.id))
     return [row_id for _, _, row_id in sorted(result)]
 
 
