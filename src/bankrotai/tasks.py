@@ -142,10 +142,9 @@ celery_app.conf.update(
         },
         "refresh-published-map-auction-dates": {
             "task": "bankrotai.tasks.refresh_map_auction_dates_task",
-            # Follow both 09:00/21:00 Moscow catalogue passes. The ingestion
-            # lease defers this job until the ordinary catalogue run is idle.
-            "schedule": crontab(hour="6,18", minute=30),
-            "options": {"expires": 21_600},
+            # Cheap durable due check, including after a long catalogue run or restart.
+            "schedule": 900.0, "kwargs": {"scheduled": True},
+            "options": {"expires": 840},
         },
         "probe-source-network-health": {
             "task": "bankrotai.tasks.probe_source_network_health_task",
@@ -1079,41 +1078,12 @@ def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
 @celery_app.task(bind=True, name="bankrotai.tasks.refresh_map_auction_dates_task",
                  soft_time_limit=3600, time_limit=3900)
 def refresh_map_auction_dates_task(self, sources: list[str] | None = None,
-                                 include_unmapped: bool = True) -> dict[str, Any]:
-    import asyncio
-    from bankrotai.services.map_auction_dates import MapAuctionDateRefresh, date_refresh_specs
-    if settings.api_read_only:
-        raise PermissionError("Auction date refresh requires the trusted write worker")
-    specs = date_refresh_specs(SessionLocal, sources=sources, include_unmapped=include_unmapped)
-    if not specs:
-        return {"status": "skipped", "reason": "no_active_publication_sources"}
-    service = MapAuctionDateRefresh(SessionLocal, include_unmapped=include_unmapped,
-                                    refresh_closures=True, refresh_geo_inputs=True)
-    try:
-        run_id = service.create_run(triggered_by="map_auction_dates", trigger_type="auction_dates",
-                                    total_sources=len(specs))
-    except SyncAlreadyRunningError as exc:
-        raise self.retry(exc=exc, countdown=300, max_retries=96)
-    result = asyncio.run(service.run(run_id, specs))
-    result["run_id"] = run_id
-    if result.get("closed_publications"):
-        try:
-            from redis import Redis
-            client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
-            try:
-                _mark_map_dirty(client)
-            finally:
-                client.close()
-            result["map_dataset_build"] = {"status": "dirty"}
-        except Exception as exc:
-            logger.exception("Could not mark map dirty after exact source closure refresh")
-            result["map_dataset_build"] = {"status": "schedule_failed", "error_type": type(exc).__name__}
-    more = result.get("more_sources") or []
-    if more:
-        continuation = refresh_map_auction_dates_task.apply_async(
-            kwargs={"sources": more, "include_unmapped": include_unmapped}, countdown=30)
-        result["continuation_task_id"] = str(continuation.id)
-    return result
+                                 include_unmapped: bool = True, scheduled: bool = False,
+                                 parent_run_id: str | None = None) -> dict[str, Any]:
+    from bankrotai.services.date_dispatch import run_date_refresh
+    return run_date_refresh(self, SessionLocal, settings, _mark_map_dirty, sources=sources,
+                            include_unmapped=include_unmapped, scheduled=scheduled,
+                            parent_run_id=parent_run_id)
 
 
 @celery_app.task(

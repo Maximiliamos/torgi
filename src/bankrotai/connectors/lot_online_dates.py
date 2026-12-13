@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 
-PRIMARY_HOSTS = frozenset({"privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
+PRIMARY_HOSTS = frozenset({"arrested.lot-online.ru", "privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
 
 
 def checked_primary_url(url: str) -> tuple[str, str] | None:

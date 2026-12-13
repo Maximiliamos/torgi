@@ -129,3 +129,37 @@ def test_product_text_with_conflicting_application_start_labels_stays_unverified
     )
     assert fields["application_start_at"] is None
     assert fields["application_deadline"] == datetime(2026, 10, 21, 9, 0)
+
+
+def test_arrested_primary_dates_are_owned_and_checked_for_conflicts():
+    from bankrotai.connectors.lot_online import LotOnlineClientError
+    primary = URL.replace("privatization.", "arrested.")
+    catalogue = f"""<form name="product_form_111"><input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Квартира</h1>
+      <dl><div><dt>Окончание приема заявок</dt><dd>25.01.2027 17:00</dd></div></dl>
+      <a href="{primary}">Код лота</a></form>""".encode()
+    url = "https://catalog.lot-online.ru/lot/111"
+
+    class Session:
+        headers = {}
+        content = page()
+
+        def get(self, target, **kwargs):
+            assert target in {url, primary}
+            if target == primary:
+                assert kwargs["allow_redirects"] is False
+            return SimpleNamespace(status_code=200, url=target, content=catalogue if target == url else self.content,
+                                   raise_for_status=lambda: None)
+
+    session = Session()
+    client = LotOnlineClient(session=session)
+    fields = client.fetch_detail_fields(url, expected_external_id="lot-online:111")
+    assert fields["primary_auction_identity_verified"]
+    assert fields["application_start_at"] == datetime(2026, 7, 31, 17)
+    assert fields["auction_at"] == datetime(2027, 1, 28, 10)
+    session.content = page("999")
+    with pytest.raises(ValueError, match="identity"):
+        client.fetch_detail_fields(url, expected_external_id="lot-online:111")
+    session.content = page().replace(b"25/01", b"26/01")
+    with pytest.raises(LotOnlineClientError, match="conflict"):
+        client.fetch_detail_fields(url, expected_external_id="lot-online:111")
