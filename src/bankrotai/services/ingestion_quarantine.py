@@ -94,3 +94,18 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
             f"{result.source_system} has systemic malformed normalized records; "
             f"quarantined={result.quarantined_records}"
         )
+
+
+def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) -> bool:
+    """Only known content errors qualify. Identity and network failures remain fatal."""
+    if result.source_system != "aukcioncenter.ru" or not isinstance(exc, ValueError):
+        return False
+    reason = str(exc)
+    if reason not in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class"}:
+        return False
+    merge_page_quarantine(result, {
+        "quarantined_records": 1,
+        "quarantine_reasons": {reason: 1},
+        "quarantine_samples": [quarantine_sample(lot, reason=reason)],
+    })
+    return True
