@@ -45,7 +45,7 @@ from bankrotai.services.fedresurs_access import prior_checkpoint, ensure_automat
 from bankrotai.services.ingestion_concurrency import run_bounded_sources, run_serialized_reconciliation
 from bankrotai.services.ingestion_quarantine import (
     MAX_QUARANTINED_RECORDS_PER_PAGE, enforce_source_quarantine_limit,
-    merge_page_quarantine, partition_normalized_lots, quarantine_sample,
+    merge_page_quarantine, partition_normalized_lots, quarantine_detail_error,
 )
 from bankrotai.services.ingestion_incremental import (
     apply_page_metadata, checkpoint_payload, mark_reused_rows,
@@ -749,17 +749,8 @@ class NationwideIngestionService:
                         current_raw["detail_enrichment_status"] = "failed"
                         if getattr(getattr(exc, "response", None), "status_code", None) in {401, 403, 429}:
                             provider_refused.set()
-                        # Only isolated content errors qualify. Identity changes,
-                        # access failures and malformed responses remain fatal.
-                        if (result.source_system == "aukcioncenter.ru" and isinstance(exc, ValueError)
-                                and str(exc) in {"aukcioncenter_inner_lot_payload_too_short",
-                                                 "aukcioncenter_detail_mixed_asset_class"}):
+                        if quarantine_detail_error(result, lot, exc):
                             lot.raw_data = current_raw
-                            merge_page_quarantine(result, {
-                                "quarantined_records": 1,
-                                "quarantine_reasons": {str(exc): 1},
-                                "quarantine_samples": [quarantine_sample(lot, reason=str(exc))],
-                            })
                             return
                         if result.source_system != "nistp.ru" or not isinstance(exc, ValueError):
                             result.items_failed += 1
