@@ -110,7 +110,11 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
         and reason in {"arbbitlot_catalogue_detail_start_price_mismatch",
                        "arbbitlot_catalogue_detail_current_price_mismatch"}
     )
-    if not (isolated_content or price_disagreement):
+    incomplete_offer = (
+        result.source_system == "etp-profit.ru" and isinstance(exc, SourceSchemaError)
+        and reason == "Missing or incomplete Profit schedule"
+    )
+    if not (isolated_content or price_disagreement or incomplete_offer):
         return False
     merge_page_quarantine(result, {
         "quarantined_records": 1,
