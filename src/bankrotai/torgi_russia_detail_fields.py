@@ -140,3 +140,14 @@ def extract_detail_property_address(description: str) -> str | None:
     )
     return extract_catalogue_address(normalized) or (match.group(1).strip(" ,.;") if match else None)
 
+
+def catalogue_dates(item: dict) -> tuple[datetime | None, datetime | None, datetime | None]:
+    # The catalogue is itself lot-scoped. Preserve explicit clocks
+    # even if enrichment is skipped, delayed or unavailable.
+    stage_fields = detail_stage_fields(item)
+    start = parse_detail_datetime(stage_fields["application_start_at"])
+    deadline = parse_detail_datetime(stage_fields["application_deadline"])
+    auction = parse_detail_datetime(stage_fields["auction_at"])
+    if start and deadline and start > deadline:
+        start = deadline = None
+    return start, deadline, auction

@@ -40,7 +40,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -1267,20 +1267,10 @@ class NominatimGeocoder:
                     label = str(item.get("display_name") or "").strip()
                     if not label:
                         continue
-                    if expected_locality and not whole_locality_match(expected_locality, label):
+                    if not nominatim_address_matches(
+                        item, label, address, expected_locality, expected_house, expected_street
+                    ):
                         continue
-                    if expected_house:
-                        details = item.get("address") or {}
-                        if not isinstance(details, dict):
-                            continue
-                        if normalize_house(str(details.get("house_number") or "")) != expected_house:
-                            continue
-                        if expected_street and details.get("road") and (
-                            property_street(str(details["road"])) != expected_street
-                        ):
-                            continue
-                        if address_precision_rejection(address, label):
-                            continue
                     scored.append((len(expected_tokens & match_tokens(label)), item))
                 if not scored:
                     if not any(item.get("display_name") for item in data):

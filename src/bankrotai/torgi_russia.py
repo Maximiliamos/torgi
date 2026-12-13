@@ -16,7 +16,7 @@ from bankrotai.services.asset_category import explicit_nonproperty_category
 from bankrotai.regions import normalize_region_code
 from bankrotai.scraper_contracts import TorgiRussiaSearchFilters, parse_money
 from bankrotai.torgi_russia_detail_fields import (
-    collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
+    catalogue_dates, collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
 )
 from bankrotai.torgi_russia_address import extract_catalogue_address
 from bankrotai.torgi_russia_status import public_auction_status
@@ -646,14 +646,7 @@ class TorgiRussiaClient:
             lot_url = urljoin(BASE_URL, f"/lot/{external_id}")
             start_price = parse_money(str(item.get("start_price") or ""))
             current_price = parse_money(str(item.get("current_price") or ""))
-            # The catalogue is itself lot-scoped. Preserve explicit clocks
-            # even if enrichment is skipped, delayed or unavailable.
-            stage_fields = detail_stage_fields(item)
-            start = parse_detail_datetime(stage_fields["application_start_at"])
-            deadline = parse_detail_datetime(stage_fields["application_deadline"])
-            auction = parse_detail_datetime(stage_fields["auction_at"])
-            if start and deadline and start > deadline:
-                start = deadline = None
+            start, deadline, auction = catalogue_dates(item)
             trade_type_value = item.get("trade_type") or item.get("trade_type_title")
             if isinstance(trade_type_value, dict):
                 auction_type = str(
