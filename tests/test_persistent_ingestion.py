@@ -2156,3 +2156,38 @@ def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_
         assert rows[0].raw_data['detail_enrichment_status'] == 'success'
         p = session.scalar(select(ProcessedLot))
         assert (p.start_price, p.current_price, p.review_status, p.rating) == (45900, 45900, 'approved', 7.5)
+
+
+@pytest.mark.parametrize("reason, expected", [
+    ("aukcioncenter_inner_lot_payload_too_short", "partial"),
+    ("aukcioncenter_detail_mixed_asset_class", "partial"),
+    ("aukcioncenter_detail_identity_mismatch", "failed"),
+])
+def test_auctioncenter_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, reason, expected):
+    class DetailConnector(FakeConnector):
+        source_id = "aukcioncenter.ru"
+        capabilities = frozenset({"search", "detail_enrichment"})
+
+        async def enrich_lot(self, candidate):
+            if candidate.external_id.endswith(":1"):
+                raise ValueError(reason)
+            candidate.raw_data = {"detail_enrichment_status": "success"}
+
+    items = [lot(f"aukcioncenter.ru:103550011:{n}") for n in (1, 2)]
+    for item in items:
+        item.source_system = DetailConnector.source_id
+    connector = DetailConnector([[items[0]], [items[1]]])
+    service = NationwideIngestionService(sessions, connector_factory=lambda _: connector)
+    run_id = service.create_run(triggered_by="test", trigger_type="manual", total_sources=1)
+    output = asyncio.run(service.run(run_id, (SourceSyncSpec(connector.source_id, {}),)))
+    result = output["sources"][0]
+    assert result["status"] == expected, result.get("error")
+    assert not result["complete_source_run"]
+    assert result["items_archived"] == 0
+    if expected == "partial":
+        assert result["quarantine_reasons"] == {reason: 1}
+        assert result["items_failed"] == 0
+    with sessions() as session:
+        assert list(session.scalars(select(SourceLot.external_id))) == (
+            [items[1].external_id] if expected == "partial" else []
+        )
