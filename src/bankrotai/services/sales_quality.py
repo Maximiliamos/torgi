@@ -1,0 +1,147 @@
+"""One read-only background scan per API process, independent of dashboard polling."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from bankrotai.connectors.etp_sources.profiles import PROFILES
+from bankrotai.db import GeoFailure, LotSyncRun, LotSyncSourceRun, ProcessedLot, SessionLocal, SourceLot, utc_now
+from bankrotai.services.map_lifecycle import active_map_condition
+from bankrotai.services.map_property_eligibility import (
+    map_property_eligible, map_property_evidence_columns, map_source_join_condition,
+)
+from bankrotai.services.scheduled_ingestion_modes import SCHEDULED_SOURCE_IDS
+from bankrotai.services.source_auction_facts import (
+    AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date,
+)
+
+_EXCLUDED = {"fedresurs.ru", "tbankrot.ru"}
+_PROFILES = {p.source_id: p for p in PROFILES}
+SOURCES = sorted((_PROFILES.keys() | set(SCHEDULED_SOURCE_IDS)) - _EXCLUDED)
+FIELDS = ("active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock",
+          "offer", "geo_missing", "input_missing", "inverted", "price_missing",
+          "cadastre_missing", "geo_no_match", "geo_validation", "geo_network", "geo_terminal", "geo_pending")
+_GEO_BUCKETS = {"deferred_no_match": "geo_no_match", "deferred_validation": "geo_validation",
+                "network_wait": "geo_network", "terminal": "geo_terminal"}
+_lock = threading.Lock()
+_snapshot: dict[str, Any] | None = None
+_refreshing = False
+_failed = False
+_next_refresh = 0.0
+
+
+def count_sales(rows) -> dict[str, dict[str, int]]:
+    result = {source: dict.fromkeys(FIELDS, 0) for source in SOURCES}
+    for row in rows:
+        if row.source_system not in result or not map_property_eligible(row._mapping):
+            continue
+        start, end, clock = (source_auction_date(row, key) for key in AUCTION_DATE_FIELDS)
+        kind = auction_timing_kind(row)
+        counts = result[row.source_system]
+        counts["active"] += 1
+        counts["start_missing"] += start is None
+        counts["end_missing"] += end is None
+        counts["inverted"] += bool(start and end and start > end)
+        counts["auction_missing"] += kind == "auction" and clock is None
+        counts["unknown_no_clock"] += kind == "unknown" and clock is None
+        counts["offer"] += kind == "public_offer"
+        if row.current_geo_lat is None or row.current_geo_lon is None:
+            counts["geo_missing"] += 1
+            counts[_GEO_BUCKETS.get(row.geo_status, "geo_pending")] += 1
+        counts["price_missing"] += not row.start_price or row.start_price < 0
+        counts["cadastre_missing"] += not row.cadastral_number
+        counts["input_missing"] += not (row.address or row.cadastral_number)
+    return result
+
+
+def scan(session: Session) -> dict[str, Any]:
+    source, lot = SourceLot, ProcessedLot
+    query = select(
+        source.source_system, source.external_id, source.raw_data, *map_property_evidence_columns(),
+        source.application_start_at, source.application_deadline, source.auction_at,
+        lot.current_geo_lat, lot.current_geo_lon, lot.cadastral_number, lot.start_price,
+        GeoFailure.status.label("geo_status"),
+    ).select_from(source).join(lot, map_source_join_condition()).outerjoin(
+        GeoFailure, (GeoFailure.lot_id == lot.id) & GeoFailure.resolved_at.is_(None)
+    ).where(
+        lot.duplicate_of_id.is_(None), active_map_condition(), source.source_system.in_(SOURCES),
+    ).execution_options(yield_per=150)
+    return {"as_of": utc_now().isoformat(), "counts": count_sales(session.execute(query))}
+
+
+def _refresh() -> None:
+    global _refreshing, _failed, _snapshot, _next_refresh
+    data = None
+    try:
+        with SessionLocal() as session:
+            session.connection().exec_driver_sql("SET TRANSACTION READ ONLY")
+            session.connection().exec_driver_sql("SET LOCAL max_parallel_workers_per_gather=0")
+            data = scan(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not refresh real estate sale counts")
+    finally:
+        with _lock:
+            if data is not None:
+                _snapshot = data
+            _failed = data is None
+            _next_refresh = time.monotonic() + (120 if _failed else 1800)
+            _refreshing = False
+
+
+def sales_quality(session: Session) -> dict[str, Any]:
+    global _refreshing
+    run = session.execute(select(LotSyncRun.id, LotSyncRun.status, LotSyncRun.created_at,
+                                 LotSyncRun.checkpoint_json)
+        .where(LotSyncRun.trigger_type == "scheduled_incr")
+        .order_by(LotSyncRun.created_at.desc(), LotSyncRun.id.desc()).limit(1)).first()
+    history = LotSyncSourceRun
+    successes = dict(session.execute(
+        select(history.source_system, func.max(history.finished_at))
+        .join(LotSyncRun, LotSyncRun.id == history.sync_run_id)
+        .where(history.status == "success", history.complete_source_run.is_(True),
+               LotSyncRun.trigger_type.in_(("scheduled_incr", "scheduled_retry")))
+        .group_by(history.source_system)
+    ).all())
+    progress = {}
+    failed = set()
+    if run:
+        failed.update(((run.checkpoint_json or {}).get("preflight") or {}).get("failed_sources") or [])
+        progress = {r.source_system: r for r in session.execute(
+            select(LotSyncSourceRun.source_system, LotSyncSourceRun.status,
+                   LotSyncSourceRun.items_seen, LotSyncSourceRun.items_failed,
+                   LotSyncSourceRun.pages_scanned, LotSyncSourceRun.items_inserted)
+            .where(LotSyncSourceRun.sync_run_id == run.id))}
+    if session.get_bind().dialect.name == "sqlite":
+        snapshot, refreshing, error = scan(session), False, False
+    else:
+        with _lock:
+            if not _refreshing and time.monotonic() >= _next_refresh:
+                _refreshing = True
+                threading.Thread(target=_refresh, name="sales-quality", daemon=True).start()
+            snapshot, refreshing, error = _snapshot, _refreshing, _failed
+    items = []
+    for source in SOURCES:
+        record = progress.get(source)
+        profile = _PROFILES.get(source)
+        status = "blocked" if profile and profile.status == "blocked" else "unknown"
+        if source in failed:
+            status = "preflight_failed"
+        if record:
+            status = record.status
+            if run and run.status == "failed" and status in {"queued", "running"}:
+                status = "interrupted"
+        items.append({"source": source, "status": status,
+                      "last_complete": successes.get(source),
+                      "pages": record.pages_scanned if record else None,
+                      "added": record.items_inserted if record else None,
+                      "seen": record.items_seen if record else None,
+                      "errors": record.items_failed if record else None,
+                      "counts": snapshot["counts"].get(source) if snapshot else None})
+    return {"items": items, "refreshing": refreshing, "error": error,
+            "as_of": snapshot["as_of"] if snapshot else None,
+            "run_at": run.created_at if run else None, "run_status": run.status if run else None}

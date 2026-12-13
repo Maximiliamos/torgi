@@ -1,0 +1,100 @@
+import { useState } from "react";
+import { ArrowDown, ArrowUp, Building2, Download, Search } from "lucide-react";
+import type { ReliabilitySource, SaleCounts, SalesSnapshot } from "./api";
+import { moscowTimestamp } from "./format";
+import "./salesPanel.css";
+
+type Item = SalesSnapshot["items"][number];
+const metrics: Array<[keyof SaleCounts, string]> = [
+  ["active", "Продажи"], ["start_missing", "Без начала заявок"], ["end_missing", "Без конца заявок"],
+  ["auction_missing", "Аукционы без даты"], ["geo_missing", "Без координат"],
+  ["unknown_no_clock", "Неизвестны тип и дата"], ["input_missing", "Нет адреса и номера"],
+  ["geo_no_match", "Адрес не найден"], ["geo_validation", "Координаты отклонены"],
+  ["geo_network", "Ожидают сети"], ["geo_terminal", "Попытки исчерпаны"], ["geo_pending", "Прочие без координат"],
+  ["price_missing", "Нет положительной начальной цены"], ["cadastre_missing", "Нет кадастрового номера"],
+  ["offer", "Публичные предложения"], ["inverted", "Обратный интервал"],
+];
+const columns = [["source", "Площадка"], ...metrics, ["status", "Загрузка"], ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
+type Key = typeof columns[number][0];
+const number = new Intl.NumberFormat("ru-RU");
+const labels: Record<string, string> = {
+  success: "Завершена", running: "В работе", queued: "В очереди", failed: "Ошибка",
+  interrupted: "Прервана", blocked: "Заблокирована", paused: "На паузе", partial: "Частично",
+  preflight_failed: "Нет связи", unknown: "Нет данных", skipped: "Пропущена",
+};
+const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
+function value(row: Item, key: Key) {
+  if (key === "status") return labels[row.status] || "Нет данных";
+  if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;
+  if (key === "pages" || key === "added" || key === "source" || key === "errors" || key === "seen") return row[key];
+  return row.counts?.[key] ?? null;
+}
+function download(rows: Item[]) {
+  const csv = [columns.map(c => c[1]), ...rows.map(row => columns.map(([key]) => value(row, key)))];
+  const text = csv.map(line => line.map(v => '"' + String(v ?? "").replace(/"/g, '""') + '"').join(";")).join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", text], {type: "text/csv;charset=utf-8"}));
+  link.download = "real-estate-sales.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; sources: ReliabilitySource[] }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState<{ key: Key; asc: boolean }>({ key: "active", asc: false });
+  if (!snapshot) return null;
+  const registry = new Map(sources.map(s => [s.canonical_id, s]));
+  const rows = snapshot.items.map(row => {
+    const source = registry.get(row.source);
+    const paused = source?.paused || source?.circuit_state === "open";
+    return paused && row.status === "unknown" ? { ...row, status: "paused" } : row;
+  }).filter(row => {
+    const name = registry.get(row.source)?.display_name_ru ?? "";
+    if (!(row.source + " " + name).toLowerCase().includes(query.trim().toLowerCase())) return false;
+    if (filter === "bad") return trouble.has(row.status) || Boolean(row.errors);
+    if (filter === "empty") return row.counts?.active === 0;
+    if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted));
+    return filter === "all" || Boolean(row.counts?.geo_missing);
+  }).sort((a, b) => {
+    const x = sort.key === "last_complete" ? a.last_complete : value(a, sort.key);
+    const y = sort.key === "last_complete" ? b.last_complete : value(b, sort.key);
+    if (x == null || y == null) return Number(x == null) - Number(y == null);
+    return (sort.asc ? 1 : -1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ru"));
+  });
+  const ready = Boolean(snapshot.as_of) && rows.every(r => r.counts);
+  return <section className="rel-card rel-sales" aria-label="Продажи недвижимости">
+    <div className="rel-cardTitle">
+      <h2><Building2 size={19}/>Продажи недвижимости</h2>
+      <button className="rel-action" type="button" disabled={!rows.length || !ready} onClick={() => download(rows)}><Download size={15}/>Скачать CSV</button>
+    </div>
+    <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Загрузка {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
+    {snapshot.error ? <p role="alert">Не удалось обновить показатели. {snapshot.as_of ? "Показан предыдущий срез." : "Расчёт повторится автоматически."}</p>
+      : snapshot.refreshing && <p role="status">Идёт фоновый расчёт. Показатели появятся автоматически.</p>}
+    <div className="sales-metrics">{metrics.slice(0, 5).map(([key, title]) =>
+      <div key={key}><span>{title}</span><strong>{ready && rows.length ? number.format(rows.reduce((n,r) => n + (r.counts?.[key] ?? 0), 0)) : "—"}</strong></div>)}</div>
+    <div className="rel-toolbar">
+      <label className="rel-search"><Search size={16}/><input aria-label="Площадка продажи" value={query} placeholder="Площадка или домен" onChange={e => setQuery(e.target.value)}/></label>
+      <label className="rel-sort"><select aria-label="Фильтр продаж" value={filter} onChange={e => setFilter(e.target.value)}>
+        <option value="all">Все площадки</option><option value="dates">Проблемы с датами</option>
+        <option value="geo">Нет координат</option><option value="empty">Нет продаж в срезе</option>
+        <option value="bad">Ошибки и ограничения</option>
+      </select></label>
+      <span aria-live="polite">Показано {rows.length} из {snapshot.items.length}</span>
+    </div>
+    <div className="sales-table" tabIndex={0} role="region" aria-label="Показатели по площадкам">
+      <table><thead><tr>{columns.map(([key, title]) =>
+        <th key={key} scope="col" aria-sort={sort.key !== key ? "none" : sort.asc ? "ascending" : "descending"}>
+          <button type="button" onClick={() => setSort({key, asc: key === sort.key ? !sort.asc : key === "source" || key === "status"})}>{title}
+          {sort.key === key && (sort.asc ? <ArrowUp size={13}/> : <ArrowDown size={13}/>)}</button>
+        </th>)}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.source}>{columns.map(([key]) => {
+          const v = value(row, key);
+          return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : ""}>
+            {typeof v === "number" ? number.format(v) : v ?? "—"}</td>;
+        })}</tr>)}</tbody>
+      </table>
+      {!rows.length && <p>Площадок с такими условиями нет.</p>}
+    </div>
+    <p>Итоги по выбранным площадкам включают активные продажи без дублей. Пустая ячейка или прочерк означает отсутствие данных. Число просмотренных записей относится ко всем категориям последней загрузки и не подтверждает полноту охвата. Публичные предложения без отдельного аукциона не входят в число аукционов без даты.</p>
+  </section>;
+}

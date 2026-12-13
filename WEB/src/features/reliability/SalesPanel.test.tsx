@@ -1,0 +1,42 @@
+import React from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import { SalesPanel } from "./SalesPanel";
+import type { SalesSnapshot } from "./api";
+
+afterEach(cleanup);
+
+function snapshot(): SalesSnapshot {
+  return {
+    as_of: "2026-12-13T04:00:00", refreshing: false, error: false, run_at: null, run_status: null,
+    items: ["first.ru", "second.ru"].map((source, i) => ({
+      source, seen: 10, pages: 1, added: 2, last_complete: null, errors: i, status: "running",
+      counts: { active: i + 1, start_missing: 0, end_missing: 0, auction_missing: 0, unknown_no_clock: 0,
+        offer: 0, geo_missing: i, input_missing: 0, inverted: 0, price_missing: 0, cadastre_missing: 0,
+        geo_no_match: i, geo_validation: 0, geo_network: 0, geo_terminal: 0, geo_pending: 0 },
+    })),
+  };
+}
+
+it("sorts sales and combines search and quality filters", () => {
+  render(<SalesPanel snapshot={snapshot()} sources={[]} />);
+  const rows = () => screen.getAllByRole("row").slice(1);
+  expect(within(rows()[0]).getByText("second.ru")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Продажи" }));
+  expect(within(rows()[0]).getByText("first.ru")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Фильтр продаж"), { target: { value: "geo" } });
+  expect(rows()).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText("Площадка продажи"), { target: { value: "FIRST" } });
+  expect(rows()).toHaveLength(0);
+  expect(screen.getByText("Скачать CSV")).toBeDisabled();
+});
+
+it("distinguishes an unfinished count from zero sales", () => {
+  const data = snapshot();
+  data.as_of = null;
+  data.refreshing = true;
+  data.items.forEach(row => { row.counts = null; });
+  render(<SalesPanel snapshot={data} sources={[]} />);
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.getByText("Скачать CSV")).toBeDisabled();
+});

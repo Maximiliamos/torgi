@@ -13,6 +13,8 @@ import type { ReliabilitySource, ReliabilitySummary } from "./api";
 import { moscowTimestamp, relativeTimestamp, timestampEpoch } from "./format";
 import { sourceProblemMessage } from "./sourceMessages";
 import "./reliability.css";
+import { SalesPanel } from "./SalesPanel";
+import type { SalesSnapshot } from "./api";
 
 const ru = new Intl.NumberFormat("ru-RU");
 const n = (value: number | null | undefined): string => typeof value === "number" && Number.isFinite(value) ? ru.format(value) : "—";
@@ -62,6 +64,7 @@ const moveTo = (id: string) => document.getElementById(id)?.scrollIntoView({ beh
 function useReliabilityModel({ refreshToken, role }: { refreshToken: number; role: string }) {
   const [summary, setSummary] = React.useState<ReliabilitySummary | null>(null);
   const [sources, setSources] = React.useState<ReliabilitySource[]>([]);
+  const [sales, setSales] = React.useState<SalesSnapshot>();
   const [operations, setOperations] = React.useState<OperationsProgress | null>(null);
   const [history, setHistory] = React.useState<QualitySnapshot | null>(null);
   const [historyChecked, setHistoryChecked] = React.useState(false);
@@ -101,7 +104,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     }
     const core = [
       update(fetchReliabilitySummary(), names[0], setSummary),
-      update(fetchReliabilitySources(), names[1], value => setSources(value.items)),
+      update(fetchReliabilitySources(), names[1], value => { setSources(value.items); setSales(value.sales); }),
     ];
     // Legacy journal/history endpoints can be slow. They must not hold the
     // aggregate dashboard, source table or manual refresh button hostage.
@@ -237,7 +240,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     finally { setAction(""); }
   };
 
-  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
+  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
 }
 
 type ReliabilityModel = ReturnType<typeof useReliabilityModel>;
@@ -276,6 +279,7 @@ export function ReliabilityView(props: { refreshToken: number; role: string }) {
         </section>
         <AttentionList model={model} />
       </div>
+      <SalesPanel snapshot={model.sales} sources={sources} />
       <SourcesTable model={model} />
       <div className="rel-bottomGrid">
         <GeoPanel model={model} />
