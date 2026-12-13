@@ -108,7 +108,8 @@ def sales_quality(session: Session) -> dict[str, Any]:
         .group_by(history.source_system)
     ).all())
     progress = {}
-    failed = set()
+    failed: set[str] = set()
+    snapshot: dict[str, Any] | None
     if run:
         failed.update(((run.checkpoint_json or {}).get("preflight") or {}).get("failed_sources") or [])
         progress = {r.source_system: r for r in session.execute(
