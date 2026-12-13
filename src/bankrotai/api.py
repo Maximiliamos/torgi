@@ -1802,31 +1802,6 @@ def get_current_map_dataset(request: Request):
         if dataset is None:
             raise HTTPException(status_code=404, detail="Map dataset is not ready")
 
-        bootstrap_coordinates = _bootstrap_tile_coordinates()
-        bootstrap_x = sorted({x for _z, x, _y in bootstrap_coordinates})
-        bootstrap_y = sorted({y for _z, _x, y in bootstrap_coordinates})
-        bootstrap_rows = session.scalars(
-            select(MapTile).where(
-                MapTile.dataset_id == dataset.id,
-                MapTile.z == _MAP_BOOTSTRAP_ZOOM,
-                MapTile.x.in_(bootstrap_x),
-                MapTile.y.in_(bootstrap_y),
-            )
-        ).all()
-        bootstrap_by_key = {(tile.z, tile.x, tile.y): tile for tile in bootstrap_rows}
-        bootstrap_tiles = []
-        for z, x, y in bootstrap_coordinates:
-            tile = bootstrap_by_key.get((z, x, y))
-            bootstrap_tiles.append(
-                {
-                    "z": z,
-                    "x": x,
-                    "y": y,
-                    "etag": tile.etag if tile is not None else f"empty-{dataset.version}-{z}-{x}-{y}",
-                    "payload": _yandex_tile_payload(tile),
-                }
-            )
-
         object_store_dataset = dataset.version.endswith("-s3") and settings.map_object_store_enabled
         regional_bundle_mode = dataset.version.endswith("-bundle-s3") and object_store_dataset
         object_store_layout = REGIONAL_BUNDLE_LAYOUT if regional_bundle_mode else "tiles"
@@ -1860,29 +1835,54 @@ def get_current_map_dataset(request: Request):
         }
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
-        schedule_runtime_index_warmup(read_session_scope, dataset.version)
-        return JSONResponse(
-            content=jsonable_encoder(
-                {
-                    "version": dataset.version,
-                    "point_count": dataset.point_count,
-                    "tile_count": dataset.tile_count,
-                    "max_zoom": 14,
-                    "point_zoom": 12,
-                    "published_at": dataset.published_at,
-                    "bootstrap_zoom": _MAP_BOOTSTRAP_ZOOM,
-                    "bootstrap_center": [_MAP_BOOTSTRAP_LAT, _MAP_BOOTSTRAP_LON],
-                    "bootstrap_tiles": bootstrap_tiles,
-                    "tile_base_url": tile_base_url,
-                    "tile_source": tile_source,
-                    "object_store_layout": object_store_layout,
-                    "bundle_root_url": bundle_root_url,
-                    "bundle_manifest_url": bundle_manifest_url,
-                    "priority_regions": sorted(CFO_REGION_CODES) if regional_bundle_mode else [],
-                }
-            ),
-            headers=headers,
+        bootstrap_coordinates = _bootstrap_tile_coordinates()
+        bootstrap_x = sorted({x for _z, x, _y in bootstrap_coordinates})
+        bootstrap_y = sorted({y for _z, _x, y in bootstrap_coordinates})
+        bootstrap_rows = session.scalars(
+            select(MapTile).where(
+                MapTile.dataset_id == dataset.id,
+                MapTile.z == _MAP_BOOTSTRAP_ZOOM,
+                MapTile.x.in_(bootstrap_x),
+                MapTile.y.in_(bootstrap_y),
+            )
+        ).all()
+    bootstrap_by_key = {(tile.z, tile.x, tile.y): tile for tile in bootstrap_rows}
+    bootstrap_tiles = []
+    for z, x, y in bootstrap_coordinates:
+        tile = bootstrap_by_key.get((z, x, y))
+        bootstrap_tiles.append(
+            {
+                "z": z,
+                "x": x,
+                "y": y,
+                "etag": tile.etag if tile is not None else f"empty-{dataset.version}-{z}-{x}-{y}",
+                "payload": _yandex_tile_payload(tile),
+            }
         )
+
+    schedule_runtime_index_warmup(read_session_scope, dataset.version)
+    return JSONResponse(
+        content=jsonable_encoder(
+            {
+                "version": dataset.version,
+                "point_count": dataset.point_count,
+                "tile_count": dataset.tile_count,
+                "max_zoom": 14,
+                "point_zoom": 12,
+                "published_at": dataset.published_at,
+                "bootstrap_zoom": _MAP_BOOTSTRAP_ZOOM,
+                "bootstrap_center": [_MAP_BOOTSTRAP_LAT, _MAP_BOOTSTRAP_LON],
+                "bootstrap_tiles": bootstrap_tiles,
+                "tile_base_url": tile_base_url,
+                "tile_source": tile_source,
+                "object_store_layout": object_store_layout,
+                "bundle_root_url": bundle_root_url,
+                "bundle_manifest_url": bundle_manifest_url,
+                "priority_regions": sorted(CFO_REGION_CODES) if regional_bundle_mode else [],
+            }
+        ),
+        headers=headers,
+    )
 
 
 @app.get("/api/map/review-statuses")

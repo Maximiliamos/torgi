@@ -16,7 +16,7 @@ from bankrotai.services.asset_category import explicit_nonproperty_category
 from bankrotai.regions import normalize_region_code
 from bankrotai.scraper_contracts import TorgiRussiaSearchFilters, parse_money
 from bankrotai.torgi_russia_detail_fields import (
-    collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
+    catalogue_dates, collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
 )
 from bankrotai.torgi_russia_address import extract_catalogue_address
 from bankrotai.torgi_russia_status import public_auction_status
@@ -68,6 +68,7 @@ class TorgiRussiaDetails:
     auction_at: datetime | None = None
     detail_identity_verified: bool = False
     detail_external_id: str | None = None
+    date_conflicts: set[str] = field(default_factory=set)
 
     def as_dict(self) -> dict:
         return {
@@ -645,6 +646,7 @@ class TorgiRussiaClient:
             lot_url = urljoin(BASE_URL, f"/lot/{external_id}")
             start_price = parse_money(str(item.get("start_price") or ""))
             current_price = parse_money(str(item.get("current_price") or ""))
+            start, deadline, auction = catalogue_dates(item)
             trade_type_value = item.get("trade_type") or item.get("trade_type_title")
             if isinstance(trade_type_value, dict):
                 auction_type = str(
@@ -673,6 +675,10 @@ class TorgiRussiaClient:
                     current_price=current_price,
                     auction_status=public_auction_status(status, history_only=history_only),
                     auction_type=auction_type,
+                    application_start_at=start,
+                    application_deadline=deadline,
+                    auction_at=auction,
+                    auction_timezone="Europe/Moscow" if start or deadline or auction else None,
                     lot_url=lot_url,
                     source_url=lot_url,
                     detail_level="search",

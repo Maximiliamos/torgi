@@ -522,7 +522,9 @@ jobs:
             'TBANKROT_COOKIE_FILE=/run/tbankrot-auth/cookies.json'
             'API_RATE_LIMIT_PER_MINUTE=60'
             'DATABASE_POOL_SIZE=3'
-            'DATABASE_MAX_OVERFLOW=2'
+            # Keep three idle connections and absorb a short burst of map
+            # traffic alongside session validation and a cold index build.
+            'DATABASE_MAX_OVERFLOW=5'
             'DATABASE_POOL_TIMEOUT=10'
             "DATABASE_URL=postgresql+psycopg://bankrotai:${password}@${env:POSTGRES_CONTAINER}:5432/bankrotai"
             "REDIS_URL=redis://:${redisPassword}@${env:REDIS_CONTAINER}:6379/0"
@@ -719,6 +721,8 @@ jobs:
           if ($photon -ne 'bankrotai-photon') {
             throw 'Local Photon container is not running'
           }
+          docker update --cpu-shares 384 bankrotai-photon
+          if ($LASTEXITCODE -ne 0) { throw 'Could not set Photon CPU priority' }
           $photonNetworks = docker inspect bankrotai-photon --format '{{json .NetworkSettings.Networks}}'
           if ($photonNetworks -notmatch '"bankrotai-home"') {
             docker network connect $env:DOCKER_NETWORK bankrotai-photon
@@ -847,6 +851,7 @@ jobs:
           docker run --detach --restart unless-stopped `
             --log-opt max-size=20m --log-opt max-file=5 `
             --name $env:CONTAINER_NAME `
+            --cpu-shares 2048 `
             --network $env:DOCKER_NETWORK `
             --env-file (Join-Path $env:CONFIG_ROOT 'home-secondary.env') `
             --env "BANKROTAI_DEPLOY_SHA=${env:GITHUB_SHA}" `

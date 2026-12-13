@@ -93,3 +93,25 @@ def expected_locality_name(address: str | None) -> str:
     value = re.split(r"\s+[А-ЯЁа-яё-]+\s+(?:область|обл\.?|край|район|республика)(?=\s|$)", value, maxsplit=1, flags=re.I)[0]
     value = re.split(r"\s+(?:в\s+районе|по\s+проезду|\d+\s*км\b|км\.)(?:\s|$)", value, maxsplit=1, flags=re.I)[0]
     return " ".join(value.strip(" .").split()).casefold()
+
+
+def nominatim_address_matches(
+    item: dict, label: str, address: str, expected_locality: str | None,
+    expected_house: str | None, expected_street: tuple[str, str] | None,
+) -> bool:
+    """Check provider evidence before ranking a geocoding candidate."""
+    if expected_locality and not whole_locality_match(expected_locality, label):
+        return False
+    if expected_house:
+        details = item.get("address") or {}
+        if not isinstance(details, dict):
+            return False
+        if normalize_house(str(details.get("house_number") or "")) != expected_house:
+            return False
+        if expected_street and details.get("road") and (
+            property_street(str(details["road"])) != expected_street
+        ):
+            return False
+        if address_precision_rejection(address, label):
+            return False
+    return True

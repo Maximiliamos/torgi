@@ -54,12 +54,15 @@ def parse_structured_lot_page(html, page_url, client_cls):
                     return value
         return None
 
-    def date_evidence(payload_value, *needles: str):
-        payload_date = parse_detail_datetime(payload_value)
+    conflicts: set[str] = set()
+
+    def date_evidence(field: str, *needles: str):
+        payload_date = parse_detail_datetime(detail.get(field))
         dom_date = parse_detail_datetime(dom_value(*needles))
         # Conflicting payload and visible primary-card evidence is ambiguous;
         # do not silently choose one version.
         if payload_date is not None and dom_date is not None and payload_date != dom_date:
+            conflicts.add(field)
             return None
         return payload_date or dom_date
 
@@ -84,19 +87,20 @@ def parse_structured_lot_page(html, page_url, client_cls):
         address=detail.get("address") or client_cls._property_address_from_description(str(record.get("title") or "")),
         auction_status=public_auction_status(detail.get("source_status")),
         application_start_at=date_evidence(
-            detail.get("application_start_at"),
+            "application_start_at",
             "начало приема заявок", "начало приёма заявок",
         ),
         application_deadline=date_evidence(
-            detail.get("application_deadline"),
+            "application_deadline",
             "конец приема заявок", "конец приёма заявок",
             "окончание приема заявок", "окончание приёма заявок",
         ),
         auction_at=date_evidence(
-            detail.get("auction_at"),
+            "auction_at",
             "начало приема ценовых предложений", "начало приёма ценовых предложений",
             "начало приема предложений о цене", "начало приёма предложений о цене",
             "дата проведения торгов", "дата торгов", "дата аукциона",
         ),
+        date_conflicts=conflicts,
         detail_identity_verified=True, detail_external_id=f"torgi-russia:{expected}",
     )

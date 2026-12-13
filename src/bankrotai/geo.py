@@ -40,7 +40,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -637,14 +637,14 @@ class CadastralGeocoder:
         return CadastralObjectResult(
             query=address,
             title="Адрес найден",
-            address=result.get("matched_address") or address,
+            address=result.get("matched_address"),
             lat=result.get("centroid_lat"),
             lon=result.get("centroid_lon"),
             source=source,
             confidence=result.get("geo_confidence", "medium"),
             info={
                 "Адрес запроса": address,
-                "Найденный адрес": result.get("matched_address") or address,
+                "Найденный адрес": result.get("matched_address") or "",
                 "Источник": "Local Photon / OpenStreetMap" if source == "photon" else "Nominatim / OpenStreetMap",
                 "Примечание": result.get("trace_reason", ""),
             },
@@ -1230,6 +1230,9 @@ class NominatimGeocoder:
             }
 
         expected_tokens = match_tokens(address)
+        expected_house = property_number(address)
+        expected_street = property_street(address)
+        expected_locality = expected_locality_name(address)
         value = None
         for index, candidate in enumerate(build_geocoding_address_candidates(address)):
             started = time.monotonic()
@@ -1257,9 +1260,22 @@ class NominatimGeocoder:
                 record_provider_success("nominatim", latency_ms=(time.monotonic() - started) * 1000)
                 if not data:
                     continue
-                scored = [
-                    (len(expected_tokens & match_tokens(str(item.get("display_name") or ""))), item) for item in data
-                ]
+                # Rank only provider-confirmed matches. Echoing the search text
+                # as the observed address would let a nearby house pass validation.
+                scored = []
+                for item in data:
+                    label = str(item.get("display_name") or "").strip()
+                    if not label:
+                        continue
+                    if not nominatim_address_matches(
+                        item, label, address, expected_locality, expected_house, expected_street
+                    ):
+                        continue
+                    scored.append((len(expected_tokens & match_tokens(label)), item))
+                if not scored:
+                    if not any(item.get("display_name") for item in data):
+                        break
+                    continue
                 scored.sort(key=lambda item: (item[0], float(item[1].get("importance", 0))), reverse=True)
                 best_score, result = scored[0]
                 if result.get("display_name") and expected_tokens and best_score < min(2, len(expected_tokens)):
@@ -1273,6 +1289,7 @@ class NominatimGeocoder:
                     "centroid_lon": lon,
                     "geo_confidence": confidence,
                     "trace_reason": f"OSM Nominatim: {candidate}",
+                    "matched_address": str(result["display_name"]).strip(),
                 }
                 break
             except requests.RequestException as e:
