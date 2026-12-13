@@ -75,3 +75,21 @@ def test_automatic_gis_detail_repair_survives_next_shallow_catalogue(monkeypatch
         assert row.raw_data[RECEIPT]["external_id"] == row.external_id
     assert dispatch.run_date_refresh(Mock(), factory, settings, dirty, **tick["kwargs"])["status"] == "skipped"
     get.assert_called_once()
+
+
+def test_bounded_date_batches_cover_all_pages_without_including_archived_rows(monkeypatch):
+    from bankrotai.services import map_auction_dates as dates
+    from test_gis_batch_persistence import make_lot
+    monkeypatch.setattr(dates, "_DATE_BATCH", 2)
+    factory = sessions()
+    with factory() as session:
+        for index in range(7):
+            persist_lot(session, make_lot(f"bidexpert:{index}", "bidexpert.ru"))
+        session.flush()
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        rows[1].is_archived = True
+        rows[4].source_status = "closed"
+        session.commit()
+        assert dates.candidates(session, None, "bidexpert.ru") == [
+            rows[i].id for i in (0, 2, 3, 5, 6)
+        ]

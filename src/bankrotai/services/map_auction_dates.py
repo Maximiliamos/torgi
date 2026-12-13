@@ -128,24 +128,47 @@ def needs_date_refresh(source) -> bool:
     return (deadline is None or auction is None) and not has_public_offer_period(source)
 
 
+def _exact_publications(published_ids):
+    # The unique source + external_id pair already identifies the primary
+    # publication. Check it directly instead of correlating another wide scan.
+    from bankrotai.services.map_lifecycle import terminal_status_condition
+
+    return select(SourceLot.id, SourceLot.source_system).join(
+        ProcessedLot, (ProcessedLot.id == SourceLot.processed_lot_id)
+        & (ProcessedLot.source_system == SourceLot.source_system)
+        & (ProcessedLot.external_id == SourceLot.external_id)
+    ).where(
+        *([ProcessedLot.id.in_(published_ids)] if published_ids is not None else []),
+        ProcessedLot.is_archived.is_(False), ~terminal_status_condition(ProcessedLot.auction_status),
+        SourceLot.is_archived.is_not(True), ~terminal_status_condition(SourceLot.source_status),
+    )
+
+
+_DATE_BATCH = 400
+
+
+def _candidate_rows(session, published_ids, source):
+    # Filter IDs before fetching large raw JSON. Each detail query has
+    # a bounded result even when a marketplace has tens of thousands of lots.
+    ids = session.scalars(_exact_publications(published_ids).where(
+        SourceLot.source_system == source
+    )).all()
+    for offset in range(0, len(ids), _DATE_BATCH):
+        query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
+                       SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
+                       SourceLot.auction_type, SourceLot.raw_data).where(
+            SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
+        ).execution_options(yield_per=100)
+        yield from session.execute(query)
+
+
 def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
                include_complete=False) -> list[int]:
-    # None selects active publications even before GEO/map publication.
-    # An empty published-map scope still means no candidates.
     if published_ids == []:
         return []
-    from bankrotai.services.map_lifecycle import active_map_condition
     from bankrotai.services.individual_lot_identity import unscoped_procedure_identity
     current = now or datetime.now(timezone.utc)
-    rows = session.execute(select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
-        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
-        SourceLot.auction_type, SourceLot.raw_data)
-        .join(ProcessedLot, (ProcessedLot.id == SourceLot.processed_lot_id)
-              & (ProcessedLot.source_system == SourceLot.source_system)
-              & (ProcessedLot.external_id == SourceLot.external_id))
-        .where(*([ProcessedLot.id.in_(published_ids)] if published_ids is not None else []),
-               SourceLot.source_system == source, active_map_condition(recheck=True))
-        .order_by(SourceLot.id).execution_options(yield_per=100))
+    rows = _candidate_rows(session, published_ids, source)
     result: list[tuple[datetime, int, int]] = []
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
@@ -517,7 +540,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             self._raise_if_stalled(run_id)
             with self.session_factory() as session:
                 row = session.get(SourceLot, source_id)
-            if row is None:
+            if row is None or row.source_system != spec.source_id or row.is_archived:
                 outcomes["not_attempted"] += 1
                 result.items_seen += 1
                 result.progress_current = result.items_seen
@@ -635,18 +658,11 @@ class MapAuctionDateRefresh(NationwideIngestionService):
 
 
 def date_refresh_specs(session_factory, *, sources=None, include_unmapped=False) -> tuple[SourceSyncSpec, ...]:
-    from bankrotai.services.map_lifecycle import active_map_condition
-
     with session_factory() as session:
         ids = None if include_unmapped else published_map_lot_ids(session)
         if ids == []:
             return ()
-        found = session.scalars(select(SourceLot.source_system).join(ProcessedLot,
-            (ProcessedLot.id == SourceLot.processed_lot_id)
-            & (ProcessedLot.source_system == SourceLot.source_system)
-            & (ProcessedLot.external_id == SourceLot.external_id)).where(
-            *([ProcessedLot.id.in_(ids)] if ids is not None else []),
-            active_map_condition(recheck=True)).distinct()).all()
+        found = session.scalars(_exact_publications(ids).with_only_columns(SourceLot.source_system).distinct()).all()
         # A global deadline can leave the alphabetical tail with no requests
         # on every wave. Zero-page checkpoints must not count as a turn.
         recent = {name: stamp for name, stamp in session.execute(
