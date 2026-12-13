@@ -185,6 +185,9 @@ class LotOnlineClient:
                 raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
             linked.raise_for_status()
             primary_dates = parse_primary_dates(linked.content, primary)
+            for key in ("application_start_at", "application_deadline", "auction_at"):
+                if fields.get(key) and primary_dates.get(key) and fields[key] != primary_dates[key]:
+                    raise LotOnlineClientError("RAD primary dates conflict with catalogue")
             for key, value in primary_dates.items():
                 if value is not None:
                     fields[key] = value

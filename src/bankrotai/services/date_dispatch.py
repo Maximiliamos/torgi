@@ -1,0 +1,85 @@
+"""Resume scheduled date enrichment from durable history after the worker becomes free."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import select
+
+from bankrotai.db import LotSyncRun, utc_now
+from bankrotai.services.ingestion import SyncAlreadyRunningError
+from bankrotai.services.map_auction_dates import MAX_AGE, MapAuctionDateRefresh, date_refresh_specs
+
+AUTO = "scheduled_auction_dates"
+
+
+def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str] | None]:
+    """Full sweep after a catalogue, or recover an interrupted continuation once idle."""
+    run = LotSyncRun
+    if session.scalar(select(run.id).where(run.status.in_(("running", "queued"))).limit(1)):
+        return False, None
+    latest = session.scalar(select(run).where(
+        run.trigger_type == "auction_dates", run.triggered_by == AUTO
+    ).order_by(run.created_at.desc(), run.id.desc()).limit(1))
+    if parent_run_id and (latest is None or latest.id != parent_run_id):
+        return False, None
+    if latest is None:
+        return True, None
+    catalogue = session.scalar(select(run.finished_at).where(
+        run.trigger_type.in_(("scheduled_incr", "scheduled_full")),
+        run.status.in_(("success", "partial", "failed")), run.finished_at.is_not(None),
+    ).order_by(run.finished_at.desc()).limit(1))
+    if catalogue and catalogue > latest.created_at:
+        return True, None
+    age = now - (latest.finished_at or latest.created_at)
+    if not parent_run_id and age < timedelta(minutes=15):
+        return False, None
+    more = (latest.result_json or {}).get("more_sources")
+    if more:
+        return True, list(more)
+    if latest.status == "failed":
+        return age >= timedelta(hours=1), None
+    return age >= MAX_AGE, None
+
+
+def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, include_unmapped=True,
+                     scheduled=False, parent_run_id=None) -> dict[str, Any]:
+    if settings.api_read_only:
+        raise PermissionError("Auction date refresh requires the trusted write worker")
+    if scheduled:
+        with factory() as session:
+            due, sources = scheduled_plan(session, now=utc_now(), parent_run_id=parent_run_id)
+        if not due:
+            return {"status": "skipped", "reason": "busy_or_not_due"}
+    specs = date_refresh_specs(factory, sources=sources, include_unmapped=include_unmapped)
+    if not specs:
+        return {"status": "skipped", "reason": "no_active_publication_sources"}
+    service = MapAuctionDateRefresh(factory, include_unmapped=include_unmapped,
+                                    refresh_closures=True, refresh_geo_inputs=True)
+    try:
+        run_id = service.create_run(triggered_by=AUTO if scheduled else "map_auction_dates",
+                                    trigger_type="auction_dates", total_sources=len(specs))
+    except SyncAlreadyRunningError as exc:
+        if scheduled:
+            return {"status": "skipped", "reason": "busy_or_not_due"}
+        raise task.retry(exc=exc, countdown=300, max_retries=96)
+    result = asyncio.run(service.run(run_id, specs))
+    result["run_id"] = run_id
+    if result.get("closed_publications") or result.get("date_fields_updated") or result.get("geo_inputs_filled"):
+        try:
+            from redis import Redis
+            with Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2) as client:
+                mark_dirty(client)
+            result["map_dataset_build"] = {"status": "dirty"}
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Could not request publication after date refresh")
+            result["map_dataset_build"] = {"status": "schedule_failed", "error_type": type(exc).__name__}
+    if result.get("more_sources"):
+        kwargs = {"sources": result["more_sources"], "include_unmapped": include_unmapped}
+        if scheduled:
+            kwargs.update(scheduled=True, parent_run_id=run_id)
+        continuation = task.apply_async(kwargs=kwargs, countdown=30)
+        result["continuation_task_id"] = str(continuation.id)
+    return result

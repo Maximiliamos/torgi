@@ -94,3 +94,31 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
             f"{result.source_system} has systemic malformed normalized records; "
             f"quarantined={result.quarantined_records}"
         )
+
+
+def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) -> bool:
+    """Only known content errors qualify. Identity and network failures remain fatal."""
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+
+    reason = str(exc)
+    isolated_content = (
+        result.source_system == "aukcioncenter.ru" and isinstance(exc, ValueError)
+        and reason in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class"}
+    )
+    price_disagreement = (
+        result.source_system == "arbbitlot.ru" and isinstance(exc, SourceSchemaError)
+        and reason in {"arbbitlot_catalogue_detail_start_price_mismatch",
+                       "arbbitlot_catalogue_detail_current_price_mismatch"}
+    )
+    incomplete_offer = (
+        result.source_system == "etp-profit.ru" and isinstance(exc, SourceSchemaError)
+        and reason == "Missing or incomplete Profit schedule"
+    )
+    if not (isolated_content or price_disagreement or incomplete_offer):
+        return False
+    merge_page_quarantine(result, {
+        "quarantined_records": 1,
+        "quarantine_reasons": {reason: 1},
+        "quarantine_samples": [quarantine_sample(lot, reason=reason)],
+    })
+    return True
