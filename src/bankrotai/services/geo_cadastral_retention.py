@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import select
 
-from bankrotai.db import LotGeoSnapshot
+from bankrotai.db import LotGeoSnapshot, ProcessedLot
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
 
 
@@ -29,6 +29,49 @@ def retain_verified_cadastral_point(session, lot, *, previous_cadastral_number):
         LotGeoSnapshot.centroid_lon == lot.current_geo_lon,
         LotGeoSnapshot.observed_at == lot.current_geo_observed_at,
     ).order_by(LotGeoSnapshot.id.desc()).limit(1))
+    return _verified_snapshot(lot, snapshot)
+
+
+def retained_batch_ids(session, values, existing):
+    """Lock and verify only current NSPD projections, in one query per batch."""
+    incoming = {item["external_id"]: item for item in values}
+    ids = [row.id for key, row in existing.items()
+           if key in incoming and row.current_geo_source == "nspd"
+           and row.cadastral_number and row.cadastral_number == incoming[key]["cadastral_number"]]
+    if not ids:
+        return set()
+    query = (
+        select(ProcessedLot, LotGeoSnapshot)
+        .join(LotGeoSnapshot, LotGeoSnapshot.lot_id == ProcessedLot.id)
+        .where(
+            ProcessedLot.id.in_(ids),
+            ProcessedLot.current_geo_source == "nspd",
+            LotGeoSnapshot.geo_source == "nspd",
+            LotGeoSnapshot.centroid_lat == ProcessedLot.current_geo_lat,
+            LotGeoSnapshot.centroid_lon == ProcessedLot.current_geo_lon,
+            LotGeoSnapshot.observed_at == ProcessedLot.current_geo_observed_at,
+        )
+        .order_by(ProcessedLot.id, LotGeoSnapshot.id.desc())
+        .with_for_update(of=ProcessedLot)
+        .execution_options(populate_existing=True)
+    )
+    seen, retained = set(), set()
+    for lot, snapshot in session.execute(query):
+        if lot.id in seen:
+            continue
+        seen.add(lot.id)
+        item = incoming.get(lot.external_id)
+        if (item and lot.cadastral_number and lot.cadastral_number == item["cadastral_number"]
+                and lot.region_code == item["region_code"]
+                and lot.region_name == item["region_name"]
+                and lot.cadastral_numbers == item["cadastral_numbers"]
+                and _verified_snapshot(lot, snapshot)):
+            retained.add(lot.id)
+    return retained
+
+
+def _verified_snapshot(lot, snapshot):
+    cadastre = lot.cadastral_number
     if snapshot is None or snapshot.geo_confidence != "high":
         return False
     metadata = snapshot.metadata_json or {}
