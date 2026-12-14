@@ -14,6 +14,7 @@ from bankrotai.db import CanonicalLot, LotPriceEvent, LotStatusHistory, Processe
 from bankrotai.business_time import to_moscow_datetime
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.detail_freshness import compare_source_values
+from bankrotai.services.geo_cadastral_retention import retained_batch_ids
 from bankrotai.services.source_verification_metadata import ingestion_metadata
 from bankrotai.logic import (
     _canonical_key,
@@ -470,12 +471,14 @@ def _persist_changed_lots_chunk(
         (geo_input_changed, None),
         else_=ProcessedLot.geo_input_hash,
     )
-    # Coordinates are evidence for the old geo inputs. Do not publish them
-    # alongside a newly changed address while waiting for the geo worker.
+    # Keep only verified registry points for the same cadastral object.
+    # Text edits still invalidate the hash and request a fresh check above.
+    retained = retained_batch_ids(session, processed_values, existing_processed)
+    clear_geo = and_(geo_input_changed, ProcessedLot.id.not_in(retained)) if retained else geo_input_changed
     for geo_field in ("current_geo_lat", "current_geo_lon", "current_geo_source",
                       "current_geo_confidence", "current_geo_observed_at"):
         processed_updates[geo_field] = case(
-            (geo_input_changed, None), else_=getattr(ProcessedLot, geo_field),
+            (clear_geo, None), else_=getattr(ProcessedLot, geo_field),
         )
     session.execute(
         processed_statement.on_conflict_do_update(

@@ -113,3 +113,30 @@ def test_spatial_changes_or_unproven_snapshots_still_clear_projection(context, c
     assert updated.current_geo_lat is None and updated.current_geo_lon is None
     assert updated.needs_geo_check
     assert snapshot.centroid_lon == 39.87
+
+@pytest.mark.parametrize("change", ["text", "cadastre", "region", "unverified", "extra_number"])
+def test_batch_preserves_only_verified_same_object(context, change):
+    from bankrotai.db import LotSyncRun
+    from bankrotai.services.batch_persistence import persist_changed_lots_batch
+
+    session, lot, record, snapshot = context
+    session.add(LotSyncRun(id="batch", status="running", trigger_type="test", total_sources=1))
+    lot.description = "Изменился порядок осмотра"
+    if change == "cadastre":
+        lot.cadastral_number = "76:23:010101:2"
+    elif change == "region":
+        lot.raw_data["region_code"] = "50"
+    elif change == "unverified":
+        snapshot.metadata_json = {}
+    elif change == "extra_number":
+        lot.raw_data["cadastral_numbers"] = ["76:23:010101:2"]
+    session.commit()
+    persist_changed_lots_batch(session, [lot], "batch")
+    session.commit()
+    assert record.needs_geo_check and record.geo_input_hash is None
+    if change == "text":
+        assert (record.current_geo_lat, record.current_geo_lon) == (57.63, 39.87)
+        assert record.current_geo_observed_at == snapshot.observed_at
+    else:
+        assert record.current_geo_lat is None and record.current_geo_lon is None
+        assert record.current_geo_observed_at is None
