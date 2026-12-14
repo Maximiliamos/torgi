@@ -345,7 +345,7 @@ def map_delivery_reconciliation_report(
     from bankrotai.services.map_bundle_store import normalize_map_region_code
     from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION
     from bankrotai.services.map_object_store import _verify_public_manifest
-    from bankrotai.services.map_payload import ENDED_STATUSES
+    from bankrotai.services.map_lifecycle import active_map_condition
     from bankrotai.services.map_property_eligibility import map_property_eligible, map_property_evidence_columns, map_source_join_condition
 
     current_rows = session.scalars(
@@ -394,8 +394,7 @@ def map_delivery_reconciliation_report(
             ProcessedLot.last_update,
         ).select_from(ProcessedLot).outerjoin(SourceLot, map_source_join_condition()).where(
             ProcessedLot.duplicate_of_id.is_(None),
-            ProcessedLot.is_archived.is_(False),
-            ProcessedLot.auction_status.notin_(tuple(ENDED_STATUSES)),
+            active_map_condition(),
             ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
             ProcessedLot.current_geo_lon.between(-180.0, 180.0),
         )

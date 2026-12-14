@@ -11,8 +11,12 @@ from sqlalchemy import select
 from bankrotai.db import LotSyncRun, utc_now
 from bankrotai.services.ingestion import SyncAlreadyRunningError
 from bankrotai.services.map_auction_dates import MAX_AGE, MapAuctionDateRefresh, date_refresh_specs
+from bankrotai.services.map_publication_job import GEO_YIELD_KEY
 
 AUTO = "scheduled_auction_dates"
+# Leave time for an in-flight GEO batch, the 180s map quiet period,
+# the minute watchdog and promotion. Stay below the 15-minute recovery tick.
+_CLOSURE_WINDOW_SECONDS = 12 * 60
 
 
 def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str] | None]:
@@ -67,11 +71,19 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
         raise task.retry(exc=exc, countdown=300, max_retries=96)
     result = asyncio.run(service.run(run_id, specs))
     result["run_id"] = run_id
+    continuation_delay = 30
     if result.get("closed_publications") or result.get("date_fields_updated") or result.get("geo_inputs_filled"):
         try:
             from redis import Redis
             with Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2) as client:
                 mark_dirty(client)
+                if result.get("closed_publications") and result.get("more_sources"):
+                    continuation_delay = _CLOSURE_WINDOW_SECONDS
+                    # The build lock takes over once the map worker starts.
+                    try:
+                        client.set(GEO_YIELD_KEY, "1", ex=_CLOSURE_WINDOW_SECONDS - 120)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Could not defer GEO after auction closures")
             result["map_dataset_build"] = {"status": "dirty"}
         except Exception as exc:
             logging.getLogger(__name__).exception("Could not request publication after date refresh")
@@ -80,6 +92,6 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
         kwargs = {"sources": result["more_sources"], "include_unmapped": include_unmapped}
         if scheduled:
             kwargs.update(scheduled=True, parent_run_id=run_id)
-        continuation = task.apply_async(kwargs=kwargs, countdown=30)
+        continuation = task.apply_async(kwargs=kwargs, countdown=continuation_delay)
         result["continuation_task_id"] = str(continuation.id)
     return result

@@ -93,3 +93,33 @@ def test_bounded_date_batches_cover_all_pages_without_including_archived_rows(mo
         assert dates.candidates(session, None, "bidexpert.ru") == [
             rows[i].id for i in (0, 2, 3, 5, 6)
         ]
+
+
+def test_closures_allow_publication_before_next_wave(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    factory = sessions()
+    settings = SimpleNamespace(api_read_only=False, redis_url="redis://localhost")
+    monkeypatch.setattr(dispatch, "date_refresh_specs", lambda *a, **kw: ["source"])
+    service = Mock()
+    service.create_run.return_value = "wave"
+    monkeypatch.setattr(dispatch, "MapAuctionDateRefresh", Mock(return_value=service))
+    for closed, more, delay in [(1, ["source"], 720), (0, ["source"], 30), (1, [], None)]:
+        client, task, dirty = MagicMock(), Mock(), Mock()
+        task.apply_async.return_value.id = "next-wave"
+        monkeypatch.setattr("redis.Redis.from_url", Mock(return_value=client))
+        service.run = AsyncMock(return_value={"closed_publications": closed,
+            "more_sources": more, "date_fields_updated": {"auction_at": 1}})
+        result = dispatch.run_date_refresh(task, factory, settings, dirty, scheduled=True)
+        conn = client.__enter__.return_value
+        dirty.assert_called_once_with(conn)
+        if closed and more:
+            conn.set.assert_called_once_with(dispatch.GEO_YIELD_KEY, "1", ex=600)
+        else:
+            conn.set.assert_not_called()
+        if more:
+            task.apply_async.assert_called_once_with(kwargs={"sources": more,
+                "include_unmapped": True, "scheduled": True, "parent_run_id": "wave"}, countdown=delay)
+            assert result["continuation_task_id"] == task.apply_async.return_value.id
+        else:
+            task.apply_async.assert_not_called()
