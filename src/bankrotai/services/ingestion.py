@@ -465,6 +465,7 @@ class NationwideIngestionService:
                     return result
                 if page.next_cursor is None:
                     reached_source_end = True
+                    result.catalogue_end_reached = True
                     result.resume_cursor = None
                     result.connector_checkpoint = None
                     break

@@ -298,6 +298,7 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         if result.elapsed_seconds else 0,
         "filter_signature": result.filter_signature,
         "resumed_from_run_id": result.resumed_from_run_id,
+        "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
         "detail_attempts": result.detail_attempts,

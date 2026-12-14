@@ -24,6 +24,7 @@ const labels: Record<string, string> = {
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
 function value(row: Item, key: Key) {
+  if (key === "coverage" && row.catalogue_scanned && !row.complete) return "Обход без сверки";
   if (key === "coverage") return row.complete ? "Подтверждена" : row.status === "running" ? "Проверяется" : "Не подтверждена";
   if (key === "rejected" || key === "quarantined") return row[key] ?? null;
   if (key === "status") return labels[row.status] || "Нет данных";
@@ -61,6 +62,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
   }).filter(row => {
     const name = registry.get(row.source)?.display_name_ru ?? "";
     if (!(row.source + " " + name).toLowerCase().includes(query.trim().toLowerCase())) return false;
+    if (filter === "scan") return row.catalogue_scanned && !row.complete;
     if (filter === "full") return row.complete;
     if (filter === "incomplete") return !row.complete;
     if (filter === "running") return row.status === "running";
@@ -98,6 +100,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
         <option value="all">Все площадки</option><option value="dates">Проблемы с датами</option>
         <option value="geo">Нет координат</option><option value="empty">Нет продаж в срезе</option>
         <option value="full">Полный проход</option><option value="running">В работе</option>
+        <option value="scan">Обход без сверки</option>
         <option value="incomplete">Полнота не подтверждена</option>
         <option value="bad">Ошибки и ограничения</option>
       </select></label>
@@ -124,6 +127,6 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       </table>
       {!rows.length && <p>Площадок с такими условиями нет.</p>}
     </div>
-    <p>Полный проход означает, что загрузчик подтвердил обход каталога без ошибок и карантина. В CSV входят все столбцы выбранных строк. Итоги по выбранным площадкам включают активные продажи без дублей. Пустая ячейка или прочерк означает отсутствие данных. Число просмотренных записей относится ко всем категориям последней загрузки и не подтверждает полноту охвата. Публичные предложения без отдельного аукциона не входят в число аукционов без даты.</p>
+    <p>Полный проход означает, что загрузчик обошёл каталог без ошибок и карантина и выполнил сверку пропавших лотов. «Обход без сверки» означает, что загрузчик дошёл до конца каталога, но пропавшие лоты автоматически не архивируются. В CSV входят все столбцы выбранных строк. Итоги по выбранным площадкам включают активные продажи без дублей. Пустая ячейка или прочерк означает отсутствие данных. Число просмотренных записей относится ко всем категориям последней загрузки и не подтверждает полноту охвата. Публичные предложения без отдельного аукциона не входят в число аукционов без даты.</p>
   </section>;
 }

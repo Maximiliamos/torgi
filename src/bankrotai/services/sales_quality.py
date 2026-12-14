@@ -93,6 +93,22 @@ def _refresh() -> None:
             _refreshing = False
 
 
+def catalogue_scanned(record: Any) -> bool:
+    """A scan can reach its last page without enabling missing-lot reconciliation."""
+    if not record or record.status != "success" or record.items_failed or record.quarantined:
+        return False
+    if record.complete_source_run:
+        return True
+    if not record.pages_scanned or record.phase != "complete" or record.cursor:
+        return False
+    if record.reached is not None:
+        return record.reached is True
+    # Older nationwide regional scans expose both the last region and end cursor.
+    return bool(record.source_system == "torgi-russia.ru" and record.total
+                and record.current == record.total and record.total > 0
+                and record.has_cursor)
+
+
 def sales_quality(session: Session) -> dict[str, Any]:
     global _refreshing
     run = session.execute(select(LotSyncRun.id, LotSyncRun.status, LotSyncRun.created_at,
@@ -117,6 +133,12 @@ def sales_quality(session: Session) -> dict[str, Any]:
                    LotSyncSourceRun.items_seen, LotSyncSourceRun.items_failed,
                    LotSyncSourceRun.pages_scanned, LotSyncSourceRun.items_inserted,
                    LotSyncSourceRun.complete_source_run,
+                   history.checkpoint_json["catalogue_end_reached"].as_boolean().label("reached"),
+                   history.checkpoint_json["phase"].as_string().label("phase"),
+                   history.checkpoint_json["resume_cursor"].as_string().label("cursor"),
+                   history.checkpoint_json["progress_current"].as_integer().label("current"),
+                   history.checkpoint_json["progress_total"].as_integer().label("total"),
+                   history.checkpoint_json["resume_cursor"].is_not(None).label("has_cursor"),
                    LotSyncSourceRun.checkpoint_json["items_rejected"].as_integer().label("rejected"),
                    LotSyncSourceRun.checkpoint_json["quarantined_records"].as_integer().label("quarantined"))
             .where(LotSyncSourceRun.sync_run_id == run.id))}
@@ -142,7 +164,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
         complete = bool(record and status == "success" and record.complete_source_run
                         and not record.items_failed and not record.quarantined)
         items.append({"source": source, "status": status,
-                      "complete": complete,
+                      "complete": complete, "catalogue_scanned": catalogue_scanned(record),
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,
                       "last_complete": successes.get(source),
