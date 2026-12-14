@@ -325,3 +325,34 @@ def test_r7_reconciliation_excludes_ended_auctions_from_db_eligibility() -> None
     assert report["dataset_unique_lot_count"] == 1
     assert report["missing_from_dataset_count"] == 0
     assert report["extra_in_dataset_count"] == 0
+
+
+@pytest.mark.parametrize("source_flags", [
+    {"is_active": False}, {"is_archived": True}, {"source_status": "Торги завершены"},
+])
+def test_closed_primary_must_be_absent_and_stale_points_still_fail(source_flags):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        active, closed = _mapped_lot("current"), _mapped_lot("former")
+        canonical = CanonicalLot(canonical_key="former", title=closed.title)
+        session.add_all([active, closed, canonical])
+        session.flush()
+        session.add(SourceLot(source_system=closed.source_system, external_id=closed.external_id,
+                              canonical_lot_id=canonical.id, processed_lot_id=closed.id, **source_flags))
+        session.flush()
+        dataset = MapDataset(version="test-r15", is_current=True, status="ready",
+                             point_count=1, tile_count=1, published_at=utc_now())
+        session.add(dataset)
+        session.flush()
+        tile = MapTile(dataset_id=dataset.id, z=12, x=0, y=0, feature_count=1, etag="a" * 64,
+                       payload_json={"features": [{"kind": "lot", "id": active.id}]})
+        session.add(tile)
+        session.commit()
+        report = map_delivery_reconciliation_report(session)
+        assert report["ok"] and report["db_eligible_count"] == 1
+        tile.payload_json = {"features": [{"kind": "lot", "id": i} for i in (active.id, closed.id)]}
+        tile.feature_count = dataset.point_count = 2
+        session.commit()
+        report = map_delivery_reconciliation_report(session)
+        assert not report["ok"] and report["extra_in_dataset_count"] == 1
