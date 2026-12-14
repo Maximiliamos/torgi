@@ -29,7 +29,7 @@ jobs:
       REDIS_CONTAINER: bankrotai-home-redis
       POSTGRES_CONTAINER: bankrotai-home-postgres
       DOCKER_NETWORK: bankrotai-home
-      CONFIG_ROOT: C:\ProgramData\BankrotAI
+      CONFIG_ROOT: C:\BankrotAI\service-data
       API_KEY: ${{ secrets.KOYEB_SERVICE_KEY }}
       SESSION_SECRET: ${{ secrets.AUTH_SESSION_SECRET }}
       FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT: ${{ vars.FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT }}
@@ -66,7 +66,7 @@ jobs:
               }
           }
 
-          $drBackupRoot = Join-Path $env:CONFIG_ROOT 'dr-backups'
+          $drBackupRoot = 'C:\BankrotAI\storage\dr-backups'
           if (Test-Path -LiteralPath $drBackupRoot) {
             $drive = Get-PSDrive -Name C
             $freeGb = [math]::Round($drive.Free / 1GB, 2)

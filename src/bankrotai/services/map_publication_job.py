@@ -8,6 +8,21 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
+MAP_BUILD_LOCK = "bankrotai:map-dataset-build"
+GEO_YIELD_KEY = "bankrotai:geo-yield-to-publication"
+
+
+def map_needs_geo_pause(redis_url: str) -> bool:
+    """Let an in-flight build or its bounded retry finish before another GEO batch."""
+    from redis import Redis
+
+    client = Redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        return bool(client.get(MAP_BUILD_LOCK) or client.get(GEO_YIELD_KEY))
+    finally:
+        client.close()
+
+
 
 def publish_current_map_dataset(
     session_factory: Callable[[], Session], *, settings: Any,
@@ -23,7 +38,7 @@ def publish_current_map_dataset(
     from bankrotai.services.map_dataset_version import dataset_matches_current_pipeline
 
     client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
-    lock = client.lock("bankrotai:map-dataset-build", timeout=1800, blocking_timeout=0)
+    lock = client.lock(MAP_BUILD_LOCK, timeout=1800, blocking_timeout=0)
     if not lock.acquire(blocking=False):
         client.close()
         return {"status": "skipped", "reason": "build-already-running"}
@@ -32,6 +47,10 @@ def publish_current_map_dataset(
             blockers = map_publication_blockers(session)
             if blockers:
                 mark_dirty(client)
+                if blockers == ["geo_in_progress"]:
+                    # Cover the 180s quiet window plus beat jitter. The running
+                    # batch finishes normally. A lost retry cannot freeze GEO.
+                    client.set(GEO_YIELD_KEY, "1", ex=300)
                 return {"status": "deferred", "reason": "upstream_work_in_progress", "blockers": blockers}
             source_fingerprint = map_source_fingerprint(session)
             current_version = session.scalar(

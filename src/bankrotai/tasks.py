@@ -222,7 +222,10 @@ def recalculate_public_offer_prices_task() -> dict[str, int]:
 @celery_app.task(bind=True, name="bankrotai.tasks.geocode_pending_lots_task")
 def geocode_pending_lots_task(self, continuation_depth: int = 0) -> dict[str, Any]:
     from bankrotai.services.geo_backfill import geocode_pending_lots
+    from bankrotai.services.map_publication_job import map_needs_geo_pause
 
+    if map_needs_geo_pause(settings.redis_url):
+        return {"status": "deferred", "reason": "map_publication", "resume": "celery-beat"}
     task_id = str(self.request.id or uuid())
     result: dict[str, Any] = geocode_pending_lots(
         SessionLocal,
@@ -246,7 +249,14 @@ def geocode_pending_lots_task(self, continuation_depth: int = 0) -> dict[str, An
             result["map_dataset_build"] = {"status": "dirty_mark_failed", "error": str(exc)[:500]}
     if result.get("queued", 0) >= _GEO_BATCH_LIMIT and result.get("processed", 0) >= _GEO_BATCH_LIMIT:
         next_depth = max(0, int(continuation_depth)) + 1
-        if next_depth < _GEO_CONTINUATION_MAX_BATCHES:
+        blocked = sum(
+            int(count) for reason, count in (result.get("failure_reasons") or {}).items()
+            if reason.endswith(":circuit_open")
+        )
+        if blocked * 2 >= result["processed"]:
+            # Do not burn through the remaining queue while providers cool down.
+            result["continuation"] = {"status": "deferred", "reason": "provider_cooldown", "resume": "celery-beat"}
+        elif next_depth < _GEO_CONTINUATION_MAX_BATCHES:
             result["continuation"] = _schedule_geocode_continuation(next_depth)
         else:
             result["continuation"] = {
@@ -355,7 +365,10 @@ def schedule_geo_fast_drain() -> str:
 @celery_app.task(bind=True, name="bankrotai.tasks.recover_ik12_geo_task")
 def recover_ik12_geo_task(self) -> dict[str, Any]:
     from bankrotai.services.geo_backfill import run_ik12_recovery_batch
+    from bankrotai.services.map_publication_job import map_needs_geo_pause
 
+    if map_needs_geo_pause(settings.redis_url):
+        return {"status": "deferred", "reason": "map_publication", "resume": "celery-beat"}
     task_id = str(self.request.id or uuid())
     result: dict[str, Any] = run_ik12_recovery_batch(
         SessionLocal,
