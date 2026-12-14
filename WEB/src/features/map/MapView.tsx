@@ -92,9 +92,11 @@ export const formatMoscowDate = (value: string) => {
 };
 
 export const auctionTimingText = (lot: Pick<MapLot, "auction_at" | "application_start_at" |
-  "application_deadline" | "auction_timing_kind" | "unverified_auction_fields">) => {
+  "application_deadline" | "result_at" | "auction_timing_kind" | "unverified_auction_fields">) => {
   if (lot.auction_at) return `${formatMoscowDate(lot.auction_at)} МСК`;
   if (lot.unverified_auction_fields?.includes("auction_at")) return "Требует проверки на площадке";
+  if (lot.auction_timing_kind === "minimum_price") return "Продажа по минимально допустимой цене";
+  if (lot.auction_timing_kind === "sealed_bids") return "Закрытая подача ценовых предложений";
   if (lot.auction_timing_kind === "public_offer" && lot.application_deadline) {
     const start = lot.application_start_at ? `с ${formatMoscowDate(lot.application_start_at)} ` : "";
     return `Публичное предложение: заявки ${start}до ${formatMoscowDate(lot.application_deadline)} МСК`;
@@ -896,6 +898,10 @@ function LotPreview({
           <dd>{lot.address || ""}</dd>
           <dt>Кадастр:</dt>
           <dd>{lot.cadastral_number || ""}</dd>
+          {lot.application_start_at && <>
+            <dt>Начало приёма заявок:</dt>
+            <dd>{formatMoscowDate(lot.application_start_at)} МСК</dd>
+          </>}
           <dt>Подача заявок до:</dt>
           <dd>
             {lot.application_deadline
@@ -905,6 +911,10 @@ function LotPreview({
           </dd>
           <dt>Торги:</dt>
           <dd>{auctionTimingText(lot)}</dd>
+          {lot.result_at && <>
+            <dt>Подведение итогов:</dt>
+            <dd>{formatMoscowDate(lot.result_at)} МСК</dd>
+          </>}
           {lot.procedure_number && (
             <>
               <dt>Процедура:</dt>

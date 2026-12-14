@@ -1,0 +1,108 @@
+"""Bounded companion pass under the date worker lease. Never changes native clocks."""
+import asyncio
+from datetime import timedelta
+import logging
+import time
+
+import requests
+from sqlalchemy import select
+
+from bankrotai.db import SourceLot
+from bankrotai.services.linked_timing import KEY, linked_observation, target
+
+log = logging.getLogger(__name__)
+
+
+def fetch_trade(url):
+    from bankrotai.connectors.registry.cdtrf_public import checked_url, parse_detail
+    from bankrotai.services.etp_cdtrf_canary import _http_get
+    url, _ = checked_url(url)
+    with requests.Session() as client:
+        response = _http_get(client, url, accepts="text/html")
+        return parse_detail(response.text, url)
+
+
+def pending(rows, now):
+    groups: dict[str, list[tuple]] = {"torgi.gov.ru": [], "cdtrf.ru": []}
+    cutoff = (now - timedelta(hours=12)).isoformat()
+    for row in rows:
+        key = target(row)
+        if not key:
+            continue
+        if row.auction_at and row.application_start_at and row.application_deadline:
+            continue
+        if key[0] == "cdtrf.ru" and (row.auction_at or not row.application_deadline):
+            continue
+        last = row.raw_data.get(KEY)
+        checked = str(last.get("checked") or "") if isinstance(last, dict) and last.get("url") == key[2] else ""
+        if checked < cutoff:
+            sealed = "закрытой формой представления предложений" in str(row.raw_data.get("trade_form")).casefold()
+            groups[key[0]].append((checked, not sealed, -row.id, key))
+    return {name: [(-n, k) for _, _, n, k in sorted(items)] for name, items in groups.items()}
+
+
+def save(row, key, official, now):
+    if not row or target(row) != key or row.is_archived:
+        return False
+    item = linked_observation(row, official, now) if official is not None else None
+    old = row.raw_data.get(KEY)
+    if not isinstance(old, dict):
+        old = {}
+    record = item or {"checked": now.isoformat(), "url": key[2], "status": "unconfirmed"}
+    row.raw_data = {**row.raw_data, KEY: record}
+    return {k: v for k, v in old.items() if k != "checked"} != {
+        k: v for k, v in record.items() if k != "checked"} and bool(item or old.get("external_id"))
+
+
+def reconcile_gis(factory, entries, now):
+    changed = 0
+    for offset in range(0, len(entries), 100):
+        batch = dict(entries[offset:offset + 100])
+        with factory() as session:
+            officials = {r.external_id: r for r in session.scalars(select(SourceLot).where(
+                SourceLot.source_system == "torgi.gov.ru",
+                SourceLot.external_id.in_([key[1] for key in batch.values()])))}
+            for row in session.scalars(select(SourceLot).where(SourceLot.id.in_(list(batch))).with_for_update()):
+                key = batch[row.id]
+                changed += save(row, key, officials.get(key[1]), now)
+            session.commit()
+    return changed
+
+
+async def refresh_links(worker, run_id, groups, now, access_error):
+    updated = 0
+    for offset in range(0, min(len(groups["torgi.gov.ru"]), worker.limit_per_source), 100):
+        if time.monotonic() >= worker.deadline:
+            break
+        worker._raise_if_stalled(run_id)
+        batch = groups["torgi.gov.ru"][offset:min(offset + 100, worker.limit_per_source)]
+        updated += reconcile_gis(worker.session_factory, batch, now)
+    budget_end = min(worker.deadline - 26, time.monotonic() + 90)
+    for i, (row_id, key) in enumerate(groups["cdtrf.ru"][:min(40, worker.limit_per_source)]):
+        if time.monotonic() >= budget_end:
+            break
+        if i:
+            await asyncio.sleep(max(1, worker.interval))
+        worker._raise_if_stalled(run_id)
+        with worker.session_factory() as session:
+            if access_error(session, "cdtrf.ru"):
+                break
+        try:
+            trade = await worker._await_with_lease_heartbeat(run_id, asyncio.to_thread(fetch_trade, key[2]))
+        except requests.RequestException as exc:
+            log.warning("Linked CDTRF request failed (%s)", type(exc).__name__)
+            break
+        except ValueError as exc:
+            response = getattr(exc, "response", None)
+            if response is not None and response.status_code not in (404, 410):
+                log.warning("Linked CDTRF request deferred (%s)", response.status_code)
+                break
+            trade = None
+        with worker.session_factory() as session:
+            row = session.get(SourceLot, row_id, with_for_update=True)
+            try:
+                updated += save(row, key, trade, now)
+            except ValueError:
+                updated += save(row, key, None, now)
+            session.commit()
+    return updated
