@@ -376,3 +376,35 @@ def test_transport_purpose_of_building_is_not_a_vehicle():
     from bankrotai.connectors.etp_sources.aukcioncenter import _asset_class
     assert _asset_class('Сооружение, назначение: транспортное, кадастровый номер 66:44:0102002:608') == 'real_estate'
     assert _asset_class('Здание и транспортное средство, автомобиль ГАЗ') == 'mixed'
+
+
+def _scheduled_lot(number: int, end: str) -> str:
+    return f"""
+    <table><thead><tr><th>Лот №{number}: Земельный участок с двумя строениями</th></tr></thead>
+    <tbody><tr><td>Периоды проведения торгов
+    <table><tr><th>Дата начала приёма заявок</th><th>Дата окончания приёма заявок</th></tr>
+      <tr><td>17.04.2017 00:00</td><td>24.04.2017 00:00</td></tr>
+      <tr><td>24.04.2017 00:00</td><td>{end}</td></tr>
+    </table></td></tr></tbody></table>
+    """
+
+
+def test_lot_table_reads_full_periods_without_sibling_clocks_or_status():
+    sibling = "<div>Лот №1: Квартира. Торги завершены. Аукцион состоится 05.05.2024 17:00</div>"
+    key = "aukcioncenter.ru:103550099:5"
+    detail = parse_detail(PROFILE, sibling + _scheduled_lot(5, "08.05.2017 00:00"),
+                          detail_url_value=detail_request_url(key), external_id=key)
+    assert detail.title == "Земельный участок с двумя строениями"
+    assert detail.application_start_at.isoformat() == "2017-04-17T00:00:00"
+    assert detail.application_deadline.isoformat() == "2017-05-08T00:00:00"
+    assert detail.auction_status == "unknown"
+    assert detail.auction_at is None
+
+
+def test_lot_table_does_not_infer_a_deadline_from_a_broken_period():
+    key = "aukcioncenter.ru:103550099:5"
+    html = _scheduled_lot(5, "01.01.2017 00:00")
+    detail = parse_detail(PROFILE, html, detail_url_value=detail_request_url(key), external_id=key)
+    assert detail.application_start_at is detail.application_deadline is None
+    with pytest.raises(ValueError, match="individual_lot_section_not_proven"):
+        parse_detail(PROFILE, html + html, detail_url_value=detail_request_url(key), external_id=key)
