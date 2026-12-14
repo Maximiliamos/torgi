@@ -408,7 +408,6 @@ class NationwideIngestionService:
             if spec.reconcile_missing and not connector.safe_for_reconciliation:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
-            reached_source_end = False
             for _page_number in range(1, page_limit + 1):
                 page = await self._await_with_lease_heartbeat(
                     run_id,
@@ -464,7 +463,6 @@ class NationwideIngestionService:
                     self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
                     return result
                 if page.next_cursor is None:
-                    reached_source_end = True
                     result.catalogue_end_reached = True
                     result.resume_cursor = None
                     result.connector_checkpoint = None
@@ -472,7 +470,7 @@ class NationwideIngestionService:
                 cursor = page.next_cursor
             if not spec.reconcile_missing:
                 result.complete_source_run = False
-                if spec.require_source_end and not reached_source_end:
+                if spec.require_source_end and not result.catalogue_end_reached:
                     raise RuntimeError("operator source page limit exhausted before last page")
                 if result.quarantined_records:
                     result.status = "partial"
@@ -488,8 +486,8 @@ class NationwideIngestionService:
                 self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
                 self._record_source_resilience_outcome(result)
                 return result
-            result.complete_source_run = reached_source_end
-            if not reached_source_end:
+            result.complete_source_run = result.catalogue_end_reached
+            if not result.catalogue_end_reached:
                 raise RuntimeError("source pagination exceeded the safety page limit")
             if result.quarantined_records:
                 result.complete_source_run = False
