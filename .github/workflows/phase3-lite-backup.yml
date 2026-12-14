@@ -124,7 +124,7 @@ jobs:
         id: cadence
         shell: powershell
         run: |
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           $due = $true
           $force = ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ inputs.force }}' -eq 'true')
           if (-not $force -and (Test-Path -LiteralPath $root)) {
@@ -142,7 +142,7 @@ jobs:
               Select-Object -First 1
             if ($latestVerified) {
               $ageHours = ((Get-Date).ToUniversalTime() - $latestVerified.File.LastWriteTimeUtc).TotalHours
-              Write-Output "Latest verified D: backup age: $([math]::Round($ageHours,2)) hours"
+              Write-Output "Latest verified C: backup age: $([math]::Round($ageHours,2)) hours"
               $currentSchema = $null
               try {
                 $schemaRows = @(docker exec bankrotai-home-postgres psql -U bankrotai -d bankrotai -Atc 'SELECT version_num FROM alembic_version LIMIT 1' 2>$null)
@@ -168,14 +168,14 @@ jobs:
         shell: powershell
         run: .\\scripts\\ensure-docker-for-backup.ps1 -TimeoutSeconds 150
 
-      - name: Verify C temp headroom and D backup capacity
+      - name: Verify C capacity for temporary and final dumps
         if: steps.cadence.outputs.due == 'true'
         shell: powershell
         run: |
-          if (-not (Get-PSDrive -Name D -ErrorAction SilentlyContinue)) {
-            throw 'Backup refused: D: drive is not available'
+          if (-not (Get-PSDrive -Name C -ErrorAction SilentlyContinue)) {
+            throw 'Backup refused: C: drive is not available'
           }
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           New-Item -ItemType Directory -Force -Path $root | Out-Null
           $latestDump = Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.dump' |
             Sort-Object LastWriteTimeUtc -Descending |
@@ -183,38 +183,37 @@ jobs:
           $estimatedGb = if ($latestDump) { [math]::Ceiling(($latestDump.Length / 1GB) * 1.25) } else { 30 }
           $requiredGb = [math]::Max(30, $estimatedGb)
           $cFree = [math]::Round((Get-PSDrive -Name C).Free / 1GB, 2)
-          $dFree = [math]::Round((Get-PSDrive -Name D).Free / 1GB, 2)
-          Write-Output "Backup preflight: C temp headroom=$cFree GB; D destination headroom=$dFree GB; required=$requiredGb GB"
-          if ($cFree -lt $requiredGb) { throw "Backup refused: C: has only $cFree GB free; temporary pg_dump needs about $requiredGb GB" }
-          if ($dFree -lt $requiredGb) { throw "Backup refused: D: has only $dFree GB free; destination needs about $requiredGb GB" }
+          $combinedGb = 2 * $requiredGb
+          Write-Output "C free space is $cFree GB. Temporary and final dumps need $combinedGb GB."
+          if ($cFree -lt $combinedGb) { throw "Backup refused: C: has only $cFree GB free. Need $combinedGb GB for both dumps." }
 
       - name: Create verified backup and keep only the newest pair
         if: steps.cadence.outputs.due == 'true'
         shell: powershell
         run: |
-          .\scripts\backup-home-postgres.ps1 -Destination 'D:\BankrotAI\dr-backups' -RetainCount 3 -VerifyRestore
-          $latest = Get-ChildItem 'D:\BankrotAI\dr-backups' -Filter 'bankrotai-*.json' -File |
+          .\scripts\backup-home-postgres.ps1 -Destination 'C:\BankrotAI\storage\dr-backups' -RetainCount 3 -VerifyRestore
+          $latest = Get-ChildItem 'C:\BankrotAI\storage\dr-backups' -Filter 'bankrotai-*.json' -File |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-          if (-not $latest) { throw 'Verified backup metadata was not created on D:' }
+          if (-not $latest) { throw 'Verified backup metadata was not created on C:' }
           $meta = Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json
-          if ($meta.restore_verification -ne 'passed') { throw "Latest D: backup is not restore-verified: $($meta.restore_verification)" }
+          if ($meta.restore_verification -ne 'passed') { throw "Latest C: backup is not restore-verified: $($meta.restore_verification)" }
           Copy-Item $latest.FullName "$env:RUNNER_TEMP\phase3-backup-result.json" -Force
 
-      - name: Remove superseded C backup roots after verified D backup
+      - name: Remove legacy backup roots after verifying the storage copy
         if: steps.cadence.outputs.due == 'true'
         shell: powershell
         run: |
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           $latest = Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-          if (-not $latest) { throw 'Refusing C backup cleanup: verified D metadata is missing' }
+          if (-not $latest) { throw 'Refusing C backup cleanup: verified storage metadata is missing' }
           $meta = Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json
           if ($meta.restore_verification -ne 'passed' -or -not $meta.backup_file -or -not (Test-Path -LiteralPath ([string]$meta.backup_file))) {
-            throw 'Refusing C backup cleanup: latest D backup is not restore-verified'
+            throw 'Refusing C backup cleanup: latest storage backup is not restore-verified'
           }
           $actual = (Get-FileHash -LiteralPath ([string]$meta.backup_file) -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne ([string]$meta.sha256).ToLowerInvariant()) {
-            throw 'Refusing C backup cleanup: latest D backup checksum mismatch'
+            throw 'Refusing C backup cleanup: latest storage backup checksum mismatch'
           }
           foreach ($legacy in @(
             'C:\BankrotAI\backups\postgres',

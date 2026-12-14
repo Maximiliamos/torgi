@@ -204,6 +204,6 @@ def test_legacy_tbankrot_cookie_migration_cannot_block_home_deploy() -> None:
 
 def test_home_deploy_pre_migration_backup_uses_d_drive() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "$backupRoot = 'D:\\BankrotAI\\db-backups'" in workflow
-    assert "Pre-migration backup refused: D: drive is not available" in workflow
+    assert "$backupRoot = 'C:\\BankrotAI\\storage\\db-backups'" in workflow
+    assert "Pre-migration backup refused: C: drive is not available" in workflow
     assert "Select-Object -Skip 1" in workflow

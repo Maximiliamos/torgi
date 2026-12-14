@@ -17,7 +17,7 @@ if (-not $OutputFile) { throw 'ETP canary preflight requires an output file' }
 if ($LASTEXITCODE -ne 0) { throw 'ETP canary preflight acceptance failed' }
 
 function Test-RecentRestoreVerifiedBackup {
-    $root = 'D:\BankrotAI\dr-backups'
+    $root = 'C:\BankrotAI\storage\dr-backups'
     if (-not (Test-Path -LiteralPath $root)) { return $false }
     $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' |
         Sort-Object LastWriteTimeUtc -Descending)

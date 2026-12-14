@@ -65,7 +65,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           if (-not (Test-Path -LiteralPath $root)) { throw 'Missing backup directory' }
           $manifests = @(Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' |
             Sort-Object LastWriteTimeUtc -Descending)

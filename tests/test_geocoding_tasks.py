@@ -305,3 +305,55 @@ def test_map_build_defers_before_heavy_work_while_ingestion_is_running(monkeypat
     assert result["status"] == "deferred"
     assert result["blockers"] == ["ingestion_in_progress"]
     assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
+
+
+def test_periodic_geo_respects_map_lock_and_publication_retry(monkeypatch):
+    import redis
+    from bankrotai.services.map_publication_job import MAP_BUILD_LOCK, GEO_YIELD_KEY
+    monkeypatch.setattr(redis, "Redis", FakeRedis)
+    for key in (MAP_BUILD_LOCK, GEO_YIELD_KEY):
+        monkeypatch.setattr(FakeRedis, "values", {key: "1"})
+        for task in (tasks.geocode_pending_lots_task, tasks.recover_ik12_geo_task):
+            assert task.run()["reason"] == "map_publication"
+
+
+def test_bulk_circuit_does_not_consume_more_batches(monkeypatch):
+    import redis
+    monkeypatch.setattr(redis, "Redis", FakeRedis)
+    monkeypatch.setattr(FakeRedis, "values", {})
+    monkeypatch.setattr(geo_backfill, "geocode_pending_lots", lambda *a, **kw: {
+        "queued": 500, "processed": 500, "geocoded": 0,
+        "failure_reasons": {"nspd_cadastral:circuit_open": 249, "nspd_cadastral_alt:circuit_open": 250},
+    })
+    assert tasks.geocode_pending_lots_task.run()["continuation"]["reason"] == "provider_cooldown"
+
+
+def test_blocked_map_yields_one_bounded_window_without_forcing_publication(monkeypatch):
+    import redis
+    from bankrotai.services.map_publication_job import GEO_YIELD_KEY
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+
+    class Lock:
+        def acquire(self, **_kwargs): return True
+        def release(self): pass
+
+    windows = []
+
+    class Redis(FakeRedis):
+        def lock(self, *_args, **_kwargs): return Lock()
+        def set(self, key, value, **kwargs):
+            if key == GEO_YIELD_KEY:
+                windows.append(kwargs["ex"])
+            super().set(key, value)
+
+    monkeypatch.setattr(FakeRedis, "values", {})
+    monkeypatch.setattr(redis, "Redis", Redis)
+    monkeypatch.setattr(tasks, "SessionLocal", Session)
+    monkeypatch.setattr(map_builder, "map_publication_blockers", lambda _: ["geo_in_progress"])
+    assert tasks.build_map_dataset_task.run()["status"] == "deferred"
+    assert windows == [300]
+    assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
+    assert tasks.geocode_pending_lots_task.run()["reason"] == "map_publication"

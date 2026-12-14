@@ -36,7 +36,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           $files = @(Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' |
             Sort-Object LastWriteTimeUtc -Descending)
           $verified = $false

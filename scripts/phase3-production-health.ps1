@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$BackupDirectory = 'D:\BankrotAI\dr-backups',
+    [string]$BackupDirectory = 'C:\BankrotAI\storage\dr-backups',
     [string]$LogDirectory = 'C:\BankrotAI\logs\phase3-health',
     [string]$OutputPath = '',
     [int]$MaxBackupAgeHours = 60,

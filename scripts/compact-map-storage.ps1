@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Apply,
-    [string]$BackupDirectory = 'D:\BankrotAI\dr-backups',
+    [string]$BackupDirectory = 'C:\BankrotAI\storage\dr-backups',
     [int]$MaxBackupAgeHours = 60,
     [double]$FreeSpaceMultiplier = 1.35,
     [int]$ExtraFreeGb = 10,
