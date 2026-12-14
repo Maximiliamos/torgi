@@ -84,6 +84,7 @@ class TorgiRussiaDetails:
             "application_start_at": self.application_start_at.isoformat() if self.application_start_at else None,
             "application_deadline": self.application_deadline.isoformat() if self.application_deadline else None,
             "auction_at": self.auction_at.isoformat() if self.auction_at else None,
+            "date_conflicts": sorted(self.date_conflicts),
             "detail_identity_verified": self.detail_identity_verified,
             "detail_external_id": self.detail_external_id,
         }

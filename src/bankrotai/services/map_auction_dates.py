@@ -115,7 +115,7 @@ def published_map_lot_ids(session) -> list[int]:
 
 def has_public_offer_period(source) -> bool:
     """A valid public-offer application period needs no invented auction clock."""
-    if auction_timing_kind(source) != "public_offer":
+    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids"}:
         return False
     start = source_auction_date(source, "application_start_at")
     deadline = source_auction_date(source, "application_deadline")
@@ -504,6 +504,16 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.deadline = time.monotonic() + self.max_seconds
         with self.session_factory() as session:
             self.published_ids = None if self.include_unmapped else published_map_lot_ids(session)
+        if (self.include_unmapped and self.refresh_closures
+                and any(spec.source_id == "torgi-russia.ru" for spec in specs)):
+            from bankrotai.services.linked_refresh import pending, refresh_links
+            now = datetime.now(timezone.utc)
+            with self.session_factory() as session:
+                rows = _candidate_rows(session, None, "torgi-russia.ru")
+                groups = pending(rows, now)
+            count = await refresh_links(self, run_id, groups, now, source_access_error)
+            if count:
+                self.field_counts["linked_timing"] += count
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
             sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
         failed = [r.source_system for r in results if r.status == "failed" or r.items_failed]

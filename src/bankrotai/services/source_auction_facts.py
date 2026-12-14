@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import re
 
+from bankrotai.services.linked_timing import evidence, form_kind
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.services.source_verification_metadata import verification_value
 
@@ -14,6 +15,11 @@ def auction_timing_kind(source) -> str:
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
+    linked = evidence(source).get("kind")
+    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction"}:
+        return linked
+    if source.source_system == "torgi.gov.ru" and form_kind(original.get("biddForm")) == "minimum_price":
+        return "minimum_price"
     receipt = raw.get("map_auction_dates_refresh")
     refreshed_type = None
     if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
@@ -98,7 +104,7 @@ def source_auction_date(source, field: str) -> datetime | None:
             # Legacy enrichment could read recommendation timelines. Keep
             # historical values in storage, but do not present them as facts.
             return None
-    return to_moscow_datetime(value)
+    return to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
 
 
 def unverified_auction_fields(source) -> list[str]:
