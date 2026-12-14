@@ -24,6 +24,7 @@ class ExactMetsView(HTMLParser):
         self.invalid = False
         self.result: str | None = None
         self.saw_primary_view = False
+        self.view_mark: tuple[int, int, int, int] | None = None
 
     @property
     def pending_exact_scope(self) -> bool:
@@ -55,6 +56,14 @@ class ExactMetsView(HTMLParser):
                     self.parts = []
                     self.size = self.matches = self.sku_count = 0
                     self.invalid = False
+        # A multi-lot procedure can contain hundreds of unselected views.
+        # Keep counting every SKU, but release complete SKU-less sibling views
+        # before they crowd out the procedure disclosure. Never drop the target.
+        if (tag == "div" and self.require_single_sku and self.start_depth is not None
+                and "generalview-container" in (values.get("class") or "").split()):
+            if self.view_mark is not None:
+                self.invalid = True
+            self.view_mark = self.depth, len(self.parts), self.size, self.sku_count
         self._append(self.get_starttag_text() or "")
         if values.get("itemprop") == "sku" and values.get("content") is not None:
             if self.start_depth is not None:
@@ -70,6 +79,12 @@ class ExactMetsView(HTMLParser):
     def handle_endtag(self, tag):
         self._append(f"</{tag}>")
         if tag == "div":
+            if self.view_mark is not None and self.view_mark[0] == self.depth:
+                _, offset, size, before = self.view_mark
+                if before == self.sku_count and not self.invalid:
+                    del self.parts[offset:]
+                    self.size = size
+                self.view_mark = None
             if self.start_depth == self.depth:
                 if self.pending_exact_scope:
                     self.result = "".join(self.parts)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from bankrotai.connectors.etp_sources.interval_timing import application_window, sale_form
+
 import asyncio
 import hashlib
 import re
@@ -352,8 +354,13 @@ def parse_detail(
         detail_url=detail_url,
         external_id=external_id or expected_external_id,
     )
-    text_value = _clean(_soup(html).get_text(" ", strip=True))
-    apply_detail_contract(lot, text_value)
+    soup = _soup(html)
+    apply_detail_contract(lot, _clean(soup.get_text(" ", strip=True)))
+    sale_type = expected_external_id.split(":")[1].rsplit("-", 1)[0]
+    lot.auction_type = sale_form(sale_type)
+    start, end = application_window(soup, sale_type)
+    if start and end:
+        lot.application_start_at, lot.application_deadline = start, end
     return lot
 
 

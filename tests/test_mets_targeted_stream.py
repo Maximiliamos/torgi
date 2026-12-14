@@ -144,3 +144,15 @@ def test_date_stream_scope_over_budget_falls_back_to_exact_lot():
     lot = parse_mets_lot(html, URL)
     assert lot.auction_at is None and lot.start_price == 1234567
     assert response.closed
+
+
+def test_long_sibling_views_do_not_displace_single_procedure_dates():
+    sibling = '<div class="generalview-container">' + "x" * 800 + "</div>"
+    body = ('<div class="competitions-block">' + sibling * 20 + view() + sibling * 20
+            + _procedure_timeline() + "</div>")
+    html = _read_bounded_detail_html(Response(body), limit=2500, expected_sku=SKU, prefer_procedure=True)
+    assert len(html.encode()) < 2500
+    assert parse_mets_lot(html, URL).application_deadline.isoformat() == "2026-12-20T18:00:00"
+    ambiguous = body.replace(sibling, view("244025-МЭТС-6"), 1)
+    html = _read_bounded_detail_html(Response(ambiguous), limit=2500, expected_sku=SKU, prefer_procedure=True)
+    assert parse_mets_lot(html, URL).auction_at is None

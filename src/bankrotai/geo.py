@@ -2042,7 +2042,7 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         source_field_value_sha256,
     )
 
-    observed_at = utc_now()
+    observed_at = getattr(final_result, 'cache_observed_at', None) or utc_now()
     source_row = session.scalar(
         select(SourceLot).where(
             SourceLot.processed_lot_id == lot.id,
@@ -2102,6 +2102,8 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         geometry_json=final_result.geometry_json,
         metadata_json={
             "query": final_result.query,
+            **({"cache_origin": "nspd_exact", "cache_key": getattr(final_result, "cache_origin_key", None)}
+               if getattr(final_result, "cache_origin_key", None) else {}),
             "source_identity": {
                 "source_system": lot.source_system,
                 "external_id": lot.external_id,
@@ -2140,7 +2142,8 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
     lot.current_geo_confidence = final_result.confidence
     lot.current_geo_observed_at = observed_at
 
-    if final_result.address and (not lot.address or len(lot.address) < 15 or is_incomplete_address(lot.address)):
+    if (final_result.address and not getattr(final_result, "cache_origin_key", None)
+            and (not lot.address or len(lot.address) < 15 or is_incomplete_address(lot.address))):
         lot.address = final_result.address
 
     lot.needs_geo_check = final_result.confidence not in {"high", "medium"}

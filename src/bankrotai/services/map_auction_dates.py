@@ -114,8 +114,8 @@ def published_map_lot_ids(session) -> list[int]:
 
 
 def has_public_offer_period(source) -> bool:
-    """A valid public-offer application period needs no invented auction clock."""
-    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids"}:
+    """Some confirmed procedures only publish an application period."""
+    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
         return False
     start = source_auction_date(source, "application_start_at")
     deadline = source_auction_date(source, "application_deadline")
@@ -197,7 +197,19 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             # starts and closure checks whenever their 12-hour retry expires.
             result.append((checked or datetime.min.replace(tzinfo=timezone.utc),
                            0 if core_missing else (1 if start_missing else 2), row.id))
-    return [row_id for _, _, row_id in sorted(result)]
+    # Reserve part of each wave for incomplete schedules. Keep a second
+    # oldest-first lane so recurring gaps cannot starve lifecycle checks.
+    ordered = sorted(result)
+    gaps = [entry for entry in ordered if entry[1] < 2]
+    complete = [entry for entry in ordered if entry[1] == 2]
+    if not include_complete or not complete or not gaps:
+        return [entry[2] for entry in ordered]
+    output: list[int] = []
+    for i in range(max((len(gaps) + 2) // 3, len(complete))):
+        output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
+        if i < len(complete):
+            output.append(complete[i][2])
+    return output
 
 
 def source_access_error(session, source: str) -> str | None:
@@ -423,7 +435,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "primary_auction_url": primary_auction_url,
         "observed": {k: v.isoformat() for k, v in observed.items()},
         "observed_auction_type": detail.auction_type,
-        "auction_at_applicable": not (auction_timing_kind(detail) == "public_offer" and detail.auction_at is None),
+        "auction_at_applicable": not (auction_timing_kind(detail) in {
+            "public_offer", "minimum_price", "sealed_bids", "notice"} and detail.auction_at is None),
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
@@ -447,6 +460,15 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "source_url": source_url,
             "evidence_kind": "parsed_exact_source_dates",
         }
+    if (row.source_system == "torgi-russia.ru"
+            and detail_raw.get("detail_enrichment_version") == 7
+            and detail_raw.get("detail_identity_verified") is True
+            and detail_raw.get("detail_external_id") == row.external_id
+            and _torgi_russia_url_matches(detail_raw.get("torgi_russia_url"), row.external_id)):
+        # Do not upgrade legacy media or unrelated fields on a dates-only fetch.
+        raw["verified_timing_links"] = {key: detail_raw.get(key) for key in (
+            "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
+            "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
     raw[RECEIPT] = {

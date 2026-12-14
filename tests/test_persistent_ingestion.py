@@ -2166,6 +2166,9 @@ def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_
     ("arbbitlot.ru", "arbbitlot_catalogue_detail_current_price_mismatch", "partial"),
     ("arbbitlot.ru", "arbbitlot_catalogue_detail_lot_number_mismatch", "failed"),
     ("etp-profit.ru", "Missing or incomplete Profit schedule", "partial"),
+    ("etp-profit.ru", "Invalid Profit period boundaries", "partial"),
+    ("roseltorg.ru", "Roseltorg price or acceptance state not verified", "partial"),
+    ("roseltorg.ru", "Roseltorg lot identity mismatch", "failed"),
     ("etp-profit.ru", "Profit lot identity or time zone mismatch", "failed"),
 ])
 def test_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, source_id_value, reason, expected):

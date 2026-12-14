@@ -13,6 +13,9 @@ KEY = "linked_timing_v1"
 
 def target(row):
     raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+    links = raw.get("verified_timing_links")
+    if isinstance(links, dict):
+        raw = links
     if (row.source_system != "torgi-russia.ru" or raw.get("detail_identity_verified") is not True
             or raw.get("detail_external_id") != row.external_id
             or not isinstance(raw.get("detail_enrichment_version"), int)
@@ -60,6 +63,8 @@ def form_kind(form):
     if not isinstance(form, dict):
         return None
     name = str(form.get("name") or "").casefold()
+    if form.get("code") == "IPS" and name == "сообщение о предоставлении (реализации)":
+        return "notice"
     if form.get("code") == "SMP" or name == "продажа по минимально допустимой цене":
         return "minimum_price"
     if "публичное предложение" in name or "посредством публичного предложения" in name:

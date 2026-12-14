@@ -782,3 +782,21 @@ def test_missing_start_precedes_complete_card_during_closure_refresh():
         rows[0].application_start_at = datetime(2026, 12, 1)
         session.commit()
         assert candidates(session, ids, rows[0].source_system, include_complete=True) == [rows[1].id, rows[0].id]
+
+
+def test_full_wave_reserves_capacity_for_closure_checks_and_gaps():
+    factory = sessions()
+    ids = mapped(factory, count=7)
+    now = datetime.now(timezone.utc)
+    with factory() as db:
+        rows = list(db.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows[:2]:
+            row.application_start_at = datetime(2026, 12, 1, 10)
+            row.application_deadline = datetime(2026, 12, 15, 18)
+            row.auction_at = datetime(2026, 12, 16, 12)
+        for row in rows[2:]:
+            row.raw_data = {RECEIPT: {"version": 1, "source_system": row.source_system,
+                "external_id": row.external_id, "checked_at_utc": (now-timedelta(hours=18)).isoformat()}}
+        db.commit()
+        order = candidates(db, ids, "bidexpert.ru", now=now, include_complete=True)
+        assert order == [rows[i].id for i in [2, 3, 4, 0, 5, 6, 1]]

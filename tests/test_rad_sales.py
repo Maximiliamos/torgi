@@ -34,3 +34,24 @@ def test_rad_only_uses_exact_owned_sales_links():
     assert sales_reference(form(URL)) == (URL, "РАД-123")
     for bad in (URL + "&other=1", URL.replace("sales.", "another."), URL.replace("https:", "http:")):
         assert sales_reference(form(bad)) is None
+
+
+@pytest.mark.parametrize("clock", [
+    '<span class="gray1">01.02.2027</span> c 11:00',
+    '<span class="gray1">01.02.2027 11:00</span><span class="gray1">01.02.2027 12:00</span>',
+])
+def test_rad_auction_scoped_windows(clock):
+    content = HTML.split("<table>")[0] + f"""
+    <div id="new-form-prop"><div class="page-product"><div class="tender">
+    Аукцион с открытой формой подачи предложений
+    <p>Время проведения процедуры <em class="gray1">{clock}</em></p>
+    <p>Период приёма заявок <em class="gray1"><span class="gray1">14.12.2026 09:00</span>
+    <span class="gray1">29.01.2027 17:00</span></em></p></div></div></div>"""
+    def read(raw):
+        return sales_period_dates(raw.encode(), reference=(URL, "РАД-123"), http_date=DATE, auction=True)
+    result = read(content)
+    assert result["auction_at"].isoformat() == "2027-02-01T11:00:00"
+    assert result["application_deadline"].isoformat() == "2027-01-29T17:00:00"
+    assert not read(content.replace("29.01", "09.02"))
+    assert not read(content.replace("16:54:40", "21:54:40"))
+    assert not read(content.replace('class="tender"', 'class="related"'))

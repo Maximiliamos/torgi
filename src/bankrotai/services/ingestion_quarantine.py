@@ -112,9 +112,13 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     )
     incomplete_offer = (
         result.source_system == "etp-profit.ru" and isinstance(exc, SourceSchemaError)
-        and reason == "Missing or incomplete Profit schedule"
+        and reason in {"Missing or incomplete Profit schedule", "Invalid Profit period boundaries"}
     )
-    if not (isolated_content or price_disagreement or incomplete_offer):
+    inactive_or_unpriced = (
+        result.source_system == "roseltorg.ru" and isinstance(exc, SourceSchemaError)
+        and reason == "Roseltorg price or acceptance state not verified"
+    )
+    if not (isolated_content or price_disagreement or incomplete_offer or inactive_or_unpriced):
         return False
     merge_page_quarantine(result, {
         "quarantined_records": 1,

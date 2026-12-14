@@ -164,16 +164,19 @@ class LotOnlineClient:
                                         expected_external_id=expected_external_id, requested_url=url)
         reference = fields.pop("sales_reference", None)
         primary = fields.get("primary_auction_url")
-        if (not primary and reference and "публичн" in str(fields.get("auction_type")).casefold()
-                and (not fields.get("application_start_at") or not fields.get("application_deadline"))):
+        form = str(fields.get("auction_type") or "").casefold()
+        is_auction = form.startswith("аукцион")
+        if (not primary and reference and ("публичн" in form or is_auction)
+                and (not fields.get("application_start_at") or not fields.get("application_deadline")
+                     or (is_auction and not fields.get("auction_at")))):
             from bankrotai.connectors.rad_sales import sales_period_dates
             linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("RAD sales redirect refused")
             linked.raise_for_status()
-            dates = sales_period_dates(linked.content, reference=reference, http_date=linked.headers.get("Date"))
+            dates = sales_period_dates(linked.content, reference=reference, http_date=linked.headers.get("Date"), auction=is_auction)
             if any(fields.get(k) and fields[k] != dates.get(k) for k in (
-                "application_start_at", "application_deadline") if k in dates):
+                "application_start_at", "application_deadline", "auction_at") if k in dates):
                 raise LotOnlineClientError("RAD sales dates conflict with catalogue")
             fields.update(dates)
         if primary and any(fields.get(field) is None for field in (

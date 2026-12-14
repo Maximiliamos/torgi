@@ -21,7 +21,7 @@ def sales_reference(form):
     return (url, code) if re.fullmatch(r"РАД-[0-9]{1,15}", code) else None
 
 
-def sales_period_dates(content, *, reference, http_date):
+def sales_period_dates(content, *, reference, http_date, auction=False):
     url, code = reference
     if not _LINK.fullmatch(url) or len(content) > 2_000_000:
         raise ValueError("Invalid RAD sales reference")
@@ -44,6 +44,8 @@ def sales_period_dates(content, *, reference, http_date):
     delta = abs((expected - shown).total_seconds())
     if min(delta, 86400-delta) > 90:
         return {}
+    if auction:
+        return _auction_dates(soup, url, code)
     headers = ["время начала периода, начала приема заявок", "время окончания приема заявок", "время окончания периода"]
     tables = [t for t in soup.select("table") if [
         " ".join(th.get_text(" ", strip=True).split()).casefold() for th in t.select("th")
@@ -67,3 +69,51 @@ def sales_period_dates(content, *, reference, http_date):
     return {"application_start_at": periods[0][0], "application_deadline": periods[-1][1],
             "primary_auction_url": url, "primary_auction_identity_verified": True,
             "primary_auction_id": code}
+
+
+def _auction_dates(soup, url, code):
+    scopes = soup.select("#new-form-prop .page-product .tender")
+    if len(scopes) != 1:
+        return {}
+    scope = scopes[0]
+    if not " ".join(scope.stripped_strings).casefold().startswith("аукцион"):
+        return {}
+    ranges: dict[str, tuple[datetime, datetime | None]] = {}
+    for paragraph in scope.find_all("p", recursive=False):
+        text = " ".join(paragraph.get_text(" ", strip=True).casefold().replace("ё", "е").split())
+        if text.startswith("период приема заявок"):
+            key = "apps"
+        elif text.startswith("время проведения процедуры"):
+            key = "auction"
+        else:
+            continue
+        if key in ranges:
+            return {}
+        nodes = paragraph.select("em.gray1 span.gray1")
+        stamps = [n.get_text(strip=True) for n in nodes]
+        if key == "auction" and len(stamps) == 1:
+            match = re.match(r"^время проведения процедуры (\d\d\.\d\d\.\d{4}) [сc] (\d\d:\d\d)\b", text)
+            if not match or match[1] != stamps[0]:
+                return {}
+            try:
+                ranges[key] = (datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"), None)
+            except ValueError:
+                return {}
+            continue
+        if len(stamps) != 2 or not all(re.fullmatch(r"\d\d\.\d\d\.\d{4} \d\d:\d\d", x) for x in stamps):
+            return {}
+        try:
+            a, b = [datetime.strptime(x, "%d.%m.%Y %H:%M") for x in stamps]
+        except ValueError:
+            return {}
+        if a >= b:
+            return {}
+        ranges[key] = (a, b)
+    if "apps" not in ranges or "auction" not in ranges:
+        return {}
+    deadline = ranges["apps"][1]
+    if deadline is None or deadline > ranges["auction"][0]:
+        return {}
+    return {"application_start_at": ranges["apps"][0], "application_deadline": ranges["apps"][1],
+            "auction_at": ranges["auction"][0], "primary_auction_url": url,
+            "primary_auction_identity_verified": True, "primary_auction_id": code}

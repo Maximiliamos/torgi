@@ -1455,6 +1455,10 @@ def _geocode_pending_lots_unlocked(
                 cached.hit_count += len(groups[cached.cache_key])
                 result["cache_hits"] += len(groups[cached.cache_key])
                 result["resolved_queries"] += 1
+            from bankrotai.services.nspd_reuse import reuse_nspd
+            result["nspd_reused"] = reuse_nspd(session, groups, resolved, utc_now(), _cached_result, _SUCCESS_CACHE_DAYS)
+            result["cache_hits"] += result["nspd_reused"]
+            result["resolved_queries"] = len(resolved)
             session.commit()
     missing_groups = {key: values for key, values in groups.items() if key not in resolved}
     workers = min(get_settings().geo_max_workers, max(1, len(missing_groups)))

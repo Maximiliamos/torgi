@@ -242,6 +242,7 @@ class BidExpertClient:
                 "current_stage_evidence": current_stages,
                 "raw_endpoint": endpoint,
             },
+            auction_type=self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов"),
             application_start_at=application_start,
             application_deadline=deadline,
             auction_at=auction_at,
