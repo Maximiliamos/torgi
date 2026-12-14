@@ -1056,7 +1056,7 @@ class CadastralGeocoder:
                         logger.info("NSPD returned no object for %s (HTTP 404)", query)
                         return None
                     category = classify_transport_exception(exc)
-                    record_provider_failure(
+                    failure_state = record_provider_failure(
                         "nspd",
                         category,
                         latency_ms=(time.monotonic() - attempt_started) * 1000,
@@ -1080,7 +1080,9 @@ class CadastralGeocoder:
                     ):
                         time.sleep(min(0.08, max(0.0, remaining - 1.1)))
                         continue
-                    self._open_circuit("nspd")
+                    # A single slow parcel should not suppress the next five minutes of bulk work.
+                    if interactive or category != "read_timeout" or failure_state.circuit_open_until:
+                        self._open_circuit("nspd")
                     logger.warning(
                         "NSPD request failed for %s; category=%s remaining=%.3fs: %s",
                         query,
