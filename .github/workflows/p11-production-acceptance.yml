@@ -95,7 +95,7 @@ jobs:
       - name: Verify fresh backup and isolated restore evidence
         shell: powershell
         run: |
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           $latest = Get-ChildItem -LiteralPath $root -Filter 'bankrotai-*.json' -File -ErrorAction Stop |
             Sort-Object LastWriteTimeUtc -Descending |
             Select-Object -First 1

@@ -11,7 +11,7 @@ param(
     [switch]$ConfirmProductionWrites,
     [switch]$DryRun,
     [string]$S3CapacityEvidencePath = '',
-    [string]$BackupDirectory = 'D:\\BankrotAI\\dr-backups'
+    [string]$BackupDirectory = 'C:\\BankrotAI\\storage\\dr-backups'
 )
 $ErrorActionPreference = 'Stop'
 if (-not $BackupScript) {

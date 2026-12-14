@@ -154,7 +154,7 @@ jobs:
       - name: Verify last restore, local disk and live S3 write capacity before heavy source run
         shell: powershell
         run: |
-          $backupDir = (Resolve-Path -LiteralPath 'D:\BankrotAI\dr-backups' -ErrorAction Stop).Path
+          $backupDir = (Resolve-Path -LiteralPath 'C:\BankrotAI\storage\dr-backups' -ErrorAction Stop).Path
           $guardPath = Join-Path $env:GITHUB_WORKSPACE 'scripts\preflight_capacity_guard.py'
           $probePath = Join-Path $env:GITHUB_WORKSPACE 'scripts\s3_capacity_probe.py'
           foreach ($path in @($guardPath, $probePath)) {

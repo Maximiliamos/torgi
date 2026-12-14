@@ -750,9 +750,9 @@ jobs:
           }
 
           if (-not $schemaAtHead) {
-            $backupRoot = 'D:\BankrotAI\db-backups'
-            if (-not (Get-PSDrive -Name D -ErrorAction SilentlyContinue)) {
-              throw 'Pre-migration backup refused: D: drive is not available'
+            $backupRoot = 'C:\BankrotAI\storage\db-backups'
+            if (-not (Get-PSDrive -Name C -ErrorAction SilentlyContinue)) {
+              throw 'Pre-migration backup refused: C: drive is not available'
             }
             New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
             $containerBackup = "/tmp/pre-migration-${env:GITHUB_SHA}.dump"

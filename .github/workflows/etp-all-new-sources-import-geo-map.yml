@@ -72,7 +72,7 @@ jobs:
             }
           }
           $found = $false
-          foreach ($file in @(Get-ChildItem -LiteralPath 'D:\BankrotAI\dr-backups' -File -Filter 'bankrotai-*.json' | Sort-Object LastWriteTimeUtc -Descending)) {
+          foreach ($file in @(Get-ChildItem -LiteralPath 'C:\BankrotAI\storage\dr-backups' -File -Filter 'bankrotai-*.json' | Sort-Object LastWriteTimeUtc -Descending)) {
             try {
               $meta = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
               $age = ((Get-Date).ToUniversalTime() - $file.LastWriteTimeUtc).TotalHours

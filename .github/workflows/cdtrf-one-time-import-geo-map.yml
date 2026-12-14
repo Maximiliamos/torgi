@@ -81,7 +81,7 @@ jobs:
           }
           $disk = Get-PSDrive -Name C
           if (($disk.Free / 1GB) -lt 10) { throw 'Home disk has under 10 GB free; refuse import' }
-          $root = 'D:\BankrotAI\dr-backups'
+          $root = 'C:\BankrotAI\storage\dr-backups'
           $manifests = @(Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' | Sort-Object LastWriteTimeUtc -Descending)
           $found = $false
           foreach ($file in $manifests) {

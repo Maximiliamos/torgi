@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Destination = 'D:\BankrotAI\dr-backups',
+    [string]$Destination = 'C:\BankrotAI\storage\dr-backups',
     [switch]$VerifyRestore,
     [ValidateRange(0, 10)]
     [int]$RetainCount = 3,

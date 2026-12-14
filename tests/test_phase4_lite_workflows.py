@@ -94,7 +94,7 @@ def test_p2_maintenance_is_bounded_and_fail_closed() -> None:
     assert "cleanup_old_map_datasets_task" in script
     assert "--log-opt max-size=20m --log-opt max-file=5" in deploy
     assert "Docker log rotation is not enforced" in deploy
-    assert "-Destination 'D:\\BankrotAI\\dr-backups'" in backup
+    assert "-Destination 'C:\\BankrotAI\\storage\\dr-backups'" in backup
     assert "-RetainCount 3" in backup
     assert "-VerifyRestore" in backup
     assert "actions: read" in backup
@@ -104,12 +104,14 @@ def test_p2_maintenance_is_bounded_and_fail_closed() -> None:
     assert "needs: [wait-home-deploy, wait-map-retention]" in backup
     assert "safe_guard_blocked" in backup
     assert "Wait for the same main revision on the home origin" in backup
-    assert "Verify C temp headroom and D backup capacity" in backup
+    assert "Verify C capacity for temporary and final dumps" in backup
     assert "Decide whether the 48-hour backup is due" in backup
     assert "$requiredGb = [math]::Max(30, $estimatedGb)" in backup
     assert "Backup refused: C: has only" in backup
-    assert "Backup refused: D: has only" in backup
-    assert "Remove superseded C backup roots after verified D backup" in backup
+    assert "$combinedGb = 2 * $requiredGb" in backup
+    assert "$cFree -lt $combinedGb" in backup
+    assert "Get-PSDrive -Name D" not in backup
+    assert "Remove legacy backup roots after verifying the storage copy" in backup
     assert "restore_verification -eq 'passed'" in backup
     assert "Read-only Docker preflight before checkout" in deploy
     assert "AUTO_MERGE.lock" in deploy
@@ -134,5 +136,5 @@ def test_p2_maintenance_is_bounded_and_fail_closed() -> None:
 
 def test_home_deploy_keeps_pre_migration_backups_on_d_only() -> None:
     deploy = HOME_DEPLOY.read_text(encoding="utf-8")
-    assert "$backupRoot = 'D:\\BankrotAI\\db-backups'" in deploy
+    assert "$backupRoot = 'C:\\BankrotAI\\storage\\db-backups'" in deploy
     assert "Select-Object -Skip 1" in deploy
