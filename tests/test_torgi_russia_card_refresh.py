@@ -68,3 +68,12 @@ def test_exact_card_only_never_enumerates_other_lots_or_links():
         assert first.is_archived and not second.is_archived
     with pytest.raises(ValueError):
         MapAuctionDateRefresh(factory, exact_torgi_russia_ids=[])
+
+
+def test_rural_location_stops_before_boundary_terms():
+    from bankrotai.services.geo_feature_precision import expected_locality_name
+    location = "Россия, Ростовская область, х. Селим, Луговая, дом 1"
+    text = "Земельный участок, долевая собственность 1/3, " + location + " Границы участков не определены."
+    assert extract_detail_property_address(text) == location
+    assert expected_locality_name(location) == "селим"
+    assert extract_detail_property_address("Осмотр по согласованию, " + location) is None

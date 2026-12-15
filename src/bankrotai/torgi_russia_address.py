@@ -49,6 +49,17 @@ def property_location(text: str) -> str | None:
         r"\b(?:по\s+адресу|адрес(?:\s+\(?местонахождени[ея]\)?)?|местоположение объекта)"
         r"\s*(?:[:–—]\s*|(?=(?:г\.|город\s|с\.|п\.|деревня\s|пос[её]лок\s|[А-ЯЁ][а-яё-]+ая обл)))",
         value, re.I))
+    if not labels:
+        # Some descriptions start with the asset, share and postal address
+        # without an "адрес" label. Only accept a complete, bounded clause.
+        rural = re.match(
+            r"^(?:земельный участок|квартира|жилой дом),\s*"
+            r"(?:(?:долевая собственность|доля)\s+\d+/\d+,\s*)?"
+            r"((?:Россия|Российская Федерация),\s*[^,;]{3,64},\s*"
+            r"(?:х\.|хутор|ст-ца|станица|с\.|село|г\.|город|д\.|деревня|п\.|пос[её]лок)\s*"
+            r"[а-яё -]{2,45},\s*[а-яё .-]{2,56},\s*(?:дом|д\.)\s*\d{1,5}[а-яё]?(?:/\d+)?)"
+            r"(?=$|[;.]|\s+границы\b|,\s*(?:кв\.|кадастров))", value, re.I)
+        return rural[1] if rural and not _NON_ASSET.search(rural[1]) else None
     if len(labels) != 1:
         return None
     label = labels[0]
