@@ -40,7 +40,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    address_fields, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -1439,7 +1439,6 @@ class PhotonGeocoder:
         return None
 
     def geocode(self, address: str) -> dict[str, Any] | None:
-        from bankrotai.services.geo_feature_precision import address_fields
         address = address_fields(address)
         if len(address.strip()) < 5 or is_region_only_address(address):
             return None
@@ -1457,7 +1456,6 @@ class PhotonGeocoder:
         expected_street = property_street(address)
         expected_house = property_number(address)
         from bankrotai.regions import normalize_region_code, region_code_from_text
-
         expected_region = region_code_from_text(address) or normalize_region_code(address)
         expected_locality = expected_locality_name(address)
         scored: list[tuple[int, int, dict[str, Any]]] = []
