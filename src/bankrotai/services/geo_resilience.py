@@ -270,22 +270,26 @@ def provider_allowed(provider: str, *, external: bool) -> bool:
 def provider_recovered_since(provider: str, failed_at: datetime | float | None) -> bool:
     if failed_at is None:
         return False
+    failed_epoch = (
+        failed_at.timestamp()
+        if isinstance(failed_at, datetime)
+        else float(failed_at)
+    )
+    success = last_available_success(provider)
+    return bool(success and success > failed_epoch)
+
+
+def last_available_success(provider: str) -> float | None:
     # Attempt traces name a pipeline stage; health probes name its actual
     # provider. Keep unknown stages blocked rather than inferring recovery.
     provider = {
         "nspd_cadastral": "nspd", "nspd_cadastral_alt": "nspd",
         "ik12_cadastral": "ik12", "ik12_cadastral_alt": "ik12",
     }.get(provider, provider)
-    failed_epoch = (
-        failed_at.timestamp()
-        if isinstance(failed_at, datetime)
-        else float(failed_at)
-    )
     external = provider in EXTERNAL_PROVIDERS and provider not in LOCAL_PROVIDERS
     if not provider_allowed(provider, external=external):
-        return False
-    state = provider_health(provider)
-    return bool(state.last_success_at and state.last_success_at > failed_epoch)
+        return None
+    return provider_health(provider).last_success_at
 
 
 def require_provider(provider: str, *, external: bool) -> None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -15,7 +14,6 @@ from celery.utils import uuid
 from bankrotai.core import get_app_setting, get_region_sync_slug, get_settings
 from bankrotai.db import (
     BackgroundTaskState,
-    GeoFailure,
     LotSyncRun,
     LotSyncSourceRun,
     SessionLocal,
@@ -410,40 +408,11 @@ def recover_ik12_geo_task(self) -> dict[str, Any]:
 @celery_app.task(name="bankrotai.tasks.probe_geo_network_health_task")
 def probe_geo_network_health_task() -> dict[str, Any]:
     """Release only waits whose own provider has demonstrably recovered."""
-    from bankrotai.services.geo_resilience import (
-        probe_geo_network_health,
-        provider_recovered_since,
-    )
+    from bankrotai.services.geo_resilience import probe_geo_network_health
+    from bankrotai.services.geo_wait_release import release_waits
 
     snapshot = probe_geo_network_health()
-    released = 0
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    with session_scope() as session:
-        failures = (
-            session.query(GeoFailure)
-            .filter(GeoFailure.status == "network_wait")
-            .all()
-        )
-        for failure in failures:
-            try:
-                payload = json.loads(failure.error_message or "")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            attempts = payload.get("attempts") if isinstance(payload, dict) else None
-            provider = next(
-                (
-                    str(item.get("provider") or item.get("source"))
-                    for item in reversed(attempts or [])
-                    if isinstance(item, dict)
-                    and item.get("operational")
-                    and item.get("source")
-                ),
-                None,
-            )
-            if provider and provider_recovered_since(provider, failure.last_failed_at):
-                failure.next_retry_at = now
-                released += 1
-    snapshot["released_network_wait"] = released
+    snapshot["released_network_wait"] = release_waits(session_scope, _utc_now())
     return snapshot
 
 def _schedule_geocode_continuation(continuation_depth: int) -> dict[str, str | int]:

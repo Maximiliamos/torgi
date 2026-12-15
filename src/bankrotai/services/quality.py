@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import case, cast, delete, func, or_, select, update
+from sqlalchemy import cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session
 
@@ -82,29 +82,24 @@ def operational_quality_report(session: Session, *, stale_days: int = 7, problem
         photo_hint = cast(SourceLot.raw_data, JSONB).has_any(array(photo_keys))
     else:
         photo_hint = or_(*(SourceLot.raw_data[key].isnot(None) for key in photo_keys))
-    source_rows = session.execute(
-        select(
-            SourceLot.source_system,
-            func.count(SourceLot.id),
-            func.sum(case((active, 1), else_=0)),
-            func.sum(case((SourceLot.is_archived.is_(True), 1), else_=0)),
-            func.sum(case((photo_hint, 1), else_=0)),
-            func.sum(case((SourceLot.source_status.is_(None) | (SourceLot.source_status == "unknown"), 1), else_=0)),
-            func.sum(case((active & (SourceLot.last_seen_at < cutoff), 1), else_=0)),
-            func.max(SourceLot.last_seen_at),
-        )
-        .group_by(SourceLot.source_system)
-    )
-    sources = {
-        source_system: {
-            "total": int(total or 0), "active": int(active_count or 0),
-            "archived": int(archived or 0), "with_photos": int(with_photos or 0),
-            "unknown_status": int(unknown or 0), "stale_active": int(stale or 0),
-            "last_seen_at": last_seen_at,
-        }
-        for source_system, total, active_count, archived, with_photos, unknown, stale, last_seen_at
-        in source_rows
-    }
+    # Stream one consistent snapshot. A GROUP BY would parse every large JSON
+    # payload before the first FETCH, exhausting the production statement timeout.
+    rows = session.execute(select(
+        SourceLot.source_system, active, SourceLot.is_archived, photo_hint,
+        SourceLot.source_status, SourceLot.last_seen_at, active & (SourceLot.last_seen_at < cutoff),
+    ).execution_options(yield_per=500))
+    sources: dict[str, dict[str, Any]] = {}
+    for name, live, archived, photo, status, seen, stale in rows:
+        counts = sources.setdefault(name, dict(total=0, active=0, archived=0, with_photos=0,
+                                               unknown_status=0, stale_active=0, last_seen_at=None))
+        counts["total"] += 1
+        counts["active"] += int(bool(live))
+        counts["archived"] += int(bool(archived))
+        counts["with_photos"] += int(bool(photo))
+        counts["unknown_status"] += int(status in (None, "unknown"))
+        counts["stale_active"] += int(bool(stale))
+        if seen and (not counts["last_seen_at"] or seen > counts["last_seen_at"]):
+            counts["last_seen_at"] = seen
 
     problem_query = (
         select(SourceLot.id, SourceLot.source_system, SourceLot.external_id, SourceLot.last_seen_at)
