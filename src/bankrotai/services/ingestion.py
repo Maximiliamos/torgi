@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import Text, cast, event, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from bankrotai.connectors.base import AuctionConnector, ConnectorCapabilityError
 from bankrotai.connectors.registry import connector_registry
@@ -335,6 +335,7 @@ class NationwideIngestionService:
             with self.session_factory() as session:
                 candidates = session.scalars(
                     select(SourceLot)
+                    .options(load_only(SourceLot.id, SourceLot.source_status, SourceLot.public_offer_schedule))
                     .where(
                         SourceLot.id > last_id,
                         SourceLot.is_active.is_(True),

@@ -1373,21 +1373,13 @@ def _geocode_pending_lots_unlocked(
                 (ProcessedLot.needs_geo_check.is_(True) & ProcessedLot.geo_input_hash.is_(None)),
             )
         )
-        rows = session.execute(
-            select(
-                ProcessedLot.id,
-                ProcessedLot.cadastral_number,
-                ProcessedLot.cadastral_numbers,
-                ProcessedLot.address,
-                ProcessedLot.title,
-                ProcessedLot.description,
-                ProcessedLot.region_name,
-                ProcessedLot.region_code,
-            )
+        # Rank narrow rows first. Check source proofs and load large texts only for
+        # the selected IDs, filling gaps when a proof fails.
+        ranked = (
+            select(ProcessedLot.id)
             .outerjoin(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
             .where(
                 ProcessedLot.duplicate_of_id.is_(None),
-                geographic_source_identity_condition(),
                 active_map_condition(),
                 *(
                     (ProcessedLot.id.in_(target_lot_ids),)
@@ -1418,11 +1410,36 @@ def _geocode_pending_lots_unlocked(
                 ),
                 GeoFailure.id.is_(None).desc(),
                 ProcessedLot.needs_geo_check.desc(),
-                ProcessedLot.last_update.desc(),
+                ProcessedLot.last_update.desc(), ProcessedLot.id,
             )
-            .limit(batch_limit)
-        ).all()
-        items = [GeoWorkItem(*row) for row in rows]
+        )
+        items: list[GeoWorkItem] = []
+        seen: set[int] = set()
+        offset = 0
+        while len(items) < batch_limit:
+            ids = session.scalars(ranked.offset(offset).limit(batch_limit)).all()
+            if not ids:
+                break
+            rows = session.execute(
+                select(
+                    ProcessedLot.id,
+                    ProcessedLot.cadastral_number,
+                    ProcessedLot.cadastral_numbers,
+                    ProcessedLot.address,
+                    ProcessedLot.title,
+                    ProcessedLot.description,
+                    ProcessedLot.region_name,
+                    ProcessedLot.region_code,
+                )
+                .where(ProcessedLot.id.in_(ids), geographic_source_identity_condition())
+            ).all()
+            by_id = {row.id: GeoWorkItem(*row) for row in rows}
+            items.extend(by_id[i] for i in ids if i in by_id and i not in seen)
+            seen.update(ids)
+            offset += len(ids)
+            if len(ids) < batch_limit:
+                break
+        items = items[:batch_limit]
     selection_duration_ms, resolve_started_at = round((time.monotonic() - started_at) * 1000), time.monotonic()
     groups: dict[str, list[GeoWorkItem]] = {}
     for item in items:
@@ -1516,24 +1533,26 @@ def _geocode_pending_lots_unlocked(
     save_started_at = time.monotonic()
     result["phase"] = "saving"
     save_items = [(key, item) for key, group in groups.items() for item in group]
+    failed_ids: dict[str, list[int]] = {}
     for chunk_start in range(0, len(save_items), _SAVE_CHUNK_SIZE):
         chunk = save_items[chunk_start : chunk_start + _SAVE_CHUNK_SIZE]
         try:
             outcomes = _save_geo_chunk(session_factory, chunk, resolved)
         except Exception:
             outcomes = [
-                outcome
+                (item.lot_id, outcome)
                 for key, item in chunk
                 if (outcome := _save_geo_item_isolated(session_factory, key, item, resolved)) is not None
             ]
         geocoded = 0
         provider_counts: dict[str, int] = {}
         failure_reasons: dict[str, int] = {}
-        for success, label in outcomes:
+        for lot_id, (success, label) in outcomes:
             if success:
                 geocoded += 1
                 provider_counts[label] = provider_counts.get(label, 0) + 1
             else:
+                failed_ids.setdefault(label, []).append(lot_id)
                 failure_reasons[label] = failure_reasons.get(label, 0) + 1
         failed = len(outcomes) - geocoded
         result["geocoded"] += geocoded
@@ -1551,6 +1570,7 @@ def _geocode_pending_lots_unlocked(
             progress={**result, "percent": percent},
         )
     result.update({"percent": 100.0, "phase": "completed", "status": "completed"})
+    result["failed_lot_ids"] = failed_ids
     result.update(selection_duration_ms=selection_duration_ms, resolve_duration_ms=resolve_duration_ms,
                   save_duration_ms=round((time.monotonic() - save_started_at) * 1000))
     result["duration_seconds"] = round(time.monotonic() - started_at, 1)

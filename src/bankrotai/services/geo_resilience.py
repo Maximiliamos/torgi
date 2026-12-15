@@ -185,7 +185,9 @@ def record_provider_failure(
     failures = previous.consecutive_failures + 1
     open_until = previous.circuit_open_until
     if failures >= _PROVIDER_FAILURE_THRESHOLD:
-        open_until = max(float(open_until or 0), now + _PROVIDER_CIRCUIT_SECONDS)
+        # A slow local address query should not disable Photon for a whole batch.
+        cooldown = 15 if provider == "photon" and category == "read_timeout" else _PROVIDER_CIRCUIT_SECONDS
+        open_until = max(float(open_until or 0), now + cooldown)
     state = ProviderHealth(
         provider=provider,
         consecutive_failures=failures,

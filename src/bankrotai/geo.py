@@ -1325,6 +1325,9 @@ class NominatimGeocoder:
 NOMINATIM_GEOCODER = NominatimGeocoder()
 
 
+_PHOTON_SLOTS = threading.BoundedSemaphore(2)
+
+
 class PhotonGeocoder:
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url if base_url is not None else os.getenv("PHOTON_BASE_URL", "")).rstrip("/")
@@ -1462,11 +1465,13 @@ class PhotonGeocoder:
             exact_candidate_found = False
             started = time.monotonic()
             try:
-                response = requests.get(
-                    f"{self.base_url}/api",
-                    params={"q": candidate, "limit": 10, "lang": "ru", "countrycode": "RU"},
-                    timeout=(2, 5),
-                )
+                with _PHOTON_SLOTS:
+                    require_provider("photon", external=False)
+                    response = requests.get(
+                        f"{self.base_url}/api",
+                        params={"q": candidate, "limit": 10, "lang": "ru", "countrycode": "RU"},
+                        timeout=(2, 5),
+                    )
                 response.raise_for_status()
                 features = response.json().get("features") or []
                 transport_successes += 1
@@ -1476,13 +1481,13 @@ class PhotonGeocoder:
                 last_operational_category = classify_transport_exception(exc)
                 record_provider_failure("photon", last_operational_category, latency_ms=(time.monotonic() - started) * 1000)
                 logger.warning("Local Photon geocoding failed for '%s': %s", candidate, exc)
-                continue
+                break
             except (ValueError, AttributeError) as exc:
                 operational_failures += 1
                 last_operational_category = "provider_protocol"
                 record_provider_failure("photon", last_operational_category, latency_ms=(time.monotonic() - started) * 1000)
                 logger.warning("Local Photon response failed for '%s': %s", candidate, exc)
-                continue
+                break
             for feature in features:
                 props = feature.get("properties") or {}
                 place_name = props.get("name") if props.get("osm_key") == "place" else None
@@ -1823,6 +1828,8 @@ def resolve_lot_geo(
             )
         except GeoProviderUnavailable as exc:
             note_operational(exc, address_source, candidate_index=candidate_index)
+            if exc.provider == "photon" and bulk:
+                break
             accepted = None
         else:
             accepted = accept(
