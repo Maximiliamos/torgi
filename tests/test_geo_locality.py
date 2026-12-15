@@ -39,7 +39,7 @@ def test_require_unique_settlement_in_region_and_district():
     assert not center.unique_place([feature(2, "Рузский округ")], target)
 
 
-def test_center_keeps_original_address_and_blocks_unread_attachments():
+def test_center_keeps_original_address_without_opening_attachments():
     response = Mock()
     response.json.return_value = {"features": [feature()]}
     with (patch("bankrotai.geo.PHOTON_GEOCODER", base_url="http://photon"),
@@ -49,10 +49,12 @@ def test_center_keeps_original_address_and_blocks_unread_attachments():
     assert result.confidence == "locality" and result.address is None and result.geometry_json is None
     source = lot(raw_data={})
     db = Mock()
-    db.scalar.side_effect = [source, None, source, 42, source]
+    db.scalar.return_value = source
     assert center.can_save_center(db, lot(), result)
-    assert not center.can_save_center(db, lot(), result)
     source.raw_data = {"lotAttachments": [{"fileId": "1"}]}
+    assert center.can_save_center(db, lot(), result)
+    assert db.scalar.call_count == 2
+    source.raw_data["raw"] = {"cadastralNumber": "50:12:0011234:98"}
     assert not center.can_save_center(db, lot(), result)
     assert not center.can_save_center(db, lot(current_geo_lat=56.4), result)
 
@@ -65,3 +67,14 @@ def test_dns_retry_is_bounded(monkeypatch):
         with pytest.raises(nspdmps.GeoProviderUnavailable):
             nspdmps._get("tooltips", {})
         assert get.call_count == 2
+
+
+@pytest.mark.parametrize("setting", [None, "true", "false"])
+def test_automatic_documents_require_explicit_resume(setting):
+    from unittest.mock import MagicMock
+    from bankrotai.services import lot_location_recovery as recovery
+
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value.scalar.return_value = setting
+    resolver = recovery.automatic_resolver(factory)
+    assert resolver.keywords["docs"] is (recovery.document_inputs if setting == "false" else None)

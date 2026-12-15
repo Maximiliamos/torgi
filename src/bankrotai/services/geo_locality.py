@@ -1,14 +1,13 @@
 """Approximate settlement markers for lots with no property locator."""
 from __future__ import annotations
 
-import json
 import re
 import time
 
 import requests
 from sqlalchemy import select
 
-from bankrotai.db import LotDocument, SourceLot
+from bankrotai.db import SourceLot
 from bankrotai.regions import normalize_region_code, region_code_from_text, region_label
 from bankrotai.services.geo_feature_precision import (
     expected_locality_name, property_number, property_street,
@@ -130,13 +129,20 @@ def can_save_center(session, lot, result):
         SourceLot.is_archived.is_(False)))
     if not source or source.address != lot.address or source.cadastral_number:
         return False
+    # Use only the stored property card. Never query attachment metadata or read a file.
+    from bankrotai.services.lot_location_recovery import card_inputs
+
     raw = source.raw_data or {}
-    if (any(_DETAIL.search(s or "") for s in (source.title, source.description))
-            or _DETAIL.search(json.dumps(raw, ensure_ascii=False))
-            or any(raw.get(k) for k in ("cadastral_numbers", "lotAttachments", "noticeAttachments",
-                                        "attachments", "documents", "files"))):
+    payload = raw.get("raw") or {}
+    if not isinstance(payload, dict):
         return False
-    return session.scalar(select(LotDocument.id).where(LotDocument.source_lot_id == source.id).limit(1)) is None
+    for card in (raw, payload):
+        if any(card.get(k) for k in ("cadastral_numbers", "cadastral_number", "cadastralNumber", "cadNumber")):
+            return False
+        numbers, address = card_inputs(card)
+        if numbers or (address and (property_street(address) or property_number(address))):
+            return False
+    return not any(_DETAIL.search(s or "") for s in (source.title, source.description))
 
 
 def requeue_localities_once(session):
