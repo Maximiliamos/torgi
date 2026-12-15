@@ -118,7 +118,16 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
         result.source_system == "roseltorg.ru" and isinstance(exc, SourceSchemaError)
         and reason == "Roseltorg price or acceptance state not verified"
     )
-    if not (isolated_content or price_disagreement or incomplete_offer or inactive_or_unpriced):
+    conflicting_rus_on_price = (
+        result.source_system == "rus-on.ru" and type(exc) is ValueError
+        and reason == "etp_detail_start_price_conflicts_with_listing"
+    )
+    unknown_vertrades_status = (
+        result.source_system == "vertrades.ru" and isinstance(exc, SourceSchemaError)
+        and reason == "vertrades.ru: unrecognized explicit lot status"
+    )
+    if not (isolated_content or price_disagreement or incomplete_offer or inactive_or_unpriced
+            or conflicting_rus_on_price or unknown_vertrades_status):
         return False
     merge_page_quarantine(result, {
         "quarantined_records": 1,

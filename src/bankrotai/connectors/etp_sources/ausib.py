@@ -121,13 +121,16 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
     tables = lots.select("table[id^=lotNumber]")
     if not tables:
         raise SourceSchemaError("ausib.ru: numbered lot tables are absent")
-    callbacks = re.findall(r"changeLotsPage\(\s*['\"]?(\d+)['\"]?\s*,\s*(\d+)\s*,", lots.decode())
+    callbacks = re.findall(r"changeLotsPage\(\s*['\"]?(\d+)['\"]?\s*,\s*(\d+)\s*(?:,|\))", lots.decode())
     if any(t != str(trade) for t, _ in callbacks):
         raise SourceSchemaError("ausib.ru: pagination belongs to another trade")
     pages = {int(p) for _, p in callbacks}
     controls = re.findall(r"Страницы\s*:\s*\[([^\]]*)\]", lots.get_text(" ", strip=True), re.I)
     if len(controls) != 1 or str(page) not in re.findall(r"\b\d+\b", controls[0]):
         raise SourceSchemaError("ausib.ru: individual-lot pagination proof is absent")
+    selected = lots.select(".paginatorSelectedPage")
+    if selected and (len(selected) != 1 or selected[0].get_text(strip=True) != str(page)):
+        raise SourceSchemaError("ausib.ru: unexpected selected individual-lot page")
     displayed_pages = {int(p) for p in re.findall(r"\b\d+\b", controls[0])}
     if any(p > page for p in displayed_pages) and page + 1 not in pages:
         raise SourceSchemaError("ausib.ru: unrecognized next-page control")

@@ -2167,6 +2167,10 @@ def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_
     ("arbbitlot.ru", "arbbitlot_catalogue_detail_lot_number_mismatch", "failed"),
     ("etp-profit.ru", "Missing or incomplete Profit schedule", "partial"),
     ("etp-profit.ru", "Invalid Profit period boundaries", "partial"),
+    ("rus-on.ru", "etp_detail_start_price_conflicts_with_listing", "partial"),
+    ("rus-on.ru", "etp_detail_identity_or_source_mismatch", "failed"),
+    ("vertrades.ru", "vertrades.ru: unrecognized explicit lot status", "partial"),
+    ("vertrades.ru", "vertrades.ru: fetched individual lot identity mismatch", "failed"),
     ("roseltorg.ru", "Roseltorg price or acceptance state not verified", "partial"),
     ("roseltorg.ru", "Roseltorg lot identity mismatch", "failed"),
     ("etp-profit.ru", "Profit lot identity or time zone mismatch", "failed"),
@@ -2180,7 +2184,7 @@ def test_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, 
 
         async def enrich_lot(self, candidate):
             if candidate.external_id.endswith(":1"):
-                raise ValueError(reason) if self.source_id == "aukcioncenter.ru" else SourceSchemaError(reason)
+                raise ValueError(reason) if self.source_id in {"aukcioncenter.ru", "rus-on.ru"} else SourceSchemaError(reason)
             candidate.raw_data = {"detail_enrichment_status": "success"}
 
     items = [lot(f"{source_id_value}:103550011:{n}") for n in (1, 2)]

@@ -77,6 +77,17 @@ def test_unrecognized_paginator_must_not_certify_the_end():
         parse_lots(PROFILE, general(), lots, trade=TRADE)
 
 
+def test_two_argument_paginator_is_bound_to_the_trade_and_selected_page():
+    pager = ('<span class="paginatorSelectedPage">1</span> | '
+             f'<a href="javascript:changeLotsPage({TRADE}, 2)">2</a>')
+    html = fragment(table()).replace(b"[1 ", ("[" + pager).encode())
+    assert parse_lots(PROFILE, general(), html, trade=TRADE)[1]
+    with pytest.raises(SourceSchemaError, match="another trade"):
+        parse_lots(PROFILE, general(), html.replace(str(TRADE).encode(), b"999998877"), trade=TRADE)
+    with pytest.raises(SourceSchemaError, match="unexpected selected"):
+        parse_lots(PROFILE, general(), html, trade=TRADE, page=2)
+
+
 def test_public_offer_has_application_period_without_invented_auction_clock():
     items, _ = parse_lots(PROFILE, general("Публичное предложение"), fragment(offer_table()), trade=TRADE)
     assert items[0].application_start_at and items[0].application_deadline
