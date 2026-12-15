@@ -40,7 +40,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    add_photon_house_variant, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -1460,16 +1460,16 @@ class PhotonGeocoder:
         expected_locality = expected_locality_name(address)
         scored: list[tuple[int, int, dict[str, Any]]] = []
         variants = build_geocoding_address_candidates(address)
-        add_photon_house_variant(variants, address, expected_street, expected_house)
-        for query_index, candidate in enumerate(variants):
+        from bankrotai.services.photon_search import queries
+        searches = queries(address, variants, expected_locality, expected_street, expected_house, expected_region)
+        for query_index, (endpoint, params) in enumerate(searches):
             exact_candidate_found = False
             started = time.monotonic()
             try:
                 with _PHOTON_SLOTS:
                     require_provider("photon", external=False)
                     response = requests.get(
-                        f"{self.base_url}/api",
-                        params={"q": candidate, "limit": 10, "lang": "ru", "countrycode": "RU"},
+                        f"{self.base_url}/{endpoint}", params=params,
                         timeout=(2, 5),
                     )
                 response.raise_for_status()
@@ -1480,13 +1480,13 @@ class PhotonGeocoder:
                 operational_failures += 1
                 last_operational_category = classify_transport_exception(exc)
                 record_provider_failure("photon", last_operational_category, latency_ms=(time.monotonic() - started) * 1000)
-                logger.warning("Local Photon geocoding failed for '%s': %s", candidate, exc)
+                logger.warning("Local Photon %s request failed: %s", endpoint, last_operational_category)
                 break
             except (ValueError, AttributeError) as exc:
                 operational_failures += 1
                 last_operational_category = "provider_protocol"
                 record_provider_failure("photon", last_operational_category, latency_ms=(time.monotonic() - started) * 1000)
-                logger.warning("Local Photon response failed for '%s': %s", candidate, exc)
+                logger.warning("Local Photon %s response failed: %s", endpoint, type(exc).__name__)
                 break
             for feature in features:
                 props = feature.get("properties") or {}

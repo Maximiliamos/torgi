@@ -151,16 +151,3 @@ def photon_result(feature, score, expected_house):
         "trace_reason": "Local Photon / OpenStreetMap",
         "matched_address": matched_address or None,
     }
-
-
-def add_photon_house_variant(variants, address, expected_street, expected_house):
-    # Photon can find "Тверская улица, 13" but miss "улица Тверская, дом 13".
-    if expected_street and expected_house and len(address) <= 240:
-        prefix, name = expected_street
-        parts = [part.strip() for part in address.split(",")]
-        street_index = next((i for i, part in enumerate(parts) if property_street(part)), None)
-        if street_index and street_index < 6:
-            locator = expected_house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
-            compact = ", ".join([*parts[:street_index], f"{name} {prefix}", locator])
-            if compact.casefold() not in {v.casefold() for v in variants}:
-                variants.insert(1, compact)
