@@ -15,6 +15,9 @@ def public_auction_status(source_status: object, *, history_only: bool = False) 
     value = str(source_status or "").strip().casefold().replace("ё", "е")
     if not value:
         return "unknown"
+    if ("прием заявок" in value and any(stage in value for stage in ("окончен", "заверш", "закрыт"))
+            and "торги" not in value):
+        return "unknown"
     if any(marker in value for marker in (
         "заверш", "окончен", "закрыт", "отмен", "прекращ", "не состоял",
         "архив", "снят с торгов", "completed", "finished", "closed",

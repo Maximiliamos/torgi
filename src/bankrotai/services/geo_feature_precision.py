@@ -69,11 +69,11 @@ def expected_locality_name(address: str | None) -> str:
     if not address:
         return ""
     full = list(re.finditer(
-        r"(?:^|[,;]\s*)(?:город|деревня|село|пос[её]лок)\s+([^,;]+)",
+        r"(?:^|[,;]\s*)(?:город|деревня|село|пос[её]лок|хутор|станица|ст-ца)\s+([^,;]+)",
         address, re.IGNORECASE,
     ))
     dotted = list(re.finditer(
-        r"(?:^|[,;]\s*)(?:г|д|дер|с|п|пос|пгт)\.\s*(?![а-яё]\.)([А-ЯЁA-Z][^,;]*)",
+        r"(?:^|[,;]\s*)(?:г|д|дер|с|п|пос|пгт|х)\.\s*(?![а-яё]\.)([А-ЯЁA-Z][^,;]*)",
         address, re.IGNORECASE,
     ))
     # Without a dot, 'с' is also an ordinary preposition in sale conditions.

@@ -93,6 +93,11 @@ def recover(row, *, allow_gis=True, docs=None):
     from bankrotai.scrapers import TorgiGovClient
 
     detail = _template(row)
+    if row.source_system == "torgi-russia.ru":
+        from bankrotai.torgi_russia_address import property_location
+        stored_location = property_location(row.description) or property_location(row.title)
+        if stored_location and useful(stored_location):
+            detail.address = stored_location
     number = gis_id(row)
     raw = row.raw_data or {}
     payload: dict = {}

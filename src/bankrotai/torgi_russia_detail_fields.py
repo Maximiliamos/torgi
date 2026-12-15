@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 import re
 from bs4 import BeautifulSoup
-from bankrotai.torgi_russia_address import extract_catalogue_address
+from bankrotai.torgi_russia_address import property_location
 
 
 def detail_stage_fields(data: dict) -> dict:
@@ -131,14 +131,7 @@ def parse_detail_datetime(value: str | None) -> datetime | None:
 
 
 def extract_detail_property_address(description: str) -> str | None:
-    normalized = re.sub(r"\s+", " ", description or "").strip()
-    match = re.search(
-        r"(?:по адресу|адрес(?: местонахождения)?)\s*:\s*(.+?)"
-        r"(?=\s*[,;]?\s*(?:К[\\/]?н|Кадастров)|$)",
-        normalized,
-        flags=re.IGNORECASE,
-    )
-    return extract_catalogue_address(normalized) or (match.group(1).strip(" ,.;") if match else None)
+    return property_location(description)
 
 
 def catalogue_dates(item: dict) -> tuple[datetime | None, datetime | None, datetime | None]:

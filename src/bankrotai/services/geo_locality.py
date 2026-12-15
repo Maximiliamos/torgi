@@ -81,14 +81,13 @@ def unique_place(features, target):
 def resolve_with_locality(resolve, item):
     from bankrotai.geo import CadastralObjectResult, PHOTON_GEOCODER, _PHOTON_SLOTS
 
-    result = resolve(item.cadastral_number, item.address, cadastral_numbers=item.cadastral_numbers,
-                     title=item.title, description=item.description, region_name=item.region_name,
-                     region_code=item.region_code, bulk=True)
-    if result is not None and result.lat is not None and result.lon is not None:
-        return result
     target = locator(item)
     if not target or not PHOTON_GEOCODER.base_url:
-        return result
+        return resolve(item.cadastral_number, item.address, cadastral_numbers=item.cadastral_numbers,
+                       title=item.title, description=item.description, region_name=item.region_name,
+                       region_code=item.region_code, bulk=True)
+    # There is no house or cadastre in this input. Do not spend the Photon
+    # timeout budget on a street search before asking for a named place.
     query = f"{target[0].title()}, {region_label(target[1]).split(' — ')[-1]}"
     try:
         with _PHOTON_SLOTS:
@@ -101,18 +100,20 @@ def resolve_with_locality(resolve, item):
             feature = unique_place(response.json()["features"], target)
             record_provider_success("photon", latency_ms=(time.monotonic() - started) * 1000)
     except GeoProviderUnavailable:
-        return result
+        raise
     except requests.RequestException as exc:
-        record_provider_failure("photon", classify_transport_exception(exc))
-        return result
-    except (KeyError, ValueError, TypeError, AttributeError):
-        return result
+        category = classify_transport_exception(exc)
+        record_provider_failure("photon", category)
+        raise GeoProviderUnavailable("photon", category) from exc
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise GeoProviderUnavailable("photon", "provider_protocol") from exc
     if not feature:
-        return result
+        return CadastralObjectResult(query=query, source=SOURCE, attempts=[
+            {"source": SOURCE, "reason": "no_unique_settlement", "valid": False}])
     lon, lat = feature["geometry"]["coordinates"]
     return CadastralObjectResult(query=query, source=SOURCE, confidence="locality", lat=lat, lon=lon,
                                  info={"precision": "settlement", "osm_id": feature["properties"]["osm_id"]},
-                                 raw=feature, attempts=list(getattr(result, "attempts", None) or []))
+                                 raw=feature)
 
 
 def can_save_center(session, lot, result):
