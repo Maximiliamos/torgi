@@ -121,3 +121,46 @@ def nominatim_address_matches(
         if address_precision_rejection(address, label):
             return False
     return True
+
+
+def photon_result(feature, score, expected_house):
+    coordinates = (feature.get("geometry") or {}).get("coordinates") or []
+    if len(coordinates) < 2:
+        return None
+    props = feature.get("properties") or {}
+    matched_address = ", ".join(
+        str(value)
+        for value in (
+            props.get("city")
+            or props.get("town")
+            or props.get("village")
+            or props.get("hamlet")
+            or props.get("locality")
+            or props.get("district")
+            or props.get("name"),
+            props.get("street"),
+            props.get("housenumber"),
+            props.get("state"),
+        )
+        if value
+    )
+    return {
+        "centroid_lat": float(coordinates[1]),
+        "centroid_lon": float(coordinates[0]),
+        "geo_confidence": ("high" if score >= 3 else "medium") if expected_house else "low",
+        "trace_reason": "Local Photon / OpenStreetMap",
+        "matched_address": matched_address or None,
+    }
+
+
+def add_photon_house_variant(variants, address, expected_street, expected_house):
+    # Photon can find "Тверская улица, 13" but miss "улица Тверская, дом 13".
+    if expected_street and expected_house and len(address) <= 240:
+        prefix, name = expected_street
+        parts = [part.strip() for part in address.split(",")]
+        street_index = next((i for i, part in enumerate(parts) if property_street(part)), None)
+        if street_index and street_index < 6:
+            locator = expected_house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
+            compact = ", ".join([*parts[:street_index], f"{name} {prefix}", locator])
+            if compact.casefold() not in {v.casefold() for v in variants}:
+                variants.insert(1, compact)
