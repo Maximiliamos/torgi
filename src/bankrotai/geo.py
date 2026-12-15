@@ -1439,6 +1439,8 @@ class PhotonGeocoder:
         return None
 
     def geocode(self, address: str) -> dict[str, Any] | None:
+        from bankrotai.services.geo_feature_precision import address_fields
+        address = address_fields(address)
         if len(address.strip()) < 5 or is_region_only_address(address):
             return None
         if not self.base_url:
