@@ -88,6 +88,7 @@ def resolve_with_locality(resolve, item):
                        region_code=item.region_code, bulk=True)
     # There is no house or cadastre in this input. Do not spend the Photon
     # timeout budget on a street search before asking for a named place.
+    from bankrotai.services.photon_search import region_bbox
     query = f"{target[0].title()}, {region_label(target[1]).split(' — ')[-1]}"
     try:
         with _PHOTON_SLOTS:
@@ -95,7 +96,7 @@ def resolve_with_locality(resolve, item):
             started = time.monotonic()
             response = requests.get(f"{PHOTON_GEOCODER.base_url}/api",
                                     params={"q": query, "lang": "ru", "limit": 40,
-                                            "countrycode": "RU", "osm_tag": "place"}, timeout=(2, 5))
+                                            "countrycode": "RU", "osm_tag": "place", **region_bbox(target[1])}, timeout=(2, 5))
             response.raise_for_status()
             feature = unique_place(response.json()["features"], target)
             record_provider_success("photon", latency_ms=(time.monotonic() - started) * 1000)

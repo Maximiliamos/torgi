@@ -559,6 +559,7 @@ def geocoding_quality_audit(session: Any, *, hotspot_min_lots: int = 5) -> dict[
     """Read-only diagnostics for suspicious latest coordinates and address matches."""
     from collections import defaultdict
 
+    from sqlalchemy.orm import load_only
     from bankrotai.geo import expected_locality_name
 
     ranked = select(
@@ -586,7 +587,10 @@ def geocoding_quality_audit(session: Any, *, hotspot_min_lots: int = 5) -> dict[
             ProcessedLot.duplicate_of_id.is_(None),
             active_map_condition(),
         )
-    ).all()
+        .options(load_only(LotGeoSnapshot.centroid_lat, LotGeoSnapshot.centroid_lon,
+                           LotGeoSnapshot.geo_source, LotGeoSnapshot.geo_confidence, LotGeoSnapshot.metadata_json))
+        .execution_options(yield_per=400)
+    )
     hotspots: dict[tuple[float, float], list[int]] = defaultdict(list)
     invalid_ids: list[int] = []
     locality_mismatch_ids: list[int] = []
@@ -636,7 +640,7 @@ def geocoding_quality_audit(session: Any, *, hotspot_min_lots: int = 5) -> dict[
     ]
     hotspot_rows.sort(key=lambda item: int(item["lot_count"]), reverse=True)
     return {
-        "audited_lots": len(rows),
+        "audited_lots": len(quality_scores),
         "invalid_coordinate_count": len(invalid_ids),
         "invalid_coordinate_sample_lot_ids": invalid_ids[:50],
         "locality_mismatch_count": len(locality_mismatch_ids),
