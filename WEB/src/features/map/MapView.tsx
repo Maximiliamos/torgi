@@ -139,7 +139,7 @@ function markerPreview(lot: MapMarkerLot): MapLot {
     category: "",
     region: null,
     geometry: null,
-    confidence: "",
+    confidence: lot.confidence ?? "",
     source: "",
     source_name: "Лот на карте",
     source_url: null,
@@ -860,6 +860,7 @@ function LotPreview({
           {lot.source_name || lot.source}
         </span>
         <h2>{lot.title}</h2>
+        {lot.confidence === "locality" && <p role="note"><strong>Примерное расположение</strong> · На карте отмечен центр населённого пункта. Точное место объекта неизвестно.</p>}
         <p className="mapPreviewDescription">
           {lot.description || lot.address || "Описание отсутствует"}
         </p>
@@ -1687,7 +1688,7 @@ export function MapView({
                 {favoriteLots.map((lot) => (
                   <button key={lot.id} onClick={() => selectLot(lot.id)}>
                     <strong>{lot.title}</strong>
-                    <span>{lot.address || "Адрес не указан"}</span>
+                    <span>{lot.confidence === "locality" && "≈ Центр населённого пункта · "}{lot.address || "Адрес не указан"}</span>
                     <b>{money(lot.current_price)}</b>
                   </button>
                 ))}

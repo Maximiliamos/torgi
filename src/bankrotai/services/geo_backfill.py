@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from bankrotai.services.geographic_source_identity import geographic_source_identity_condition
+from bankrotai.services.geo_locality import requeue_localities_once, resolve_with_locality
 
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -1341,7 +1342,7 @@ def _geocode_pending_lots_unlocked(
     now = utc_now()
     with session_factory() as session:
         strategy_requeued = (
-            _refresh_failures_for_current_strategy(session)
+            _refresh_failures_for_current_strategy(session) + requeue_localities_once(session)
             if refresh_strategy and not target_lot_ids
             else 0
         )
@@ -1484,17 +1485,7 @@ def _geocode_pending_lots_unlocked(
     workers = min(get_settings().geo_max_workers, max(1, len(missing_groups)))
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="geo-bulk") as executor:
         futures = {
-            executor.submit(
-                resolve_lot_geo,
-                values[0].cadastral_number,
-                values[0].address,
-                cadastral_numbers=values[0].cadastral_numbers,
-                title=values[0].title,
-                description=values[0].description,
-                region_name=values[0].region_name,
-                region_code=values[0].region_code,
-                bulk=True,
-            ): key
+            executor.submit(resolve_with_locality, resolve_lot_geo, values[0]): key
             for key, values in missing_groups.items()
         }
         for future in as_completed(futures):
@@ -1521,6 +1512,8 @@ def _geocode_pending_lots_unlocked(
             value = resolved.get(key)
             if not isinstance(value, CadastralObjectResult) or value.lat is None or value.lon is None:
                 continue
+            if value.source == "photon_locality":
+                continue  # A settlement is never a reusable property coordinate.
             cached = session.get(GeoQueryCache, key)
             if cached is None:
                 cached = GeoQueryCache(cache_key=key, provider=value.source, result_json={})

@@ -99,7 +99,7 @@ function DetailPanel({ detail, loading, onClose, onOpenDeal }: { detail: LotDeta
       </dl></section>
       <section className="detailSection"><h3>AI-анализ</h3><p>{detail.ai_recommendation || "Оценка ещё не выполнена. Все расчёты требуют проверки специалистом."}</p></section>
       {procedure && <section className="detailSection"><h3>Процедура торгов</h3><dl>{Object.entries(procedure).filter(([, value]) => value != null && value !== "" && !Array.isArray(value)).slice(0, 12).map(([key, value]) => <div key={key}><dt>{key.split("_").join(" ")}</dt><dd>{String(value)}</dd></div>)}</dl></section>}
-      {detail.geo && <section className="detailSection"><h3>Геоданные</h3><p>{detail.geo.source}, {detail.geo.confidence}: {detail.geo.centroid_lat.toFixed(6)}, {detail.geo.centroid_lon.toFixed(6)}</p></section>}
+      {detail.geo && <section className="detailSection"><h3>Геоданные</h3>{detail.geo.confidence === "locality" ? <p>Примерное расположение · Центр населённого пункта. Точное место объекта неизвестно.</p> : <p>{detail.geo.source}, {detail.geo.confidence}: {detail.geo.centroid_lat.toFixed(6)}, {detail.geo.centroid_lon.toFixed(6)}</p>}</section>}
       <div className="detailActions">
         <button onClick={async () => { const result = await toggleWatchlist(detail.id); setMessage(result.watchlisted ? "Добавлено в избранное" : "Удалено из избранного"); }}><Heart size={16} /> Избранное</button>
         <button onClick={() => onOpenDeal(detail.id)}><Calculator size={16} /> Сделка</button>

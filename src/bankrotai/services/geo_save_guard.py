@@ -15,6 +15,13 @@ def final_geo_result_allowed(lot, result):
         return True
     from bankrotai.geo import validate_geocoding_result
 
+    if result.source == "photon_locality":
+        from sqlalchemy.orm import object_session
+        from bankrotai.services.geo_locality import can_save_center
+
+        session = object_session(lot)
+        if session is None or not can_save_center(session, lot, result):
+            return False
     cadastre = lot.cadastral_number
     if result.cadastral_number and result.cadastral_number in (lot.cadastral_numbers or []):
         cadastre = result.cadastral_number

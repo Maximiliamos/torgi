@@ -304,6 +304,7 @@ def build_map_lots_response(
             ProcessedLot.auction_status,
             ProcessedLot.is_archived,
             ProcessedLot.review_status,
+            ProcessedLot.current_geo_confidence,
             ProcessedLot.current_geo_lat.label("centroid_lat"),
             ProcessedLot.current_geo_lon.label("centroid_lon"),
         )
@@ -356,6 +357,7 @@ def build_map_lots_response(
             "status": row.auction_status,
             "is_archived": row.is_archived,
             "review_status": row.review_status,
+            **({"confidence": "locality"} if row.current_geo_confidence == "locality" else {}),
             "lat": row.centroid_lat,
             "lon": row.centroid_lon,
         }
