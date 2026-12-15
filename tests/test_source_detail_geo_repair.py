@@ -174,3 +174,24 @@ def test_source_detail_geo_repair_rejects_cadastral_region_mismatch() -> None:
     assert result["eligible"] == 0
     assert result["rejections"] == [{"lot_id": lot_id, "reason": "cadastral_region_mismatch"}]
     session.close()
+
+
+def test_location_recovery_refreshes_empty_source_once(monkeypatch):
+    from bankrotai.services.lot_location_recovery import run_batch, KEY
+    from sqlalchemy.orm import sessionmaker
+
+    session = _session()
+    lot_id = _seed(session)
+    factory = sessionmaker(bind=session.get_bind())
+    source = session.query(SourceLot).one()
+    source.raw_data = {"raw": {"noticeNumber": "21000004710000027207", "lotNumber": 1,
+        "characteristics": [{"name": "Кадастровый номер помещения", "characteristicValue": "50:55:0030416:1229"}]}}
+    session.commit()
+    monkeypatch.setattr("bankrotai.services.lot_location_recovery.time.sleep", lambda _: None)
+    result = run_batch(factory)
+    assert result.get("updated") == 1, result
+    session.expire_all()
+    assert session.get(ProcessedLot, lot_id).cadastral_number == "50:55:0030416:1229"
+    assert source.raw_data[KEY]["status"] == "updated"
+    assert session.query(GeoFailure).one().status == "queued"
+    assert run_batch(factory) == {}
