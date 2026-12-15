@@ -16,6 +16,15 @@ def word(text):
     return stream.getvalue()
 
 
+def test_location_does_not_include_viewing_contact_or_card_prose():
+    from bankrotai.services.lot_location_recovery import clean_location
+
+    address = "г. Казань, ул. Садовая, д. 10"
+    assert clean_location(address + ", по предварительному согласованию времени визита по тел. 00000000000") == address
+    assert clean_location(address + "; иные характеристики: квартира") == address
+    assert clean_location("г. Казань, 00000000000") is None
+
+
 def test_no_office_in_property_location():
     text = ("Предоставление земельного участка, вид разрешенного использования – ведение садоводства, "
             "расположенного: Российская Федерация, Костромская область, муниципальный округ Буйский, "

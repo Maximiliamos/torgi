@@ -66,6 +66,21 @@ def card_inputs(payload):
     return nums, payload.get("estateAddress")
 
 
+def clean_location(value):
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split())
+    value = re.split(
+        r";|(?:,|\.)?\s+(?:вид собственности|по предварительному|подведены|иные характеристики|"
+        r"телефон|тел\.|контакт|порядок ознакомления|ознакомление|классификатор|кадастровый номер|"
+        r"общей площадью|начальная цена|площадью|обременени|расположено на|дополнительн\w* сведения)\b",
+        value, maxsplit=1, flags=re.I,
+    )[0].strip(" ,.;")
+    if re.search(r"@|(?:\d[\s()–-]*){10,}|https?://|кабинет|времени визита|при[её]м заяв|посещени", value, re.I):
+        return None
+    return value or None
+
+
 def useful(address):
     if not isinstance(address, str) or not 5 <= len(address) <= 460 or BAD.search(address):
         return False
@@ -111,17 +126,22 @@ def recover(row, *, allow_gis=True, docs=document_inputs):
         nums.update(CAD.findall(description))
     scoped = None if BAD.search(title + " " + description) else extract_asset_property_address(
         title=title, description=description)
-    addresses = [a for a in (address, detail.address, asset_address(description), scoped) if useful(a)]
+    addresses = [a for a in map(clean_location, (address, detail.address, asset_address(description), scoped))
+                 if useful(a)]
     if not addresses and not BAD.search(description + " " + title):
         # Some exact descriptions contain a postal address without an "Адрес" label.
         for value in [description, title]:
+            if re.search(r"ознакомлени|посещени|визита|при[её]м заяв|подач[аи] заяв", value, re.I):
+                continue
             m = re.search(r"(?:^|[,;:]\s*)((?:[А-ЯЁа-яё-]+\s+(?:область|край),\s*)?"
                           r"(?:город|деревня|село|поселок|г\.|д\.|с\.)\s*[А-ЯЁа-яё-]+,[^;\n]{4,170})", value)
-            if m and useful(m[1]) and property_number(m[1]) and property_street(m[1]):
-                addresses.append(m[1].strip(" ."))
+            matched = clean_location(m[1]) if m else None
+            if matched and useful(matched) and property_number(matched) and property_street(matched):
+                addresses.append(matched)
     if not nums and not any(property_number(a) for a in addresses) and payload and allow_gis:
         for doc_nums, doc_address, proof in docs(payload):
             nums.update(doc_nums)
+            doc_address = clean_location(doc_address)
             if useful(doc_address) and property_number(doc_address):
                 city = expected_locality_name(address)
                 if (not city or whole_locality_match(city, doc_address)) and (
