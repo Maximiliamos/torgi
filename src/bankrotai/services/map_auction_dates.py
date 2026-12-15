@@ -195,8 +195,12 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             # Never-checked/oldest observations must advance across the whole
             # source. Otherwise persistent core gaps can starve application
             # starts and closure checks whenever their 12-hour retry expires.
-            result.append((checked or datetime.min.replace(tzinfo=timezone.utc),
-                           0 if core_missing else (1 if start_missing else 2), row.id))
+            # Among equally old receipts, repair missing application intervals before
+            # repeatedly asking sealed bids for a live bidding clock they may lack.
+            rank = 0 if core_missing else (1 if start_missing else 2)
+            if source == "torgi-russia.ru" and (start_missing or not source_auction_date(item, "application_deadline")):
+                rank = -1
+            result.append((checked or datetime.min.replace(tzinfo=timezone.utc), rank, row.id))
     # Reserve part of each wave for incomplete schedules. Keep a second
     # oldest-first lane so recurring gaps cannot starve lifecycle checks.
     ordered = sorted(result)
@@ -498,13 +502,18 @@ class MapAuctionDateRefresh(NationwideIngestionService):
     """Bounded resumable waves using the existing durable ingestion lease."""
 
     def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200,
-                 include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False, **kwargs):
+                 include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False,
+                 exact_torgi_russia_ids=None, **kwargs):
         super().__init__(session_factory, **kwargs)
         if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
         self.limit_per_source, self.interval = limit_per_source, interval
         self.max_seconds = max_seconds
         self.deadline = float("inf")
+        self.exact_ids = None if exact_torgi_russia_ids is None else tuple(dict.fromkeys(exact_torgi_russia_ids))
+        if self.exact_ids is not None and (not self.exact_ids or len(self.exact_ids) > limit_per_source
+                or not all(re.fullmatch(r"torgi-russia:[1-9][0-9]*", value) for value in self.exact_ids)):
+            raise ValueError("Exact refresh requires a bounded list of Torgi Russia publication IDs")
         self.include_unmapped = bool(include_unmapped)
         self.refresh_closures = bool(refresh_closures)
         self.closed_publications = 0
@@ -524,9 +533,14 @@ class MapAuctionDateRefresh(NationwideIngestionService):
 
     async def _run_active(self, run_id, specs):
         self.deadline = time.monotonic() + self.max_seconds
-        with self.session_factory() as session:
-            self.published_ids = None if self.include_unmapped else published_map_lot_ids(session)
-        if (self.include_unmapped and self.refresh_closures
+        if self.exact_ids is not None:
+            if len(specs) != 1 or specs[0].source_id != "torgi-russia.ru":
+                raise ValueError("Exact refresh cannot include another marketplace")
+            self.published_ids = None
+        else:
+            with self.session_factory() as session:
+                self.published_ids = None if self.include_unmapped else published_map_lot_ids(session)
+        if (self.exact_ids is None and self.include_unmapped and self.refresh_closures
                 and any(spec.source_id == "torgi-russia.ru" for spec in specs)):
             from bankrotai.services.linked_refresh import pending, refresh_links
             now = datetime.now(timezone.utc)
@@ -552,7 +566,13 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         started = utc_now()
         self._upsert_source_run(run_id, result, started_at=started)
         with self.session_factory() as session:
-            ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures)
+            if self.exact_ids is not None:
+                ids = session.scalars(_exact_publications(None).where(
+                    SourceLot.source_system == "torgi-russia.ru", SourceLot.external_id.in_(self.exact_ids),
+                    SourceLot.is_active.is_(True), ProcessedLot.duplicate_of_id.is_(None),
+                ).order_by(SourceLot.id)).all()
+            else:
+                ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures)
             error = source_access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]

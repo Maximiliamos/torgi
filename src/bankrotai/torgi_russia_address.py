@@ -35,3 +35,35 @@ def extract_catalogue_address(value: str) -> str | None:
     )[0]
     cleaned = re.sub(r"\s+", " ", address).strip(" ,.;")
     return cleaned or None
+
+
+_NON_ASSET = re.compile(
+    r"ознаком|осмотр|организатор|при[её]м[а-яё]* заяв|почтовый|электронн|уведомлен|"
+    r"проведения торгов|направля|регистрац|корреспонден|заявител|контакт|управляющ", re.I)
+
+
+def property_location(text: str) -> str | None:
+    """Parse a single labelled property location, including unpunctuated Russian addresses."""
+    value = " ".join((text or "").split())
+    labels = list(re.finditer(
+        r"\b(?:по\s+адресу|адрес(?:\s+\(?местонахождени[ея]\)?)?|местоположение объекта)"
+        r"\s*(?:[:–—]\s*|(?=(?:г\.|город\s|с\.|п\.|деревня\s|пос[её]лок\s|[А-ЯЁ][а-яё-]+ая обл)))",
+        value, re.I))
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    if _NON_ASSET.search(value[max(0, label.start() - 120):label.start()]):
+        return None
+    tail = re.split(
+        r";|\s+(?:общей площадью|площадью|в залоге|назначение|телефон|контакт|собственник|"
+        r"начальная цена|обременени\w*|кадастров\w*|ознаком\w*)\b",
+        value[label.end():], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+    if not tail or len(tail) > 400 or _NON_ASSET.search(tail) or re.search(r"@|https?://", tail):
+        return None
+    if not re.search(r"[:–—]", label.group()):
+        if not re.search(r"квартир|жилое|помещени|здани|дом\b|участок|гараж|недвижим", value[:label.start()], re.I):
+            return None
+    tail = re.sub(
+        r"(?<![,;])\s+(?=(?:ул\.|улица\b|проспект\b|пер\.|д\.\s*№?\s*\d|дом\s+\d|кв\.\s*\d|корп\.\s*\d))",
+        ", ", tail, flags=re.I)
+    return extract_catalogue_address("адрес: " + tail)

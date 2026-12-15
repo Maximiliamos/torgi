@@ -18,7 +18,7 @@ from bankrotai.scraper_contracts import TorgiRussiaSearchFilters, parse_money
 from bankrotai.torgi_russia_detail_fields import (
     catalogue_dates, collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
 )
-from bankrotai.torgi_russia_address import extract_catalogue_address
+from bankrotai.torgi_russia_address import property_location
 from bankrotai.torgi_russia_status import public_auction_status
 from bankrotai.torgi_russia_title_recovery import classify_rejections, recover_empty_title, recovery_failure_code
 from bankrotai.torgi_russia_payload import extract_next_flight_text, extract_named_json_value
@@ -66,6 +66,7 @@ class TorgiRussiaDetails:
     application_start_at: datetime | None = None
     application_deadline: datetime | None = None
     auction_at: datetime | None = None
+    trade_form: str | None = None
     detail_identity_verified: bool = False
     detail_external_id: str | None = None
     date_conflicts: set[str] = field(default_factory=set)
@@ -643,7 +644,7 @@ class TorgiRussiaClient:
                 and (picture.get("url") or picture.get("link") or picture.get("thumb_link"))
             ]
             cadastres = [normalize_cadastral_number(value) for value in CADASTRAL_RE.findall(title)]
-            address = extract_catalogue_address(title)
+            address = property_location(title)
             lot_url = urljoin(BASE_URL, f"/lot/{external_id}")
             start_price = parse_money(str(item.get("start_price") or ""))
             current_price = parse_money(str(item.get("current_price") or ""))
@@ -767,7 +768,7 @@ class TorgiRussiaClient:
                 normalize_cadastral_number(item)
                 for item in CADASTRAL_RE.findall(f"{title} {description}")
             ]
-            address = extract_catalogue_address(f"{title} {description}")
+            address = property_location(title) or property_location(description)
             gallery = card.select_one(".card-gallery")
             photos: list[str] = []
             if gallery:

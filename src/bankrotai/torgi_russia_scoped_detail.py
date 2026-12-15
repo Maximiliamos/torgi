@@ -85,6 +85,7 @@ def parse_structured_lot_page(html, page_url, client_cls):
         etp_url=detail.get("etp_url"), image_urls=detail.get("image_urls") or [],
         cadastral_numbers=cadastres, description=description,
         address=detail.get("address") or client_cls._property_address_from_description(str(record.get("title") or "")),
+        trade_form=record.get("trade_form") if isinstance(record.get("trade_form"), str) else None,
         auction_status=public_auction_status(detail.get("source_status")),
         application_start_at=date_evidence(
             "application_start_at",

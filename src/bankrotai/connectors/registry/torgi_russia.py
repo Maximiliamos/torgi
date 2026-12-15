@@ -100,6 +100,9 @@ class TorgiRussiaConnector(AuctionConnector):
             raise RuntimeError("Torgi Russia detail identity is unverified")
         raw = dict(lot.raw_data or {})
         raw.update(detail.as_dict())
+        if detail.trade_form:
+            raw["trade_form"] = detail.trade_form
+            lot.auction_type = detail.trade_form[:100]
         raw["detail_enrichment_status"] = "success"
         raw["detail_enrichment_version"] = self.detail_enrichment_version
         lot.raw_data = raw
