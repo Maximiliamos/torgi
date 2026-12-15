@@ -84,6 +84,15 @@ def geo_input_sha256(
 def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, Any]:
     result = dict(incoming or {})
     previous = previous if isinstance(previous, dict) else {}
+    linked = previous.get("linked_timing_v1")
+    if (isinstance(linked, dict) and linked.get("external_id")
+            and linked["external_id"] == result.get("detail_external_id")
+            and result.get("detail_identity_verified") is True
+            and not result.get("date_conflicts")
+            and linked.get("url") in (result.get("gis_torgi_url"), result.get("etp_url"))
+            and all(not linked.get(field) or not result.get(field) or linked[field] == result[field]
+                    for field in ("application_start_at", "application_deadline", "auction_at"))):
+        result.setdefault("linked_timing_v1", deepcopy(linked))
     for key in _KEYS:
         if key not in result and key in previous:
             result[key] = deepcopy(previous[key])

@@ -708,3 +708,26 @@ def test_nspd_404_is_query_miss_and_does_not_poison_following_queries(monkeypatc
     assert result.lat == 57.69072
     assert result.lon == 39.77901
     assert calls == [missing, valid]
+
+
+def test_bulk_nspd_timeout_uses_shared_failure_threshold(monkeypatch):
+    from types import SimpleNamespace
+    import requests
+    import pytest
+    from bankrotai.services.geo_resilience import GeoProviderUnavailable
+
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise requests.ReadTimeout("slow parcel")
+
+    monkeypatch.setattr("bankrotai.geo.requests.get", fail)
+    monkeypatch.setattr("bankrotai.geo.require_provider", lambda *args, **kwargs: None)
+    monkeypatch.setattr("bankrotai.geo.record_provider_failure",
+                        lambda *args, **kwargs: SimpleNamespace(circuit_open_until=1 if len(calls) >= 3 else None))
+    geo = CadastralGeocoder()
+    for i in range(4):
+        with pytest.raises(GeoProviderUnavailable):
+            geo._search_nspd_geoportal(f"76:23:011401:{8268 + i}")
+    assert len(calls) == 3
+    assert not geo._circuit_available("nspd")

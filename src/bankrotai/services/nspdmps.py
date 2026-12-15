@@ -1,0 +1,145 @@
+"""Read the public nspdmps.su suggestions, then look up one verified object."""
+from __future__ import annotations
+
+import re
+import threading
+import time
+
+import requests
+
+from bankrotai.services.cadastral_identity import pick_nspd_feature
+from bankrotai.services.geo_cadastral_properties import CADASTRAL_RE, normalize_nspd_props
+from bankrotai.services.geo_feature_precision import (
+    address_precision_rejection, expected_locality_name, property_number, property_street,
+    whole_locality_match,
+)
+from bankrotai.services.geo_geometry import centroid_from_geometry, geometry_to_wgs84
+from bankrotai.services.geo_resilience import (
+    GeoProviderUnavailable, classify_transport_exception, record_provider_failure,
+    record_provider_success, require_provider,
+)
+
+_LOCK = threading.Lock()
+_next = 0.0
+_TYPES = {"PARCEL": 36368, "BUILDING": 36369, "FLAT": 37163}
+_UNIT = re.compile(r"(?<!\w)(?:квартира|кв\.?|помещение|пом\.?)\s*№?\s*(\d+[\w./-]*)", re.I)
+
+
+def _get(path, params):
+    global _next
+    require_provider("nspdmps", external=True)
+    if not _LOCK.acquire(timeout=1.5):
+        raise GeoProviderUnavailable("nspdmps", "rate_limited")
+    try:
+        require_provider("nspdmps", external=True)
+        if _next - time.monotonic() > 2:
+            raise GeoProviderUnavailable("nspdmps", "circuit_open")
+        time.sleep(max(0, _next - time.monotonic()))
+        _next = time.monotonic() + 1.1
+        try:
+            response = requests.get("https://nspdmps.su/api/" + path, params=params,
+                                    timeout=(2, 6), allow_redirects=False)
+            if response.status_code == 429:
+                delay = response.headers.get("Retry-After", "")
+                _next = time.monotonic() + max(300, int(delay) if delay.isdigit() else 300)
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError("unexpected status")
+            payload = response.json()
+            if path == "tooltips":
+                if not isinstance(payload, list):
+                    raise ValueError("invalid suggestions")
+            else:
+                if isinstance(payload, dict):
+                    payload = payload.get("data", payload)
+                if isinstance(payload, dict) and "properties" in payload:
+                    payload = {"features": [payload]}
+                if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
+                    raise ValueError("invalid feature collection")
+                payload = payload["features"]
+            record_provider_success("nspdmps")
+            return payload
+        except (requests.RequestException, ValueError) as exc:
+            reason = classify_transport_exception(exc) if isinstance(exc, requests.RequestException) else "provider_protocol"
+            record_provider_failure("nspdmps", reason)
+            raise GeoProviderUnavailable("nspdmps", reason) from exc
+    finally:
+        _LOCK.release()
+
+
+def _unit(text):
+    match = _UNIT.search(text or "")
+    return match[1].casefold().rstrip(".") if match else ""
+
+
+def _matches(query, observed):
+    city = expected_locality_name(query)
+    return bool(city and whole_locality_match(city, observed)
+                and not address_precision_rejection(query, observed)
+                and _unit(query) == _unit(observed))
+
+
+def _kind(title, address):
+    if _unit(address):
+        return "FLAT"
+    if re.search(r"\b(?:квартир|помещени)", title, re.I):
+        return None
+    if re.search(r"\bземельн\w*\s+участ", title, re.I):
+        return "PARCEL" if not re.search(r"\b(?:дом|здани)", title, re.I) else None
+    if re.search(r"\b(?:дом|здани)", title, re.I):
+        return "BUILDING"
+    return None
+
+
+def lookup(cad, address, title):
+    from bankrotai.geo import CadastralObjectResult
+
+    kind = None
+    if cad:
+        if not CADASTRAL_RE.fullmatch(cad):
+            return None
+    else:
+        if not address or len(address) > 240 or not property_number(address) or not property_street(address):
+            return None
+        kind = _kind(title or "", address)
+        if not kind or not expected_locality_name(address):
+            return None
+        choices = set()
+        street = property_street(address)
+        assert street is not None
+        city = expected_locality_name(address)
+        if not re.fullmatch(r"[а-яё -]{2,64}", city) or not re.fullmatch(r"[а-яё0-9 .-]{1,80}", street[1]):
+            return None
+        house = property_number(address).translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
+        search = f"{city.capitalize()}, {street[1].capitalize()} {street[0]}, {house.upper()}"
+        for row in _get("tooltips", {"text": search}):
+            if not isinstance(row, dict) or row.get("actual") is not True or row.get("type") != kind:
+                continue
+            number = str(row.get("cadnum") or "")
+            if CADASTRAL_RE.fullmatch(number) and _matches(address, str(row.get("full_name") or "")):
+                choices.add(number)
+        if len(choices) != 1:
+            return None
+        cad = choices.pop()
+    features = _get("nspdCadNumData", {"cadNumber": cad})
+    feature = pick_nspd_feature(features, cad)
+    if not feature:
+        return None
+    props = feature["properties"]
+    info = normalize_nspd_props(props, "")
+    observed = str(info.get("Адрес") or "")
+    if kind and (props.get("category") != _TYPES[kind] or not _matches(address, observed)
+                 or "ориентир" in observed.casefold()):
+        return None
+    raw_geometry = feature.get("geometry")
+    if not isinstance(raw_geometry, dict) or raw_geometry.get("type") not in {"Point", "Polygon", "MultiPolygon"}:
+        return None
+    geometry = geometry_to_wgs84(raw_geometry)
+    lat, lon = centroid_from_geometry(geometry)
+    if lat is None or lon is None:
+        return None
+    boundary = geometry if geometry and geometry.get("type") != "Point" else None
+    return CadastralObjectResult(query=address if kind else cad, cadastral_number=cad,
+        address=observed, object_type=info.get("Вид объекта недвижимости"), source="nspdmps",
+        lat=lat, lon=lon, confidence="high", geometry_json=boundary, has_boundary=bool(boundary),
+        info=info, raw=feature)

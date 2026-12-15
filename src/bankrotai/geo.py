@@ -40,7 +40,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    add_photon_house_variant, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -1056,7 +1056,7 @@ class CadastralGeocoder:
                         logger.info("NSPD returned no object for %s (HTTP 404)", query)
                         return None
                     category = classify_transport_exception(exc)
-                    record_provider_failure(
+                    failure_state = record_provider_failure(
                         "nspd",
                         category,
                         latency_ms=(time.monotonic() - attempt_started) * 1000,
@@ -1080,7 +1080,9 @@ class CadastralGeocoder:
                     ):
                         time.sleep(min(0.08, max(0.0, remaining - 1.1)))
                         continue
-                    self._open_circuit("nspd")
+                    # A single slow parcel should not suppress the next five minutes of bulk work.
+                    if interactive or category != "read_timeout" or failure_state.circuit_open_until:
+                        self._open_circuit("nspd")
                     logger.warning(
                         "NSPD request failed for %s; category=%s remaining=%.3fs: %s",
                         query,
@@ -1454,7 +1456,9 @@ class PhotonGeocoder:
         expected_region = region_code_from_text(address) or normalize_region_code(address)
         expected_locality = expected_locality_name(address)
         scored: list[tuple[int, int, dict[str, Any]]] = []
-        for query_index, candidate in enumerate(build_geocoding_address_candidates(address)):
+        variants = build_geocoding_address_candidates(address)
+        add_photon_house_variant(variants, address, expected_street, expected_house)
+        for query_index, candidate in enumerate(variants):
             exact_candidate_found = False
             started = time.monotonic()
             try:
@@ -1542,33 +1546,7 @@ class PhotonGeocoder:
         score, _query_rank, feature = max(scored, key=lambda item: (item[0], item[1]))
         if expected and score < min(2, len(expected)):
             return None
-        coordinates = (feature.get("geometry") or {}).get("coordinates") or []
-        if len(coordinates) < 2:
-            return None
-        props = feature.get("properties") or {}
-        matched_address = ", ".join(
-            str(value)
-            for value in (
-                props.get("city")
-                or props.get("town")
-                or props.get("village")
-                or props.get("hamlet")
-                or props.get("locality")
-                or props.get("district")
-                or props.get("name"),
-                props.get("street"),
-                props.get("housenumber"),
-                props.get("state"),
-            )
-            if value
-        )
-        return {
-            "centroid_lat": float(coordinates[1]),
-            "centroid_lon": float(coordinates[0]),
-            "geo_confidence": ("high" if score >= 3 else "medium") if expected_house else "low",
-            "trace_reason": "Local Photon / OpenStreetMap",
-            "matched_address": matched_address or None,
-        }
+        return photon_result(feature, score, expected_house)
 
 
 PHOTON_GEOCODER = PhotonGeocoder()
@@ -1857,6 +1835,23 @@ def resolve_lot_geo(
         if accepted:
             return accepted
 
+    # Only send an object identifier or a structured property address to the reserve.
+    if bulk and os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"}:
+        from bankrotai.services.nspdmps import lookup
+
+        number = cadastral_candidates[0] if cadastral_candidates else None
+        query = address_candidates[0] if address_candidates else address
+        try:
+            reserve = lookup(number, query, title)
+        except GeoProviderUnavailable as exc:
+            note_operational(exc, "nspdmps")
+        else:
+            accepted = accept(reserve, "nspdmps",
+                              expected_cadastral_number=number or (reserve.cadastral_number if reserve else None),
+                              validation_address=address if number else query)
+            if accepted:
+                return accepted
+
     operational = any(bool(attempt.get("operational")) for attempt in attempts)
     return CadastralObjectResult(
         query=(cadastral_candidates[0] if cadastral_candidates else cadastral_number)
@@ -2042,7 +2037,7 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         source_field_value_sha256,
     )
 
-    observed_at = utc_now()
+    observed_at = getattr(final_result, 'cache_observed_at', None) or utc_now()
     source_row = session.scalar(
         select(SourceLot).where(
             SourceLot.processed_lot_id == lot.id,
@@ -2102,6 +2097,8 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
         geometry_json=final_result.geometry_json,
         metadata_json={
             "query": final_result.query,
+            **({"cache_origin": "nspd_exact", "cache_key": getattr(final_result, "cache_origin_key", None)}
+               if getattr(final_result, "cache_origin_key", None) else {}),
             "source_identity": {
                 "source_system": lot.source_system,
                 "external_id": lot.external_id,
@@ -2140,7 +2137,8 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
     lot.current_geo_confidence = final_result.confidence
     lot.current_geo_observed_at = observed_at
 
-    if final_result.address and (not lot.address or len(lot.address) < 15 or is_incomplete_address(lot.address)):
+    if (final_result.address and not getattr(final_result, "cache_origin_key", None)
+            and (not lot.address or len(lot.address) < 15 or is_incomplete_address(lot.address))):
         lot.address = final_result.address
 
     lot.needs_geo_check = final_result.confidence not in {"high", "medium"}

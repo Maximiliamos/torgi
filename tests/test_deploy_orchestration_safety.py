@@ -36,3 +36,13 @@ def test_regru_failure_diagnostics_skip_when_ssh_identity_was_not_prepared() -> 
     assert '[[ ! -s "$HOME/.ssh/regru_deploy"' in diagnostics
     assert '|| ! -s "$HOME/.ssh/known_hosts.deploy"' in diagnostics
     assert "diagnostics skipped" in diagnostics
+
+
+def test_quality_and_acceptance_find_home_even_after_many_unrelated_runs() -> None:
+    for name in ("p1-data-quality", "p11-production-acceptance"):
+        workflow = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+        gate = workflow.split("wait-home-deploy:", 1)[1].split("needs:", 1)[0]
+        assert "/actions/workflows/home-secondary-deploy.yml/runs?head_sha=$GITHUB_SHA&" in gate
+        assert "Deploy home secondary origin" in gate
+        assert "completed:success" in gate
+        assert "completed:failure" in gate

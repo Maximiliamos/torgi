@@ -59,3 +59,22 @@ def test_success_does_not_imply_full_catalogue():
         assert not items["torgi-russia.ru"]["complete"]
         assert not items["bidexpert.ru"]["complete"]
         assert items["bidexpert.ru"]["quarantined"] == 1
+
+
+def test_scan_proof_does_not_authorize_reconciliation():
+    from types import SimpleNamespace
+    from bankrotai.services.sales_quality import catalogue_scanned
+
+    row = SimpleNamespace(status="success", items_failed=0, quarantined=0, phase="complete",
+                          complete_source_run=False, pages_scanned=1239, reached=None, cursor=None,
+                          has_cursor=True, current=86, total=86, source_system="torgi-russia.ru")
+    assert catalogue_scanned(row)
+    assert not row.complete_source_run
+    for changes in ({"current": 85}, {"cursor": "next"}, {"reached": False}, {"has_cursor": False},
+                    {"status": "partial"}, {"items_failed": 1}, {"quarantined": 1},
+                    {"source_system": "other"}, {"phase": "scanning"}, {"pages_scanned": 0}):
+        assert not catalogue_scanned(SimpleNamespace(**{**vars(row), **changes}))
+    row.source_system = "other"
+    row.reached = True
+    assert catalogue_scanned(row)
+    assert not row.complete_source_run

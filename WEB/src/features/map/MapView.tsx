@@ -95,6 +95,7 @@ export const auctionTimingText = (lot: Pick<MapLot, "auction_at" | "application_
   "application_deadline" | "result_at" | "auction_timing_kind" | "unverified_auction_fields">) => {
   if (lot.auction_at) return `${formatMoscowDate(lot.auction_at)} МСК`;
   if (lot.unverified_auction_fields?.includes("auction_at")) return "Требует проверки на площадке";
+  if (lot.auction_timing_kind === "notice") return "Сообщение о предоставлении (реализации)";
   if (lot.auction_timing_kind === "minimum_price") return "Продажа по минимально допустимой цене";
   if (lot.auction_timing_kind === "sealed_bids") return "Закрытая подача ценовых предложений";
   if (lot.auction_timing_kind === "public_offer" && lot.application_deadline) {

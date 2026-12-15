@@ -16,10 +16,12 @@ def auction_timing_kind(source) -> str:
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     linked = evidence(source).get("kind")
-    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction"}:
+    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
-    if source.source_system == "torgi.gov.ru" and form_kind(original.get("biddForm")) == "minimum_price":
-        return "minimum_price"
+    if source.source_system == "torgi.gov.ru":
+        official_kind = form_kind(original.get("biddForm"))
+        if official_kind in {"minimum_price", "notice"}:
+            return official_kind
     receipt = raw.get("map_auction_dates_refresh")
     refreshed_type = None
     if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
@@ -87,7 +89,7 @@ def source_auction_date(source, field: str) -> datetime | None:
             and receipt.get("external_id") == source.external_id
             and receipt.get("status") in {"completed", "no_date_found"}
             and receipt.get("auction_at_applicable") is False
-            and auction_timing_kind(source) == "public_offer"):
+            and auction_timing_kind(source) in {"public_offer", "minimum_price", "sealed_bids", "notice"}):
         return None
     if source.source_system in {"lot-online.ru", "torgi-russia.ru"} and value is not None:
         raw = source.raw_data if isinstance(source.raw_data, dict) else {}

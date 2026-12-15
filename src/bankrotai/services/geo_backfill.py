@@ -55,7 +55,7 @@ _GEOCODING_PAUSED_KEY = "geocoding_paused"
 _ETA_SAMPLE_BATCHES = 20
 _SAVE_CHUNK_SIZE = 100
 _CAMPAIGN_TASK_ID = re.compile(r"^(geo-\d{8}-\d{6})-")
-_GEO_STRATEGY_VERSION = "2026-09-25-structured-photon-cfo-v1"
+_GEO_STRATEGY_VERSION = "2026-12-15-nspd-room-photon-nspdmps-v2"
 _GEO_STRATEGY_SETTING_PREFIX = "geocoding_strategy_applied:"
 _GEO_STRATEGY_SETTING_KEY = f"{_GEO_STRATEGY_SETTING_PREFIX}{_GEO_STRATEGY_VERSION}"
 _CFO_REGION_CODES = frozenset({
@@ -528,6 +528,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         "without_coordinates": max(0, active - with_coordinates),
         "ik12": 0,
         "nspd": 0,
+        "nspdmps": 0,
         "address": 0,
         "low_confidence": 0,
         "geocoding_failed": int(
@@ -540,6 +541,8 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
             if source == "ik12_cadastral"
             else "nspd"
             if source == "nspd"
+            else "nspdmps"
+            if source == "nspdmps"
             else "address"
             if source in {"nominatim", "photon"}
             else None
@@ -1360,7 +1363,7 @@ def _geocode_pending_lots_unlocked(
                     (LotGeoSnapshot.id == latest_geo_id)
                     & or_(
                         LotGeoSnapshot.geo_confidence.in_(("low", "none", "unknown")),
-                        LotGeoSnapshot.geo_source.not_in(("ik12_cadastral", "nspd", "nominatim", "photon")),
+                        LotGeoSnapshot.geo_source.not_in(("ik12_cadastral", "nspd", "nspdmps", "nominatim", "photon")),
                     )
                 ),
             )
@@ -1455,6 +1458,10 @@ def _geocode_pending_lots_unlocked(
                 cached.hit_count += len(groups[cached.cache_key])
                 result["cache_hits"] += len(groups[cached.cache_key])
                 result["resolved_queries"] += 1
+            from bankrotai.services.nspd_reuse import reuse_nspd
+            result["nspd_reused"] = reuse_nspd(session, groups, resolved, utc_now(), _cached_result, _SUCCESS_CACHE_DAYS)
+            result["cache_hits"] += result["nspd_reused"]
+            result["resolved_queries"] = len(resolved)
             session.commit()
     missing_groups = {key: values for key, values in groups.items() if key not in resolved}
     workers = min(get_settings().geo_max_workers, max(1, len(missing_groups)))

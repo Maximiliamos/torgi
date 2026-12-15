@@ -553,6 +553,8 @@ jobs:
             'GEO_MAX_WORKERS=6'
             'GEO_NSPD_CONCURRENCY=2'
             'GEO_BULK_IK12_FALLBACK=false'
+            'GEO_BULK_NSPDMPS_FALLBACK=true'
+            'GEO_LOCATION_RECOVERY=true'
             'GEO_BULK_NOMINATIM_FALLBACK=false'
             "MAP_OBJECT_STORE_ENABLED=$env:MAP_S3_ENABLED"
             "MAP_OBJECT_STORE_ENDPOINT=$env:MAP_S3_ENDPOINT"

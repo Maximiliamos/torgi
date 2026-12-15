@@ -114,6 +114,8 @@ def apply_detail(lot: NormalizedLot, detail: NormalizedLot, *, version: int) -> 
     lot.application_start_at = getattr(detail, "application_start_at", None) or getattr(lot, "application_start_at", None)
     lot.application_deadline = detail.application_deadline or lot.application_deadline
     lot.auction_at = detail.auction_at or lot.auction_at
+    if getattr(detail, "auction_type", None):
+        lot.auction_type = detail.auction_type
     lot.auction_timezone = getattr(detail, "auction_timezone", None) or getattr(lot, "auction_timezone", None)
     lot.procedure_number = detail.procedure_number or lot.procedure_number
     lot.detail_level = "detail"

@@ -153,6 +153,9 @@ class BidExpertClient:
         )
         description = self._detail_field(card, "Описание лота") or title
         location = self._detail_field(card, "Месторасположение")
+        gis_ids = {a.get("gotoid") for a in card.select('[gotoclicksource="torgigovrulot"][gotoid]')
+                   if re.fullmatch(r"[0-9]{10,25}_[0-9]{1,6}", str(a.get("gotoid")))}
+        gis_id = next(iter(gis_ids)) if len(gis_ids) == 1 else None
         scoped_text = " ".join(
             part for part in (title, description, location or "") if part
         )
@@ -234,6 +237,7 @@ class BidExpertClient:
             detail_level="detail",
             raw_data={
                 "source": "bidexpert_detail_html",
+                "geo_gis_lot_id": gis_id,
                 "detail_enrichment_status": "success",
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
@@ -242,6 +246,7 @@ class BidExpertClient:
                 "current_stage_evidence": current_stages,
                 "raw_endpoint": endpoint,
             },
+            auction_type=self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов"),
             application_start_at=application_start,
             application_deadline=deadline,
             auction_at=auction_at,

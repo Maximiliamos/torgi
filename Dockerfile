@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update \
-    && apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y --no-install-recommends ca-certificates \
+    && apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y --no-install-recommends ca-certificates poppler-utils antiword tesseract-ocr tesseract-ocr-rus util-linux \
     && update-ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --upgrade pip \

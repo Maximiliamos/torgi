@@ -6,6 +6,8 @@ trade number and lot number are retained as independent cross-checks.
 """
 from __future__ import annotations
 
+from bankrotai.connectors.etp_sources.interval_timing import application_window, sale_form
+
 import hashlib
 import re
 from dataclasses import dataclass
@@ -366,6 +368,7 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
     status = _clean(status_match.group(1)) if status_match else ""
     cadastral = CADASTRE_RE.search(title)
     classifier = _efrsb_classifier(segment)
+    start, end = application_window(soup, sale_type)
     return CenterRDetailFacts(
         external_id=external_id,
         provider_lot_id=provider_lot_id,
@@ -387,10 +390,10 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
         ),
         category=_category(classifier or title),
         efrsb_classifier=classifier,
-        application_start_at=datetime_after(
+        application_start_at=start or datetime_after(
             segment, r"Дата\s+начала\s+представления\s+заявок(?:\s+на\s+участие)?"
         ),
-        application_deadline=datetime_after(
+        application_deadline=end or datetime_after(
             segment, r"Дата\s+окончания\s+представления\s+заявок(?:\s+на\s+участие)?"
         ),
         auction_at=datetime_after(segment, r"Дата\s+проведения"),
@@ -489,5 +492,6 @@ def parse_detail(
         application_start_at=facts.application_start_at,
         application_deadline=facts.application_deadline,
         auction_at=facts.auction_at,
+        auction_type=sale_form(facts.sale_type),
         property_type=facts.efrsb_classifier,
     )

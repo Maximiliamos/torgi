@@ -1,0 +1,68 @@
+from unittest.mock import patch
+
+import pytest
+
+from bankrotai import geo
+from bankrotai.services import nspdmps
+from bankrotai.services.geo_feature_precision import expected_locality_name
+
+CAD = "60:27:0010323:466"
+ADDRESS = "город Псков, улица Советская, дом 29Д, пом. 1.1"
+ROW = {"cadnum": CAD, "full_name": ADDRESS, "actual": True, "type": "FLAT"}
+
+
+def feature(number=CAD, address=ADDRESS):
+    return {"properties": {"category": 37163, "categoryName": "Помещения",
+                           "options": {"cad_number": number, "readable_address": address,
+                                       "parent_cad_number": "60:27:0010323:465"}},
+            "geometry": {"type": "Point", "coordinates": [28.33, 57.81]}}
+
+
+def test_nspd_room_uses_own_number_not_parent():
+    room = feature()
+    assert geo.pick_nspd_feature([room], CAD) == room
+    assert geo.pick_nspd_feature([room], "60:27:0010323:465") is None
+
+
+def test_select_exact_suggestion_then_confirm_feature():
+    bad = {**ROW, "cadnum": "60:27:0010323:467", "full_name": ADDRESS.replace("29Д", "29")}
+    with patch.object(nspdmps, "_get", side_effect=[[bad, ROW], [feature()]]) as get:
+        result = nspdmps.lookup(None, ADDRESS, "Помещение")
+        assert result.source == "nspdmps" and result.cadastral_number == CAD
+        assert get.call_args_list[1].args == ("nspdCadNumData", {"cadNumber": CAD})
+
+
+@pytest.mark.parametrize("rows", [
+    [ROW, {**ROW, "cadnum": "60:27:0010323:467"}],
+    [{**ROW, "type": "PARCEL"}], [{**ROW, "actual": False}],
+    [{**ROW, "full_name": ADDRESS.replace("1.1", "1.2")}],
+    [{**ROW, "full_name": ADDRESS.replace("Псков", "Псковский район")}],
+])
+def test_no_ambiguous_or_unrelated_selection(rows):
+    with patch.object(nspdmps, "_get", return_value=rows) as get:
+        assert nspdmps.lookup(None, ADDRESS, "") is None
+        assert get.call_count == 1
+
+
+def test_wrong_final_object_never_supplies_coordinates():
+    with patch.object(nspdmps, "_get", side_effect=[[ROW], [feature("60:27:0010323:467")]]):
+        assert nspdmps.lookup(None, ADDRESS, "") is None
+
+
+def test_worker_uses_reserve_only_after_primary_miss(monkeypatch):
+    monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "true")
+    with patch.object(geo.CADASTRAL_GEOCODER, "_search_nspd_geoportal", return_value=None), \
+            patch.object(nspdmps, "_get", return_value=[feature()]) as get:
+        result = geo.resolve_lot_geo(CAD, bulk=True)
+        assert result.source == "nspdmps" and result.lat == 57.81
+        get.assert_called_once_with("nspdCadNumData", {"cadNumber": CAD})
+
+
+def test_moscow_is_not_an_apartment_and_pskov_is_not_yuzhny():
+    assert "Мос" not in geo.build_geocoding_address_candidates("Москва, ул Тверская, д 13")
+    assert expected_locality_name("Псков, Советская улица, 29Д") == "псков"
+    bad = {"properties": {"city": "Южный", "street": "Советская улица", "housenumber": "29Д"},
+           "geometry": {"type": "Point", "coordinates": [39, 45]}}
+    with patch("requests.get") as get:
+        get.return_value.json.return_value = {"features": [bad]}
+        assert geo.PhotonGeocoder("http://photon:2322").geocode("Псков, Советская улица, 29Д") is None

@@ -25,6 +25,8 @@ def normalize_nspd_props(props: dict, cadastral_number: str) -> dict[str, Any]:
 
     observed_number = pick(
         "cad_num",
+        "cad_number",
+        "cadnum",
         "cadNum",
         "cadastralNumber",
         "cadastral_number",

@@ -55,3 +55,15 @@ it("separates successful scans from confirmed full passes", () => {
   fireEvent.click(screen.getByText("География"));
   expect(screen.getByText("Ожидают сети")).toBeTruthy();
 });
+
+
+it("filters completed scans without claiming missing-lot reconciliation", () => {
+  const data = snapshot();
+  Object.assign(data.items[0], {status: "success", complete: false, catalogue_scanned: true});
+  Object.assign(data.items[1], {status: "success", complete: true, catalogue_scanned: true});
+  render(<SalesPanel snapshot={data} sources={[]} />);
+  fireEvent.change(screen.getByLabelText("Фильтр продаж"), {target: {value: "scan"}});
+  expect(screen.getByText("first.ru")).toBeTruthy();
+  expect(screen.queryByText("second.ru")).toBeNull();
+  expect(screen.getByRole("cell", { name: "Обход без сверки" })).toBeTruthy();
+});

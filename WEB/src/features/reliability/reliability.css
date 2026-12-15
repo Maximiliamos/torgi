@@ -120,3 +120,9 @@ button.rel-issue:hover{background:#f2f7ff}
   #rel-source-overview{order:5}#rel-quality{order:6}#rel-infra{order:7}#rel-sources{order:8}
   #rel-journal{order:9}.rel-footer{order:10}
 }
+
+@media(max-width:767px){
+  #rel-quality .rel-kv>div{flex-wrap:wrap;row-gap:4px}
+  #rel-quality .rel-kv b{flex-basis:100%;min-width:0;text-align:left;white-space:normal}
+  #rel-quality .rel-kv b small{display:block;margin-left:0;overflow-wrap:anywhere}
+}

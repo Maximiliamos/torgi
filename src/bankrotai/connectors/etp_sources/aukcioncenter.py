@@ -634,6 +634,48 @@ def _isolated_lot_text(soup: BeautifulSoup, whole: str, lot_number: int) -> str 
     return None
 
 
+def _lot_table(soup: BeautifulSoup, number: int) -> Tag | None:
+    matches = []
+    for table in soup.find_all("table"):
+        head = table.find("thead", recursive=False)
+        if not head:
+            continue
+        heading = _clean(head.get_text(" ", strip=True))
+        marker = _LOT_RE.match(heading)
+        if marker and int(marker.group("lot")) == number:
+            text = _clean(table.get_text(" ", strip=True))
+            if len(list(_LOT_RE.finditer(text))) != 1:
+                raise ValueError("aukcioncenter_individual_lot_section_not_proven")
+            matches.append(table)
+    if len(matches) > 1:
+        raise ValueError("aukcioncenter_individual_lot_section_not_proven")
+    return matches[0] if matches else None
+
+
+def _period_bounds(table: Tag) -> tuple[datetime | None, datetime | None] | None:
+    """Only trust a complete ordered schedule inside the requested lot."""
+    periods: list[tuple[datetime, datetime]] = []
+    for grid in table.find_all("table"):
+        rows = grid.find_all("tr")
+        if not rows:
+            continue
+        labels = [_clean(cell.get_text(" ", strip=True)).lower().replace("ё", "е")
+                  for cell in rows[0].find_all(["th", "td"])]
+        if labels[:2] != ["дата начала приема заявок", "дата окончания приема заявок"]:
+            continue
+        if periods or len(rows) < 2:
+            return None, None
+        for row in rows[1:]:
+            cells = row.find_all("td")
+            if len(cells) < 2:
+                return None, None
+            start, end = (_parse_datetime(_clean(cell.get_text(" ", strip=True))) for cell in cells[:2])
+            if not start or not end or start >= end or (periods and start < periods[-1][1]):
+                return None, None
+            periods.append((start, end))
+    return (periods[0][0], periods[-1][1]) if periods else None
+
+
 def parse_detail(
     profile: ProfileLike,
     html: str | bytes,
@@ -664,11 +706,13 @@ def parse_detail(
     explicit_lot_numbers = [
         int(match.group("lot")) for match in _LOT_RE.finditer(whole)
     ]
+    table = _lot_table(soup, lot_number)
     if explicit_lot_numbers and lot_number not in explicit_lot_numbers:
         raise ValueError("aukcioncenter_inner_lot_identity_mismatch")
 
     if explicit_lot_numbers:
-        selected = _isolated_lot_text(soup, whole, lot_number)
+        selected = (_lot_segment(_clean(table.get_text(" ", strip=True)), lot_number)
+                    if table else _isolated_lot_text(soup, whole, lot_number))
         if selected is None:
             raise ValueError("aukcioncenter_individual_lot_section_not_proven")
     else:
@@ -691,7 +735,9 @@ def parse_detail(
 
     # Status is only accepted from an explicit lifecycle marker. Application
     # end timestamps and "прием заявок завершен" do not mean the auction ended.
-    normalized_status, raw_status = _source_status(whole, active_filter=False)
+    timing = selected if table or len(explicit_lot_numbers) > 1 else whole
+    bounds = _period_bounds(table) if table else None
+    normalized_status, raw_status = _source_status(timing, active_filter=False)
 
     start_at = None
     deadline = None
@@ -699,7 +745,7 @@ def parse_detail(
         (r"(?:начало|дата начала)\s+(?:приема|приёма)\s+заявок", "start"),
         (r"(?:окончание|завершение|дата окончания)\s+(?:приема|приёма)\s+заявок", "end"),
     ):
-        match = re.search(label + r"[^\d]{0,60}(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})", whole, re.I)
+        match = re.search(label + r"[^\d]{0,60}(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})", timing, re.I)
         if match:
             parsed_date = _parse_datetime(match.group(1))
             if target == "start":
@@ -707,11 +753,14 @@ def parse_detail(
             else:
                 deadline = parsed_date
 
+    if bounds is not None:
+        start_at, deadline = bounds
+
     auction_at = None
     auction_match = re.search(
         r"(?:аукцион\s+состоится|дата\s+проведения(?:\s+торгов)?)"
         r"[^\d]{0,80}(\d{2}\.\d{2}\.\d{4})(?:[^\d]{0,40}(\d{2}:\d{2}))?",
-        whole,
+        timing,
         re.I,
     )
     if auction_match:
@@ -725,6 +774,9 @@ def parse_detail(
         maxsplit=1,
         flags=re.I,
     )[0]
+    if table is not None:
+        heading = _clean(table.find("thead").get_text(" ", strip=True))
+        title = _lot_segment(heading, lot_number) or title
     title = _clean(title) or f"Лот №{lot_number}"
 
     return NormalizedLot(

@@ -96,6 +96,7 @@ celery_app.conf.update(
         "bankrotai.tasks.refresh_map_auction_dates_task": {"queue": _QUEUE_INGESTION},
         "bankrotai.tasks.probe_source_network_health_task": {"queue": _QUEUE_INGESTION},
         "bankrotai.tasks.sync_public_region_task": {"queue": _QUEUE_INGESTION},
+        "bankrotai.tasks.recover_lot_locations": {"queue": _QUEUE_GEOCODING},
         "bankrotai.tasks.geocode_pending_lots_task": {"queue": _QUEUE_GEOCODING},
         "bankrotai.tasks.recover_ik12_geo_task": {"queue": _QUEUE_GEOCODING},
         "bankrotai.tasks.probe_geo_network_health_task": {"queue": _QUEUE_GEOCODING},
@@ -109,6 +110,8 @@ celery_app.conf.update(
             "task": "bankrotai.tasks.expire_ended_lots_task",
             "schedule": 60.0, "options": {"expires": 55},
         },
+        "recover-lot-locations": {"task": "bankrotai.tasks.recover_lot_locations",
+                                  "schedule": 120.0, "options": {"expires": 110}},
         "geocode-pending-lots": {
             "task": "bankrotai.tasks.geocode_pending_lots_task",
             "schedule": 300.0,
@@ -217,6 +220,13 @@ def recalculate_public_offer_prices_task() -> dict[str, int]:
         except Exception:
             logger.exception("Could not mark map dataset dirty after public-offer price update")
     return result
+
+
+@celery_app.task(name="bankrotai.tasks.recover_lot_locations", soft_time_limit=180, time_limit=210)
+def recover_lot_locations():
+    from bankrotai.services.lot_location_recovery import scheduled_recovery
+    return scheduled_recovery(SessionLocal, settings.redis_url, _global_source_network_blocked,
+                              lambda key: _source_is_paused(key) or _source_is_circuit_blocked(key))
 
 
 @celery_app.task(bind=True, name="bankrotai.tasks.geocode_pending_lots_task")
@@ -1047,6 +1057,8 @@ def probe_source_network_health_task() -> dict[str, Any]:
     time_limit=_DURABLE_NATIONWIDE_HARD_TIME_LIMIT_SECONDS,
 )
 def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
+    if get_app_setting("catalogue_paused", "false") == "true":
+        return {"status": "skipped", "reason": "catalogue_paused", "mode": mode}
     if mode not in {"fast", "full", "incremental"}:
         raise ValueError(f"Unsupported automatic nationwide sync mode: {mode}")
     if mode == "fast":
@@ -1107,6 +1119,8 @@ def refresh_map_auction_dates_task(self, sources: list[str] | None = None,
 )
 def automatic_nationwide_source_retry_task(self, source_system: str, source_mode: str) -> dict[str, Any]:
     """Bound a retry of one failed source without re-running successful peers."""
+    if get_app_setting("catalogue_paused", "false") == "true":
+        return {"status": "skipped", "reason": "catalogue_paused", "source_system": source_system}
     if _source_is_paused(source_system):
         return {"status": "skipped", "reason": "source_paused", "source_system": source_system}
     if _global_source_network_blocked():
