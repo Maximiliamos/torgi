@@ -80,7 +80,7 @@ def recover(row, *, allow_gis=True, docs=document_inputs):
     detail = _template(row)
     number = gis_id(row)
     raw = row.raw_data or {}
-    payload = {}
+    payload: dict = {}
     evidence = {"source": row.source_system, "external_id": row.external_id}
     if row.source_system == "torgi.gov.ru":
         stored = raw.get("raw") or {}
@@ -149,7 +149,7 @@ def recover(row, *, allow_gis=True, docs=document_inputs):
 
 def run_batch(factory, *, limit=15, seconds=60, blocked=lambda key: False, resolver=recover, excluded=()):
     started = time.monotonic()
-    stats = Counter()
+    stats: Counter[str] = Counter()
     with factory() as db:
         rows = [(r[0], r.lid, map_property_eligible(r._mapping))
                 for r in db.execute(candidates(utc_now(), limit * 3, excluded))]

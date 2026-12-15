@@ -120,7 +120,7 @@ def asset_address(text):
 
 def document_inputs(payload, fetch=attachment_bytes):
 
-    seen = set()
+    seen: set[str] = set()
     for field in ("lotAttachments", "noticeAttachments"):
         items = payload.get(field) or []
         for item in items[:10]:
