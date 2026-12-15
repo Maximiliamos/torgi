@@ -34,9 +34,15 @@ def test_classifier_widening_preserves_review_and_refuses_lossy_downgrade(tmp_pa
         assert (lot.property_type, lot.review_status, lot.rating) == ("Склад", "approved", 7.5)
         lot.property_type = official
         session.commit()
+    # SQLite commits each earlier downgrade before reaching the guarded revision.
+    command.downgrade(config, "5fa6b7c8d9e0")
     with pytest.raises(RuntimeError, match="without losing"):
         command.downgrade(config, "4ef5a6b7c8d9")
     with Session(engine) as session:
         assert session.get(ProcessedLot, lot_id).property_type == official
+        assert session.scalar(text("SELECT version_num FROM alembic_version")) == "5fa6b7c8d9e0"
+    command.upgrade(config, "head")
+    with Session(engine) as session:
         assert session.scalar(text("SELECT version_num FROM alembic_version")) == SCHEMA_REVISION
+        assert session.get(ProcessedLot, lot_id).property_type == official
     engine.dispose()
