@@ -88,7 +88,7 @@ def useful(address):
                 and (expected_locality_name(address) or region_code_from_text(address)))
 
 
-def recover(row, *, allow_gis=True, docs=document_inputs):
+def recover(row, *, allow_gis=True, docs=None):
     from bankrotai.connectors.registry import connector_registry
     from bankrotai.scrapers import TorgiGovClient
 
@@ -138,7 +138,7 @@ def recover(row, *, allow_gis=True, docs=document_inputs):
             matched = clean_location(m[1]) if m else None
             if matched and useful(matched) and property_number(matched) and property_street(matched):
                 addresses.append(matched)
-    if not nums and not any(property_number(a) for a in addresses) and payload and allow_gis:
+    if docs is not None and not nums and not any(property_number(a) for a in addresses) and payload and allow_gis:
         for doc_nums, doc_address, proof in docs(payload):
             nums.update(doc_nums)
             doc_address = clean_location(doc_address)
@@ -223,6 +223,16 @@ def run_batch(factory, *, limit=15, seconds=60, blocked=lambda key: False, resol
             time.sleep(0.6)
     return dict(stats)
 
+def automatic_resolver(factory):
+    from functools import partial
+    from bankrotai.db import AppSetting
+
+    with factory() as db:
+        paused = db.scalar(select(AppSetting.value).where(AppSetting.key == "document_review_paused"))
+    # File requests require an explicit opt-in. Card recovery remains independent.
+    return partial(recover, docs=document_inputs if paused == "false" else None)
+
+
 def scheduled_recovery(factory, redis_url, unavailable, blocked):
     import os
     from redis import Redis
@@ -240,6 +250,7 @@ def scheduled_recovery(factory, redis_url, unavailable, blocked):
             paused = {key for key in SOURCES if blocked(key)}
             if len(paused) == len(SOURCES):
                 return {"status": "paused"}
-            return run_batch(factory, blocked=paused.__contains__, excluded=paused)
+            return run_batch(factory, blocked=paused.__contains__, excluded=paused,
+                             resolver=automatic_resolver(factory))
         finally:
             lock.release()

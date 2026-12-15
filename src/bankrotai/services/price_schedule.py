@@ -1,19 +1,32 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import Text, cast, select
 from sqlalchemy.orm import Session, load_only, sessionmaker
 
 from bankrotai.db import LotPriceEvent, ProcessedLot, SourceLot
-from bankrotai.logic import _to_datetime, _to_decimal
+from bankrotai.logic import _to_datetime
 from bankrotai.services.trusted_time import trusted_utc_now
 
 
 def _period_value(period: dict[str, Any], *keys: str) -> Any:
     return next((period[key] for key in keys if period.get(key) is not None), None)
+
+
+def _period_price(value: Any) -> Decimal | None:
+    """Sources supply both JSON numbers and decimal strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        return None
+    try:
+        amount = Decimal(str(value).strip().replace(",", "."))
+        if amount.is_finite() and 0 <= amount <= Decimal("9999999999999.99"):
+            return amount.quantize(Decimal("0.01"))
+    except InvalidOperation:
+        pass
+    return None
 
 
 def active_schedule_period(
@@ -30,7 +43,7 @@ def active_schedule_period(
             continue
         starts_at = _to_datetime(_period_value(raw, "starts_at", "start_at", "start"))
         ends_at = _to_datetime(_period_value(raw, "ends_at", "end_at", "end"))
-        price = _to_decimal(_period_value(raw, "price", "amount", "current_price"))
+        price = _period_price(_period_value(raw, "price", "amount", "current_price"))
         if starts_at is None or ends_at is None or price is None or ends_at <= starts_at:
             continue
         periods.append((starts_at, ends_at, price))

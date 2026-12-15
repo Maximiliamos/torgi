@@ -25,7 +25,7 @@ _TYPES = {"PARCEL": 36368, "BUILDING": 36369, "FLAT": 37163}
 _UNIT = re.compile(r"(?<!\w)(?:квартира|кв\.?|помещение|пом\.?)\s*№?\s*(\d+[\w./-]*)", re.I)
 
 
-def _get(path, params):
+def _get(path, params, *, retry_dns=True):
     global _next
     require_provider("nspdmps", external=True)
     # Queue local workers. Only the provider can return HTTP 429.
@@ -61,6 +61,9 @@ def _get(path, params):
         return payload
     except (requests.RequestException, ValueError) as exc:
         reason = classify_transport_exception(exc) if isinstance(exc, requests.RequestException) else "provider_protocol"
+        if reason == "dns_error" and retry_dns:
+            # No connection was made. Retry once through the same paced queue.
+            return _get(path, params, retry_dns=False)
         record_provider_failure("nspdmps", reason)
         raise GeoProviderUnavailable("nspdmps", reason) from exc
 

@@ -155,6 +155,7 @@ export type CadastreSearchResponse =
     };
 
 export type MapMarkerLot = {
+  confidence?: string;
   id: number;
   title: string;
   address: string | null;

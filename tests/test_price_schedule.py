@@ -69,3 +69,12 @@ def test_recalculate_updates_source_read_model_and_history_once() -> None:
         assert processed is not None and float(processed.current_price or 0) == 4_275_000
         assert len(events) == 1
         assert events[0].metadata_json["reason"] == "public_offer_period_transition"
+
+
+def test_invalid_and_string_prices_do_not_abort_the_batch():
+    now = datetime(2026, 9, 15, 12)
+    for value in (True, "not priced", "NaN", "-1", "1e1000", {}):
+        assert active_schedule_period([dict(SCHEDULE[1], price=value)], now=now) is None
+    for value in ("4275000.01", "4275000,01"):
+        active = active_schedule_period([dict(SCHEDULE[1], price=value)], now=now)
+        assert active and str(active[0]) == "4275000.01"

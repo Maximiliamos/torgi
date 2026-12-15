@@ -1,0 +1,173 @@
+"""Approximate settlement markers for lots with no property locator."""
+from __future__ import annotations
+
+import re
+import time
+
+import requests
+from sqlalchemy import select
+
+from bankrotai.db import SourceLot
+from bankrotai.regions import normalize_region_code, region_code_from_text, region_label
+from bankrotai.services.geo_feature_precision import (
+    expected_locality_name, property_number, property_street,
+)
+from bankrotai.services.geo_resilience import (
+    GeoProviderUnavailable, classify_transport_exception, record_provider_failure,
+    record_provider_success, require_provider,
+)
+
+SOURCE = "photon_locality"
+_DETAIL = re.compile(
+    r"\d{1,2}\s*:\s*\d{1,2}\s*:\s*\d{4,}\s*:\s*\d+|"
+    r"\b(?:дом|д|стр|вл|здание|участок|уч|кв|квартира|корпус)\.?\s*№?\s*\d|"
+    r"\b(?:ул\.|улица\b|переулок\b|проспект\b|шоссе\b|проезд\b|набережная\b)|"
+    r"\b(?:снт|днт|днп|гск|территория)\b|(?:\d+\s*(?:метр\w*|км|м)\s+от\b)", re.I)
+_DISTRICT = re.compile(r"\b(?:муниципальный|городской|округ|район|р-н|м\.о|г\.о)\b", re.I)
+
+
+def _normal(value):
+    return " ".join((value or "").casefold().replace("ё", "е").split())
+
+
+def _districts(value):
+    return {_normal(_DISTRICT.sub("", part).strip(" .-")) for part in value.split(",")
+            if _DISTRICT.search(part)} - {""}
+
+
+def locator(item):
+    address = item.address or ""
+    if not address or item.cadastral_number or item.cadastral_numbers:
+        return None
+    # A cadastral quarter identifies an area, not an individual parcel.
+    coarse = re.sub(r"(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address)
+    if property_number(coarse) or property_street(coarse) or re.search(r"\d", coarse):
+        return None
+    if any(_DETAIL.search(s or "") for s in (address, item.title, item.description)):
+        return None
+    name = _normal(expected_locality_name(address))
+    code = normalize_region_code(item.region_code) or region_code_from_text(item.region_name)
+    if not code or code in {"77", "78", "92"} or not re.fullmatch("[а-я -]{2,65}", name):
+        return None
+    if region_code_from_text(address) not in {None, code}:
+        return None
+    districts = _districts(address)
+    if len(districts) > 1:
+        return None
+    return name, code, next(iter(districts), "")
+
+
+def unique_place(features, target):
+    name, code, district = target
+    matches = {}
+    if len(features) >= 40:
+        return None
+    for f in features:
+        props = f.get("properties") or {}
+        geom = f.get("geometry") or {}
+        if (props.get("osm_key") != "place" or props.get("countrycode") != "RU"
+                or props.get("osm_value") not in {"town", "village", "hamlet"}
+                or not props.get("osm_id") or geom.get("type") != "Point"
+                or _normal(props.get("name")) != name
+                or region_code_from_text(props.get("state")) != code
+                or district and district not in _districts(props.get("county") or "")):
+            continue
+        coords = geom.get("coordinates")
+        if isinstance(coords, list) and len(coords) == 2 and all(type(v) in (float, int) for v in coords):
+            matches[props.get("osm_type"), props["osm_id"]] = f
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def resolve_with_locality(resolve, item):
+    from bankrotai.geo import CadastralObjectResult, PHOTON_GEOCODER, _PHOTON_SLOTS
+
+    result = resolve(item.cadastral_number, item.address, cadastral_numbers=item.cadastral_numbers,
+                     title=item.title, description=item.description, region_name=item.region_name,
+                     region_code=item.region_code, bulk=True)
+    if result is not None and result.lat is not None and result.lon is not None:
+        return result
+    target = locator(item)
+    if not target or not PHOTON_GEOCODER.base_url:
+        return result
+    query = f"{target[0].title()}, {region_label(target[1]).split(' — ')[-1]}"
+    try:
+        with _PHOTON_SLOTS:
+            require_provider("photon", external=False)
+            started = time.monotonic()
+            response = requests.get(f"{PHOTON_GEOCODER.base_url}/api",
+                                    params={"q": query, "lang": "ru", "limit": 40,
+                                            "countrycode": "RU", "osm_tag": "place"}, timeout=(2, 5))
+            response.raise_for_status()
+            feature = unique_place(response.json()["features"], target)
+            record_provider_success("photon", latency_ms=(time.monotonic() - started) * 1000)
+    except GeoProviderUnavailable:
+        return result
+    except requests.RequestException as exc:
+        record_provider_failure("photon", classify_transport_exception(exc))
+        return result
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return result
+    if not feature:
+        return result
+    lon, lat = feature["geometry"]["coordinates"]
+    return CadastralObjectResult(query=query, source=SOURCE, confidence="locality", lat=lat, lon=lon,
+                                 info={"precision": "settlement", "osm_id": feature["properties"]["osm_id"]},
+                                 raw=feature, attempts=list(getattr(result, "attempts", None) or []))
+
+
+def can_save_center(session, lot, result):
+    """Recheck live source data and evidence before storing a non-property point."""
+    target = locator(lot)
+    if (not target or lot.current_geo_lat is not None or lot.current_geo_lon is not None
+            or result.confidence != "locality" or result.geometry_json or result.address
+            or not result.raw or not unique_place([result.raw], target)
+            or result.raw["geometry"]["coordinates"] != [result.lon, result.lat]):
+        return False
+    source = session.scalar(select(SourceLot).where(
+        SourceLot.processed_lot_id == lot.id, SourceLot.external_id == lot.external_id,
+        SourceLot.source_system == lot.source_system, SourceLot.is_active.is_(True),
+        SourceLot.is_archived.is_(False)))
+    if not source or source.address != lot.address or source.cadastral_number:
+        return False
+    # Use only the stored property card. Never query attachment metadata or read a file.
+    from bankrotai.services.lot_location_recovery import card_inputs
+
+    raw = source.raw_data or {}
+    payload = raw.get("raw") or {}
+    if not isinstance(payload, dict):
+        return False
+    for card in (raw, payload):
+        if any(card.get(k) for k in ("cadastral_numbers", "cadastral_number", "cadastralNumber", "cadNumber")):
+            return False
+        numbers, address = card_inputs(card)
+        if numbers or (address and (property_street(address) or property_number(address))):
+            return False
+    return not any(_DETAIL.search(s or "") for s in (source.title, source.description))
+
+
+def requeue_localities_once(session):
+    from bankrotai.core import utc_now
+    from bankrotai.db import AppSetting, GeoFailure, ProcessedLot as Lot
+    from bankrotai.services.map_lifecycle import active_map_condition
+
+    key = "geo_locality_center_v1"
+    if session.scalar(select(AppSetting.id).where(AppSetting.key == key)):
+        return 0
+    query = (select(GeoFailure, Lot.address, Lot.cadastral_number, Lot.cadastral_numbers,
+                    Lot.title, Lot.description, Lot.region_name, Lot.region_code)
+             .join(Lot, Lot.id == GeoFailure.lot_id)
+             .where(GeoFailure.status.in_(("deferred_no_match", "deferred_validation")),
+                    Lot.current_geo_lat.is_(None), Lot.current_geo_lon.is_(None),
+                    Lot.duplicate_of_id.is_(None), Lot.cadastral_number.is_(None),
+                    Lot.address.is_not(None), active_map_condition()))
+    count = 0
+    for row in session.execute(query):
+        if locator(row):
+            failure = row[0]
+            failure.status = "queued"
+            failure.next_retry_at = utc_now()
+            failure.attempt_count = 0
+            count += 1
+    session.add(AppSetting(key=key, value=str(count)))
+    session.commit()
+    return count
