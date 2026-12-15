@@ -868,3 +868,12 @@ def test_fedresurs_planned_continuation_is_queued_once_and_respects_pause():
     queued = queue_fedresurs_continuation(result, paused=lambda _: False, enqueue=enqueue)
     assert queued[0]["task_id"] == "fedresurs-next"
     assert calls == [{"args": ["fedresurs.ru", "incremental"], "countdown": 60}]
+
+
+def test_catalogue_pause_blocks_beat_and_retries_but_not_targeted_detail_reads(monkeypatch):
+    from bankrotai import tasks
+    monkeypatch.setattr(tasks, "get_app_setting", lambda key, default: "true" if key == "catalogue_paused" else default)
+    for mode in ("full", "incremental", "fast"):
+        assert tasks.automatic_nationwide_lot_refresh_task.run(mode)["reason"] == "catalogue_paused"
+        assert tasks.automatic_nationwide_source_retry_task.run("bidexpert.ru", mode)["reason"] == "catalogue_paused"
+    assert not tasks._source_is_paused("bidexpert.ru")
