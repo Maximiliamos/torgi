@@ -108,6 +108,7 @@ def test_source_changes_during_lookup_cannot_attach_stale_coordinates(monkeypatc
         else:
             assert result["geocoded"] == 0
             assert result["failure_reasons"] == {"geo_input_changed": 1}
+            assert result["failed_lot_ids"] == {"geo_input_changed": [lot_id]}
             assert not snapshots
             assert lot.current_geo_lat is None
             assert lot.geo_input_hash is None

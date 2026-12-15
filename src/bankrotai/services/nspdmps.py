@@ -28,43 +28,41 @@ _UNIT = re.compile(r"(?<!\w)(?:квартира|кв\.?|помещение|по�
 def _get(path, params):
     global _next
     require_provider("nspdmps", external=True)
-    if not _LOCK.acquire(timeout=1.5):
-        raise GeoProviderUnavailable("nspdmps", "rate_limited")
-    try:
+    # Queue local workers. Only the provider can return HTTP 429.
+    with _LOCK:
         require_provider("nspdmps", external=True)
         if _next - time.monotonic() > 2:
             raise GeoProviderUnavailable("nspdmps", "circuit_open")
         time.sleep(max(0, _next - time.monotonic()))
         _next = time.monotonic() + 1.1
-        try:
-            response = requests.get("https://nspdmps.su/api/" + path, params=params,
-                                    timeout=(2, 6), allow_redirects=False)
-            if response.status_code == 429:
-                delay = response.headers.get("Retry-After", "")
-                _next = time.monotonic() + max(300, int(delay) if delay.isdigit() else 300)
-            response.raise_for_status()
-            if response.status_code != 200:
-                raise ValueError("unexpected status")
-            payload = response.json()
-            if path == "tooltips":
-                if not isinstance(payload, list):
-                    raise ValueError("invalid suggestions")
-            else:
-                if isinstance(payload, dict):
-                    payload = payload.get("data", payload)
-                if isinstance(payload, dict) and "properties" in payload:
-                    payload = {"features": [payload]}
-                if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
-                    raise ValueError("invalid feature collection")
-                payload = payload["features"]
-            record_provider_success("nspdmps")
-            return payload
-        except (requests.RequestException, ValueError) as exc:
-            reason = classify_transport_exception(exc) if isinstance(exc, requests.RequestException) else "provider_protocol"
-            record_provider_failure("nspdmps", reason)
-            raise GeoProviderUnavailable("nspdmps", reason) from exc
-    finally:
-        _LOCK.release()
+    try:
+        response = requests.get("https://nspdmps.su/api/" + path, params=params,
+                                timeout=(2, 6), allow_redirects=False)
+        if response.status_code == 429:
+            delay = response.headers.get("Retry-After", "")
+            with _LOCK:
+                _next = max(_next, time.monotonic() + max(300, int(delay) if delay.isdigit() else 300))
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("unexpected status")
+        payload = response.json()
+        if path == "tooltips":
+            if not isinstance(payload, list):
+                raise ValueError("invalid suggestions")
+        else:
+            if isinstance(payload, dict):
+                payload = payload.get("data", payload)
+            if isinstance(payload, dict) and "properties" in payload:
+                payload = {"features": [payload]}
+            if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
+                raise ValueError("invalid feature collection")
+            payload = payload["features"]
+        record_provider_success("nspdmps")
+        return payload
+    except (requests.RequestException, ValueError) as exc:
+        reason = classify_transport_exception(exc) if isinstance(exc, requests.RequestException) else "provider_protocol"
+        record_provider_failure("nspdmps", reason)
+        raise GeoProviderUnavailable("nspdmps", reason) from exc
 
 
 def _unit(text):

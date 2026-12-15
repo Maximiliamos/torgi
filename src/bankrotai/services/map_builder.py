@@ -649,7 +649,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
         with session_factory() as session:
             expected_source_fingerprint = map_source_fingerprint(session)
             source_lot_count = int(session.scalar(select(func.count(ProcessedLot.id))) or 0)
-            rows = session.execute(
+            rows = list(session.execute(
                 select(
                     ProcessedLot.id,
                     *map_property_evidence_columns(),
@@ -670,8 +670,8 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     active_map_condition(),
                     ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
                     ProcessedLot.current_geo_lon.between(-180.0, 180.0),
-                )
-            ).all()
+                ).execution_options(yield_per=500)
+            ))
         points: list[dict] = []
         spatial_rejection_counts: dict[str, int] = {}
         property_rejections = 0

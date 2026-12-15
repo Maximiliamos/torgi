@@ -55,10 +55,9 @@ def save_geo_chunk(session_factory: Callable[[], Any], chunk, resolved):
             lot = lots.get(item.lot_id)
             if lot is None:
                 continue
-            outcomes.append(
-                _save_geo_item(session, lot, resolved.get(key))
-                if _same_inputs(lot, item, key) else (False, "geo_input_changed")
-            )
+            outcome = (_save_geo_item(session, lot, resolved.get(key))
+                       if _same_inputs(lot, item, key) else (False, "geo_input_changed"))
+            outcomes.append((item.lot_id, outcome))
         session.commit()
         return outcomes
 

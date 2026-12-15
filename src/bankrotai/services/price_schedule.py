@@ -4,8 +4,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import Text, cast, select
+from sqlalchemy.orm import Session, load_only, sessionmaker
 
 from bankrotai.db import LotPriceEvent, ProcessedLot, SourceLot
 from bankrotai.logic import _to_datetime, _to_decimal
@@ -51,11 +51,15 @@ def recalculate_public_offer_prices(
     checked = changed = 0
     with session_factory() as session:
         rows = session.scalars(
-            select(SourceLot).where(
+            select(SourceLot).options(load_only(
+                SourceLot.id, SourceLot.public_offer_schedule, SourceLot.current_price,
+                SourceLot.next_price_reduction_at, SourceLot.next_interval_price,
+                SourceLot.processed_lot_id, SourceLot.source_system,
+            )).where(
                 SourceLot.is_active.is_(True),
                 SourceLot.is_archived.is_(False),
-                SourceLot.public_offer_schedule.isnot(None),
-            )
+                cast(SourceLot.public_offer_schedule, Text).notin_(("null", "[]")),
+            ).order_by(SourceLot.id)
         ).all()
         for row in rows:
             checked += 1

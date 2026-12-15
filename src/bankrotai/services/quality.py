@@ -382,7 +382,7 @@ def map_delivery_reconciliation_report(
                 return True
         return False
 
-    candidates = session.execute(
+    candidates = list(session.execute(
         select(
             ProcessedLot.id,
             *map_property_evidence_columns(),
@@ -397,8 +397,8 @@ def map_delivery_reconciliation_report(
             active_map_condition(),
             ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
             ProcessedLot.current_geo_lon.between(-180.0, 180.0),
-        )
-    ).all()
+        ).execution_options(yield_per=500)
+    ))
 
     eligible_ids: set[int] = set()
     eligible_change_times: dict[int, tuple[datetime | None, datetime | None]] = {}
