@@ -184,7 +184,7 @@ def build_geocoding_address_candidates(
 
     candidates = [value]
     unit_stripped = re.sub(
-        r",?\s*(?:помещение|пом\.?|квартира|кв\.?|комната|офис|"
+        r",?\s*(?<!\w)(?:помещение|пом\.?|квартира|кв\.?|комната|офис|"
         r"машино-место|м\s*/\s*м)\s*[№#]?\s*[\w/-]+.*$",
         "",
         value,

@@ -1456,7 +1456,18 @@ class PhotonGeocoder:
         expected_region = region_code_from_text(address) or normalize_region_code(address)
         expected_locality = expected_locality_name(address)
         scored: list[tuple[int, int, dict[str, Any]]] = []
-        for query_index, candidate in enumerate(build_geocoding_address_candidates(address)):
+        variants = build_geocoding_address_candidates(address)
+        # Photon can find "Тверская улица, 13" but miss "улица Тверская, дом 13".
+        if expected_street and expected_house and len(address) <= 240:
+            prefix, name = expected_street
+            parts = [part.strip() for part in address.split(",")]
+            street_index = next((i for i, part in enumerate(parts) if property_street(part)), None)
+            if street_index and street_index < 6:
+                locator = expected_house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
+                compact = ", ".join([*parts[:street_index], f"{name} {prefix}", locator])
+                if compact.casefold() not in {v.casefold() for v in variants}:
+                    variants.insert(1, compact)
+        for query_index, candidate in enumerate(variants):
             exact_candidate_found = False
             started = time.monotonic()
             try:
@@ -1858,6 +1869,23 @@ def resolve_lot_geo(
             )
         if accepted:
             return accepted
+
+    # Only send an object identifier or a structured property address to the reserve.
+    if bulk and os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"}:
+        from bankrotai.services.nspdmps import lookup
+
+        number = cadastral_candidates[0] if cadastral_candidates else None
+        query = address_candidates[0] if address_candidates else address
+        try:
+            reserve = lookup(number, query, title)
+        except GeoProviderUnavailable as exc:
+            note_operational(exc, "nspdmps")
+        else:
+            accepted = accept(reserve, "nspdmps",
+                              expected_cadastral_number=number or (reserve.cadastral_number if reserve else None),
+                              validation_address=address if number else query)
+            if accepted:
+                return accepted
 
     operational = any(bool(attempt.get("operational")) for attempt in attempts)
     return CadastralObjectResult(

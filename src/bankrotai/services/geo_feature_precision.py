@@ -87,6 +87,12 @@ def expected_locality_name(address: str | None) -> str:
     ))
     candidates = [*full, *dotted, *short]
     if not candidates:
+        # "Псков, Советская улица, 29Д" has no explicit город prefix.
+        parts = [part.strip() for part in address.split(",")]
+        if (len(parts) >= 2 and property_street(parts[1]) and property_number(address)
+                and re.fullmatch(r"[А-ЯЁа-яё-]{3,}(?: [А-ЯЁа-яё-]+){0,2}", parts[0])
+                and not re.search(r"область|район|округ|край|республика|россия", parts[0], re.I)):
+            return parts[0].casefold()
         return ""
     value = max(candidates, key=lambda item: item.start()).group(1)
     value = re.split(r"\bРоссийская\s+Федерация\b", value, maxsplit=1, flags=re.I)[0]
