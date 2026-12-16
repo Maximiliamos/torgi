@@ -416,6 +416,7 @@ class NationwideIngestionService:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
             source_cycle_quarantined = 0
+            catalogue_unproven = False
             for _page_number in range(1, page_limit + 1):
                 page = await self._await_with_lease_heartbeat(
                     run_id,
@@ -433,6 +434,7 @@ class NationwideIngestionService:
                 if page.metadata.get("progress_total") is not None:
                     result.progress_total = int(page.metadata["progress_total"])
                 apply_page_metadata(result, page.metadata, page.next_cursor)
+                catalogue_unproven = catalogue_unproven or page.metadata.get("catalogue_pagination") == "unknown"
                 if self.profile_timings:
                     for key, value in page.metadata.get("timings", {}).items():
                         if isinstance(value, (int, float)):
@@ -473,11 +475,20 @@ class NationwideIngestionService:
                     self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
                     return result
                 if page.next_cursor is None:
-                    result.catalogue_end_reached = True
+                    result.catalogue_end_reached = not catalogue_unproven
                     result.resume_cursor = None
                     result.connector_checkpoint = None
                     break
                 cursor = page.next_cursor
+            if catalogue_unproven:
+                result.complete_source_run = False
+                result.status = "partial"
+                result.phase = "catalogue_end_unproven"
+                result.error = "catalogue terminal evidence missing; archival forbidden"
+                result.elapsed_seconds = time.perf_counter() - wall_started
+                self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
+                self._record_source_resilience_outcome(result)
+                return result
             if not spec.reconcile_missing:
                 result.complete_source_run = False
                 if spec.require_source_end and not result.catalogue_end_reached:

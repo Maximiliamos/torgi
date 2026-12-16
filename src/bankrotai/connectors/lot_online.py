@@ -22,6 +22,7 @@ from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
 from bankrotai.logic import classify_category
 from bankrotai.scraper_contracts import LotOnlineSearchFilters, parse_money
+from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 
 
@@ -54,6 +55,7 @@ class LotOnlineClient:
         diagnostics: bool = False,
     ) -> None:
         self.timeout = timeout
+        self._catalogue_signatures = CataloguePageSignatures("Lot Online")
         self.diagnostics = diagnostics
         self.session = session or requests.Session()
         self.session.headers.update({
@@ -449,8 +451,11 @@ class LotOnlineClient:
             ) from exc
 
         lots, page_meta = self._parse_listing_html(response.content, filters=filters)
-        lots = [lot for lot in lots if is_sale_real_estate_lot(lot)]
         page = max(1, int(filters.page or 1))
+        scope = tuple(sorted((key, value) for key, value in params.items() if key != "page"))
+        catalogue_ids = frozenset(lot.external_id for lot in lots)
+        overlap = self._catalogue_signatures.observe(scope, page, catalogue_ids, catalogue_ids)
+        lots = [lot for lot in lots if is_sale_real_estate_lot(lot)]
         page_size = max(12, min(int(filters.page_size or 96), 96))
         meta = {
             "source": "lot-online.ru",
@@ -461,6 +466,7 @@ class LotOnlineClient:
             "loaded": len(lots),
             "has_more": page_meta["has_more"],
             "total_pages": page_meta["total_pages"],
+            "catalogue_pagination": "unknown" if overlap else page_meta["catalogue_pagination"],
             "raw_endpoint": response.url or self._prepare_url(params),
             "raw_params": params,
             "warnings": [],
@@ -564,18 +570,39 @@ class LotOnlineClient:
             ))
 
         page = max(1, int(filters.page or 1))
-        page_numbers = []
-        has_next = False
-        for link in soup.select(".ty-pagination a[href]"):
-            href = str(link.get("href") or "")
-            page_match = re.search(r"(?:[?&]page=)(\d+)", href)
-            if page_match:
-                target_page = int(page_match.group(1))
-                page_numbers.append(target_page)
-                if target_page > page:
-                    has_next = True
-        total_pages = max([page, *page_numbers])
-        return lots, {"has_more": has_next, "total_pages": total_pages}
+        selected = soup.select_one(".ty-pagination__selected")
+        marker = selected.get_text(" ", strip=True) if selected is not None else ""
+        observed = int(marker) if re.fullmatch(r"[0-9]+", marker) else None
+        if observed is not None and observed != page:
+            raise LotOnlineClientError("Lot Online returned the wrong catalogue page")
+        page_numbers = {
+            int(match[1]) for link in soup.select(".ty-pagination a[href]")
+            if (match := re.search(r"(?:[?&]page=)([0-9]+)(?:&|$)", str(link.get("href") or "")))
+        }
+        disabled_next = soup.select_one(
+            ".ty-pagination [rel~=next][aria-disabled=true], "
+            ".ty-pagination .ty-pagination__next[aria-disabled=true], "
+            ".ty-pagination [rel~=next][disabled], .ty-pagination .ty-pagination__next[disabled]"
+        )
+        pager = soup.select_one(".ty-pagination[data-total-pages]")
+        pager_total = str(pager.get("data-total-pages", "")) if pager is not None else ""
+        explicit_last = re.fullmatch(r"[1-9][0-9]{0,8}", pager_total) and int(pager_total) == page
+        has_next = any(number > page for number in page_numbers)
+        explicit_empty = page == 1 and not soup.select_one(".ty-grid-list__item") and any(
+            re.fullmatch(r"(?:Нет товаров|Нет лотов|Лоты не найдены|Товары не найдены|В этой категории нет товаров)[.!]?",
+                         node.get_text(" ", strip=True), re.I)
+            for node in soup.select(".ty-no-items")
+        )
+        if not lots and (not explicit_empty or has_next):
+            raise LotOnlineClientError("Lot Online catalogue schema/empty result is unverified")
+        terminal = explicit_empty or (
+            observed == page and not has_next
+            and (disabled_next is not None or explicit_last)
+        )
+        return lots, {
+            "has_more": has_next, "total_pages": max({page, *page_numbers}),
+            "catalogue_pagination": "more" if has_next else "terminal" if terminal else "unknown",
+        }
 
     def search_all_lots(
         self,

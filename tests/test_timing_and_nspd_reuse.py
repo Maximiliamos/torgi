@@ -7,6 +7,7 @@ import pytest
 from bankrotai.connectors.etp_sources.interval_timing import application_window
 from bankrotai.db import GeoQueryCache
 from bankrotai.services.geo_backfill import GeoWorkItem, _cached_result
+from bankrotai.services.geo_cache_contract import CACHE_CONTRACT
 from bankrotai.services.nspd_reuse import reuse_nspd
 from bankrotai.services.source_verification_metadata import preserve_verification_metadata
 from bankrotai.services.linked_timing import target
@@ -53,25 +54,26 @@ def test_reuse_strict_number_and_preserve_time(monkeypatch):
     number = "76:23:010101:1"
     now = datetime.now(timezone.utc)
     item = GeoWorkItem(1, number, [number], "Ярославль", None, None, "Ярославская область", "76")
-    value = dict(query=number, cadastral_number=number, source="nspd", confidence="high", lat=57.62, lon=39.89)
+    value = dict(query=number, cadastral_number=number, source="nspd", confidence="high", lat=57.62, lon=39.89,
+                 cache_contract=CACHE_CONTRACT, observed_at=(now - timedelta(days=2)).isoformat())
     with factory() as db:
         db.add(GeoQueryCache(cache_key="other", result_json=value, provider="nspd",
                              expires_at=now + timedelta(days=28)))
         db.commit()
         output = {}
         monkeypatch.setattr("bankrotai.services.nspd_reuse.validate_geocoding_result", lambda *a, **k: (False, "address"))
-        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result, 30) == 0
+        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result) == 0
         monkeypatch.setattr("bankrotai.services.nspd_reuse.validate_geocoding_result", lambda *a, **k: (True, "ok"))
-        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result, 30) == 1
+        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result) == 1
         assert output["new"].cache_observed_at == now - timedelta(days=2)
         assert output["new"].cache_origin_key == "other"
-        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result, 30) == 0
+        assert reuse_nspd(db, {"new": [item]}, output, now, _cached_result) == 0
         other = GeoWorkItem(2, number, [number, "76:23:010101:2"], None, None, None, None, "76")
-        assert reuse_nspd(db, {"another": [other]}, {}, now, _cached_result, 30) == 0
+        assert reuse_nspd(db, {"another": [other]}, {}, now, _cached_result) == 0
         db.add(GeoQueryCache(cache_key="conflict", result_json={**value, "lat": 57.65},
                              provider="nspd", expires_at=now + timedelta(days=28)))
         db.commit()
-        assert reuse_nspd(db, {"third": [item]}, {}, now, _cached_result, 30) == 0
+        assert reuse_nspd(db, {"third": [item]}, {}, now, _cached_result) == 0
 
 
 def test_notice_is_not_classified_by_code_alone():

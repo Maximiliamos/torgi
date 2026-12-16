@@ -14,6 +14,9 @@ from bankrotai.connectors.base import AuctionConnector, ConnectorPage
 from bankrotai.scraper_contracts import TorgiGovSearchFilters
 
 
+from bankrotai.services.catalogue_pagination import CataloguePageSignatures
+
+
 class TorgiGovConnector(AuctionConnector):
     source_id = "torgi.gov.ru"
     safe_for_reconciliation = False
@@ -49,6 +52,7 @@ class TorgiGovConnector(AuctionConnector):
             self._client_pool.put(client)
         self._page_jobs: list[tuple[str, str, int]] | None = None
         self._total_pages = 0
+        self._catalogue_signatures = CataloguePageSignatures("GIS")
         self._batch_number = 0
 
     async def fetch_lot(self, external_id: str):
@@ -57,12 +61,15 @@ class TorgiGovConnector(AuctionConnector):
     async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
         normalized = filters if isinstance(filters, TorgiGovSearchFilters) else TorgiGovSearchFilters(**filters)
         categories = self._category_sequence(normalized.category_code)
+        if cursor is None:
+            self._catalogue_signatures.reset()
         if len(categories) > 1:
             return await asyncio.to_thread(self._search_batch, normalized, categories, cursor)
         category_index, page_number = self._cursor_position(cursor, len(categories), normalized.page)
         requested_group, source_category = categories[category_index]
         normalized = replace(normalized, category_code=source_category, page=page_number)
         lots, metadata = await asyncio.to_thread(self.client.search_lots, normalized)
+        self._check_page(source_category, page_number, metadata)
         metadata = {
             **metadata,
             "requested_category_group": requested_group,
@@ -109,13 +116,13 @@ class TorgiGovConnector(AuctionConnector):
         category_pages: dict[str, int] = {}
         request_ms = json_decode_ms = normalize_ms = 0.0
         response_bytes = http_requests = 0
+        pagination_seen: set[str | None] = set()
+        quarantined: dict[str, int] = {}
         for (group, category, requested_page), (lots, metadata) in zip(jobs, results, strict=True):
-            observed_page = metadata.get("page_number")
-            if observed_page is not None and int(observed_page) != requested_page - 1:
-                raise RuntimeError(
-                    f"GIS returned the wrong page for category {category}: "
-                    f"requested={requested_page} observed_zero_based={observed_page}"
-                )
+            self._check_page(category, requested_page, metadata)
+            pagination_seen.add(metadata.get("catalogue_pagination"))
+            for reason, count in metadata.get("quarantine_reasons", {}).items():
+                quarantined[reason] = quarantined.get(reason, 0) + int(count)
             if metadata.get("has_more") is True:
                 candidate = (group, category, requested_page + 1)
                 if candidate not in self._page_jobs and candidate not in jobs:
@@ -138,6 +145,10 @@ class TorgiGovConnector(AuctionConnector):
             "category_pages": category_pages,
             "current_category": jobs[-1][0] if jobs else None,
             "total_pages": self._total_pages,
+            **({"catalogue_pagination": "unknown" if "unknown" in pagination_seen else
+                "more" if next_cursor else "terminal"} if pagination_seen - {None} else {}),
+            "quarantined_records": sum(quarantined.values()),
+            "quarantine_reasons": quarantined,
             "timings": {
                 "request_ms": request_ms,
                 "json_decode_ms": json_decode_ms,
@@ -146,6 +157,20 @@ class TorgiGovConnector(AuctionConnector):
                 "http_requests": http_requests,
             },
         })
+
+    def _check_page(self, category, requested_page, metadata) -> None:
+        observed_page = metadata.get("page_number")
+        if observed_page is not None and int(observed_page) != requested_page - 1:
+            raise RuntimeError(
+                f"GIS returned the wrong page for category {category}: "
+                f"requested={requested_page} observed_zero_based={observed_page}"
+            )
+        overlap = self._catalogue_signatures.observe(
+            category, requested_page, metadata.get("raw_page_signature"),
+            metadata.pop("raw_page_identities", ()),
+        )
+        if overlap:
+            metadata["catalogue_pagination"] = "unknown"
 
     def _run_jobs(
         self,

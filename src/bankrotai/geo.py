@@ -1568,6 +1568,27 @@ from bankrotai.services.geo_geometry import (
 )
 
 
+def single_cadastral_identity(primary: str | None, alternatives: list[str] | None) -> tuple[str | None, str | None]:
+    """Legacy scalar fields are not independent proof of a multi-asset primary."""
+    if alternatives is not None and not isinstance(alternatives, (tuple, list)):
+        return None, "malformed_cadastral_identity"
+    numbers: set[str] = set()
+    for supplied in (primary, *(alternatives or [])):
+        if supplied is None or supplied == "":
+            continue
+        if not isinstance(supplied, str):
+            return None, "malformed_cadastral_identity"
+        number = re.sub(r"\s+", "", supplied)
+        if not number:
+            continue
+        if not CADASTRAL_RE.fullmatch(number):
+            return None, "malformed_cadastral_identity"
+        numbers.add(number)
+    if len(numbers) > 1:
+        return None, "ambiguous_cadastral_identity"
+    return next(iter(numbers), None), None
+
+
 def resolve_lot_geo(
     cadastral_number: str | None = None,
     address: str | None = None,
@@ -1580,18 +1601,14 @@ def resolve_lot_geo(
     bulk: bool = False,
 ) -> CadastralObjectResult | None:
     attempts: list[dict[str, Any]] = []
-    cadastral_candidates: list[str] = []
-    seen_cadastral: set[str] = set()
-    for raw in [cadastral_number, *(cadastral_numbers or [])]:
-        normalized = re.sub(r"\s+", "", str(raw or ""))
-        if not normalized or normalized in seen_cadastral:
-            continue
-        if raw != cadastral_number and not CADASTRAL_RE.match(normalized):
-            continue
-        seen_cadastral.add(normalized)
-        cadastral_candidates.append(normalized)
-        if len(cadastral_candidates) >= 5:
-            break
+    cadastral_number, identity_error = single_cadastral_identity(cadastral_number, cadastral_numbers)
+    if identity_error:
+        return CadastralObjectResult(
+            query="", source="geocoding_chain", confidence="none", status="GEOCODING_FAILED",
+            error=f"validation:{identity_error}",
+            attempts=[{"source": "cadastral_identity", "valid": False, "reason": identity_error}],
+        )
+    cadastral_candidates = [cadastral_number] if cadastral_number else []
 
     if cadastral_candidates:
         from bankrotai.regions import (
@@ -1657,11 +1674,33 @@ def resolve_lot_geo(
         result: CadastralObjectResult | None,
         expected_cadastral_number: str | None,
     ) -> None:
-        if result is None or not result.address:
+        # Only exact first-party identity with missing geometry can justify
+        # an address hint. Never trust a different or contradictory object.
+        if (result is None or result.source != "nspd" or not result.address
+                or not expected_cadastral_number or result.query != expected_cadastral_number
+                or result.cadastral_number != expected_cadastral_number
+                or result.lat is not None or result.lon is not None
+                or result.error != "Объект найден в НСПД, но координаты не получены"
+                or not isinstance(result.raw, dict) or not isinstance(result.raw.get("properties"), dict)
+                or pick_nspd_feature([result.raw], expected_cadastral_number) is None
+                or normalize_nspd_props(result.raw["properties"], "").get("Адрес") != result.address
+                or not property_number(result.address) or not property_street(result.address)
+                or not expected_locality_name(result.address)):
             return
-        expected = re.sub(r"\s+", "", str(expected_cadastral_number or ""))
-        observed = re.sub(r"\s+", "", str(result.cadastral_number or ""))
-        if expected and observed and expected != observed:
+        from bankrotai.regions import normalize_region_code, region_code_from_cadastral_number, region_code_from_text
+        cadastral_region = region_code_from_cadastral_number(expected_cadastral_number)
+        if (not cadastral_region or region_code_from_text(result.address) != cadastral_region
+                or any(claim and claim != cadastral_region for claim in (
+                    normalize_region_code(region_code), region_code_from_text(region_name),
+                    region_code_from_text(address),
+                ))):
+            return
+        source_locality = expected_locality_name(address)
+        if source_locality and not whole_locality_match(source_locality, result.address):
+            return
+        if property_number(address) and property_number(address) != property_number(result.address):
+            return
+        if property_street(address) and property_street(address) != property_street(result.address):
             return
         for candidate in build_geocoding_address_candidates(
             result.address,
@@ -1795,7 +1834,8 @@ def resolve_lot_geo(
     # configured, so this adds no public-provider fan-out.
     address_attempt_limit = 3 if bulk else 1
     address_attempts: list[str] = []
-    for candidate in [*provider_address_fallbacks, *address_candidates]:
+    strong_address_candidates = [candidate for candidate in address_candidates if property_number(candidate)]
+    for candidate in [*strong_address_candidates, *provider_address_fallbacks, *address_candidates]:
         if candidate.casefold() in {item.casefold() for item in address_attempts}:
             continue
         address_attempts.append(candidate)
@@ -1804,7 +1844,7 @@ def resolve_lot_geo(
     provider_address_keys = {item.casefold() for item in provider_address_fallbacks}
     source_text = " ".join(part for part in (title, description) if part)
     supplemental = extract_best_numbered_address(source_text) if source_text else None
-    if supplemental:
+    if supplemental and not cadastral_number:
         supplemental = supplemental.strip(" ,.;")
         if region_name and region_name.casefold() not in supplemental.casefold():
             supplemental = f"{supplemental}, {region_name}"
@@ -2143,10 +2183,6 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
     lot.current_geo_source = final_result.source
     lot.current_geo_confidence = final_result.confidence
     lot.current_geo_observed_at = observed_at
-
-    if (final_result.address and not getattr(final_result, "cache_origin_key", None)
-            and (not lot.address or len(lot.address) < 15 or is_incomplete_address(lot.address))):
-        lot.address = final_result.address
 
     lot.needs_geo_check = final_result.confidence not in {"high", "medium"}
 

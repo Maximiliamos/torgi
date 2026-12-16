@@ -344,7 +344,7 @@ class TorgiGovClient:
 
         items, total, structure_warning = self._extract_items(payload)
         if structure_warning:
-            warnings.append(structure_warning)
+            raise TorgiGovClientError(f"GIS catalogue schema is unverified: {structure_warning}")
         total_pages = self._extract_total_pages(payload)
         page_info = self._extract_page_info(payload)
 
@@ -390,7 +390,25 @@ class TorgiGovClient:
 
         page = max(1, int(filters.page or 1))
         page_size = max(1, min(int(filters.page_size or 100), 100))
-        has_more = self._has_more(payload, page, page_size, len(items), total)
+        terminal_votes = []
+        if type(page_info.get("last")) is bool:
+            terminal_votes.append(page_info["last"])
+        if type(page_info.get("hasNext")) is bool:
+            terminal_votes.append(not page_info["hasNext"])
+        if total_pages is not None and total_pages >= 0:
+            terminal_votes.append(page >= total_pages)
+        if len(set(terminal_votes)) > 1 or (items and total == 0):
+            raise TorgiGovClientError("GIS contradictory catalogue pagination")
+        if not terminal_votes and total is not None and total >= 0:
+            terminal_votes.append(page * page_size >= total)
+        has_more = not terminal_votes[0] if terminal_votes else len(items) >= page_size
+        if not items and (has_more or (page == 1 and total is not None and total > 0)):
+            raise TorgiGovClientError("GIS empty catalogue page contradicts provider count")
+        pagination = "more" if has_more else (
+            "terminal" if terminal_votes and (items or page == 1) else "unknown"
+        )
+        raw_ids = sorted({base for item in items if (base := self._external_base_from_payload(item))})
+        raw_signature = hashlib.sha256(json.dumps(raw_ids).encode()).hexdigest() if raw_ids else None
         if skipped_without_id:
             warnings.append(f"{skipped_without_id} лотов пропущено: API не вернул стабильный ID.")
         if normalization_errors:
@@ -409,6 +427,13 @@ class TorgiGovClient:
             "total": total,
             "total_pages": total_pages,
             "has_more": has_more,
+            "catalogue_pagination": pagination,
+            "raw_page_signature": raw_signature,
+            "raw_page_identities": [hashlib.sha256(value.encode()).hexdigest() for value in raw_ids],
+            "quarantined_records": skipped_without_id + normalization_errors,
+            "quarantine_reasons": {key: count for key, count in (
+                ("missing_external_id", skipped_without_id), ("normalization_error", normalization_errors),
+            ) if count},
             "loaded": len(lots),
             "items_on_page": len(items),
             "duplicates": duplicates,
@@ -1118,6 +1143,7 @@ class TorgiGovClient:
             "location_filtered": location_filtered,
             "text_filtered": text_filtered,
             "has_more": False,
+            "catalogue_pagination": "unknown",
             "source": "torgi.gov.ru",
             "raw_endpoint": raw_endpoint,
             "raw_params": dict(params),
@@ -1343,18 +1369,18 @@ class TorgiGovClient:
 
     def _extract_items(self, payload: Any) -> tuple[list[dict[str, Any]], int | None, str | None]:
         if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)], None, None
+            return [item if isinstance(item, dict) else {} for item in payload], None, None
         if not isinstance(payload, dict):
             return [], None, "JSON API вернул неожиданный тип ответа."
 
         for key in ("content", "items", "data", "results", "lotCards", "lots", "records"):
             value = payload.get(key)
             if isinstance(value, list):
-                return [item for item in value if isinstance(item, dict)], self._extract_total(payload), None
+                return [item if isinstance(item, dict) else {} for item in value], self._extract_total(payload), None
             if isinstance(value, dict):
                 nested_items, nested_total, warning = self._extract_items(value)
-                if nested_items:
-                    return nested_items, nested_total or self._extract_total(payload), warning
+                if warning is None:
+                    return nested_items, nested_total if nested_total is not None else self._extract_total(payload), None
 
         return [], self._extract_total(payload), "JSON API доступен, но список лотов в ответе не найден."
 
@@ -1393,7 +1419,7 @@ class TorgiGovClient:
             return {}
         source = payload.get("page") if isinstance(payload.get("page"), dict) else payload
         info: dict[str, Any] = {}
-        for key in ("number", "size", "last", "first", "totalPages", "totalElements"):
+        for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
             if isinstance(source, dict) and key in source:
                 info[key] = source.get(key)
             elif key in payload:

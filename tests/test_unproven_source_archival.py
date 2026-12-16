@@ -86,3 +86,37 @@ def test_two_apparent_terminal_pages_do_not_age_out_missing_lot(
             assert row.missing_successful_runs == 1
     finally:
         engine.dispose()
+
+
+def test_unproven_catalogue_never_finishes_as_complete_even_when_archive_requested(monkeypatch):
+    import asyncio
+    from sqlalchemy.orm import Session
+    from sqlalchemy import create_engine, select
+    from bankrotai.connectors.base import AuctionConnector, ConnectorPage
+    from bankrotai.db import Base, LotSyncSourceRun
+    from bankrotai.services import trusted_time
+    from bankrotai.services.ingestion import NationwideIngestionService, SourceSyncSpec
+
+    monkeypatch.setattr(trusted_time, "_probe", lambda: (0.0, "testsystem"))
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+
+    class Fake(AuctionConnector):
+        async def search(self, filters, cursor=None):
+            if cursor is None:
+                # An unproved realty partition can still proceed to land.
+                return ConnectorPage([], "land:1", {"catalogue_pagination": "unknown"})
+            return ConnectorPage([], None, {"catalogue_pagination": "terminal"})
+
+    service = NationwideIngestionService(lambda: Session(engine), connector_factory=lambda _: Fake())
+    run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+    result = asyncio.run(service.run(
+        run_id, (SourceSyncSpec("example.test", {}, reconcile_missing=True, require_source_end=True),),
+    ))
+    row, = result["sources"]
+    assert row["status"] == "partial"
+    assert row["complete_source_run"] is False and row["items_archived"] == 0
+    with Session(engine) as session:
+        source_run = session.scalar(select(LotSyncSourceRun))
+        assert source_run.checkpoint_json["phase"] == "catalogue_end_unproven"
+        assert "terminal evidence" in source_run.error_message

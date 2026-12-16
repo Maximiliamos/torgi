@@ -14,6 +14,7 @@ from bankrotai.extractors import extract_address, extract_cadastral_numbers
 from bankrotai.logic import classify_category
 from bankrotai.regions import REGIONS_BY_CODE, region_code_from_text
 from bankrotai.scraper_contracts import BidExpertSearchFilters, parse_money
+from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.property_address_evidence import extract_asset_property_address
 
 
@@ -32,6 +33,7 @@ class BidExpertClient:
 
     def __init__(self, *, timeout: tuple[float, float] | float = (10, 45), session: requests.Session | None = None) -> None:
         self.timeout = timeout
+        self._catalogue_signatures = CataloguePageSignatures("BidExpert")
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": "BankrotAI/1.0 (+https://sterdez.online)", "Accept-Language": "ru-RU,ru;q=0.9"})
 
@@ -268,9 +270,44 @@ class BidExpertClient:
         )
 
     def search_lots(self, filters: BidExpertSearchFilters) -> tuple[list[NormalizedLot], dict[str, Any]]:
-        response = self._get_with_retry(params=self._params(filters))
+        params = self._params(filters)
+        response = self._get_with_retry(params=params)
+        page = int(params["p"])
+        soup = BeautifulSoup(response.text, "lxml")
+        page_pairs = {
+            tuple(map(int, matched.groups())) for node in soup.select(".pages")
+            if (matched := re.fullmatch(r"Страница\s+([0-9]+)\s+из\s+([0-9]+)",
+                                        node.get_text(" ", strip=True), re.I))
+        }
+        if len(page_pairs) > 1:
+            raise RuntimeError("BidExpert contradictory catalogue pagination")
+        observed, total = next(iter(page_pairs), (None, None))
+        if observed is not None and (observed != page or (total < observed and (observed, total) != (1, 0))):
+            raise RuntimeError("BidExpert returned the wrong catalogue page")
+        ids = frozenset(
+            match[1] for node in soup.select('.bid-item a[href*="/bids/lot/?n="]')
+            if (match := re.search(r'[?&]n=([0-9]+)(?:&|$)', str(node.get("href") or "")))
+        )
+        explicit_empty = page == 1 and (
+            (observed, total) == (1, 0) or any(
+                re.fullmatch(r"(?:Лотов не найдено|По вашему запросу ничего не найдено)[.!]?",
+                             node.get_text(" ", strip=True), re.I)
+                for node in soup.select(".no-results, .no-items, .lots-empty")
+            )
+        )
+        if (not ids and not explicit_empty) or (ids and explicit_empty):
+            raise RuntimeError("BidExpert catalogue schema/empty result is unverified")
+        scope = tuple(sorted((key, value) for key, value in params.items() if key != "p"))
+        overlap = self._catalogue_signatures.observe(scope, page, ids, ids)
+        more = total is not None and page < total
         lots = self.parse_listing_html(response.text, filters=filters, endpoint=response.url)
-        return lots, {"source": "bidexpert.ru", "page": filters.page, "total_pages": self._total_pages(response.text), "has_more": filters.page < self._total_pages(response.text), "raw_endpoint": response.url}
+        return lots, {
+            "source": "bidexpert.ru", "page": page, "total_pages": total, "has_more": more,
+            "raw_endpoint": response.url,
+            "catalogue_pagination": "unknown" if overlap else (
+                "more" if more else "terminal" if explicit_empty or total is not None else "unknown"
+            ),
+        }
 
     def parse_listing_html(self, html: str, *, filters: BidExpertSearchFilters, endpoint: str = "fixture") -> list[NormalizedLot]:
         soup = BeautifulSoup(html, "lxml")

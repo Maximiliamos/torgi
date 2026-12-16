@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from typing import Any
@@ -27,11 +28,11 @@ from bankrotai.geo import (
     CadastralObjectResult,
     IK12_GEOCODER,
     apply_lot_geo_result,
-    build_geocoding_address_candidates,
     geocoding_result_quality_score,
     resolve_lot_geo,
     validate_geocoding_result,
 )
+from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
 from bankrotai.services.geo_save_guard import (
     save_geo_chunk as _save_geo_chunk,
@@ -363,32 +364,37 @@ class GeoWorkItem:
     description: str | None
     region_name: str | None
     region_code: str | None
+    source_system: str | None = None
+    external_id: str | None = None
 
 
 def _work_key(item: GeoWorkItem) -> str:
-    address_candidates = build_geocoding_address_candidates(
-        item.address, title=item.title, description=item.description,
-        region_name=item.region_name, cadastral_number=item.cadastral_number,
-    )
+    """Share work only for identical resolver inputs and provider policy."""
+    settings = get_settings()
     value = {
-        "cad": "".join((item.cadastral_number or "").casefold().split()),
-        "cads": sorted({
-            "".join(str(value).casefold().split())
-            for value in (item.cadastral_numbers or [])
-            if value
-        }),
-        "address_candidates": [" ".join(c.casefold().split()) for c in address_candidates[:5]],
-        "resolver_evidence_version": "asset-property-address-v1",
-        "region": " ".join((item.region_name or "").casefold().split()),
-        "region_code": str(item.region_code or "").strip().zfill(2),
+        "contract": CACHE_CONTRACT,
+        "deployment": os.environ.get("BANKROTAI_DEPLOY_SHA") or "local",
+        "photon_index_epoch": os.environ.get("GEO_PHOTON_INDEX_EPOCH") or "unversioned",
+        "bulk_optional_providers": [settings.geo_bulk_ik12_fallback, settings.geo_bulk_nominatim_fallback],
+        # Keep order and exact text: fallback candidates are derived from all
+        # these fields, not just the first address suggestions.
+        "cadastral_number": item.cadastral_number,
+        "cadastral_numbers": item.cadastral_numbers,
+        "address": item.address,
+        "title": item.title,
+        "description": item.description,
+        "region_name": item.region_name,
+        "region_code": item.region_code,
     }
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
 
 
-def _cache_payload(value: CadastralObjectResult) -> dict[str, Any]:
+def _cache_payload(value: CadastralObjectResult, *, observed_at: datetime) -> dict[str, Any]:
     return {
+        "cache_contract": CACHE_CONTRACT,
+        "observed_at": utc_datetime(observed_at).isoformat(),
         "query": value.query,
         "cadastral_number": value.cadastral_number,
         "object_type": value.object_type,
@@ -1435,6 +1441,8 @@ def _geocode_pending_lots_unlocked(
                     ProcessedLot.description,
                     ProcessedLot.region_name,
                     ProcessedLot.region_code,
+                    ProcessedLot.source_system,
+                    ProcessedLot.external_id,
                 )
                 .where(ProcessedLot.id.in_(ids), geographic_source_identity_condition())
             ).all()
@@ -1468,20 +1476,33 @@ def _geocode_pending_lots_unlocked(
     resolved: dict[str, Any] = {}
     if groups:
         with session_factory() as session:
-            session.execute(delete(GeoQueryCache).where(GeoQueryCache.expires_at <= utc_now()))
+            now = utc_now()
+            session.execute(delete(GeoQueryCache).where(GeoQueryCache.expires_at <= now))
             cached_rows = session.scalars(
                 select(GeoQueryCache).where(
                     GeoQueryCache.cache_key.in_(list(groups)),
-                    GeoQueryCache.expires_at > utc_now(),
+                    GeoQueryCache.expires_at > now,
                 )
             ).all()
             for cached in cached_rows:
-                resolved[cached.cache_key] = _cached_result(cached.result_json)
+                observed = cache_observed_at(cached.result_json, now=now, expires_at=cached.expires_at)
+                if observed is None:
+                    continue
+                try:
+                    cached_value = _cached_result(cached.result_json)
+                except (TypeError, ValueError):
+                    continue
+                if (cached_value.source != cached.provider or cached_value.source == "photon_locality"
+                        or any(type(x) not in (int, float) or not math.isfinite(x)
+                               for x in (cached_value.lat, cached_value.lon))):
+                    continue
+                cached_value.cache_observed_at = observed
+                resolved[cached.cache_key] = cached_value
                 cached.hit_count += len(groups[cached.cache_key])
                 result["cache_hits"] += len(groups[cached.cache_key])
                 result["resolved_queries"] += 1
             from bankrotai.services.nspd_reuse import reuse_nspd
-            result["nspd_reused"] = reuse_nspd(session, groups, resolved, utc_now(), _cached_result, _SUCCESS_CACHE_DAYS)
+            result["nspd_reused"] = reuse_nspd(session, groups, resolved, now, _cached_result)
             result["cache_hits"] += result["nspd_reused"]
             result["resolved_queries"] = len(resolved)
             session.commit()
@@ -1495,7 +1516,10 @@ def _geocode_pending_lots_unlocked(
         for future in as_completed(futures):
             key = futures[future]
             try:
-                resolved[key] = future.result()
+                produced = future.result()
+                if isinstance(produced, CadastralObjectResult):
+                    produced.cache_observed_at = getattr(produced, "cache_observed_at", None) or utc_datetime(utc_now())
+                resolved[key] = produced
             except Exception as exc:
                 resolved[key] = exc
             result["resolved_queries"] += 1
@@ -1514,7 +1538,8 @@ def _geocode_pending_lots_unlocked(
     with session_factory() as session:
         for key in missing_groups:
             value = resolved.get(key)
-            if not isinstance(value, CadastralObjectResult) or value.lat is None or value.lon is None:
+            if (not isinstance(value, CadastralObjectResult) or value.error
+                    or any(type(x) not in (int, float) or not math.isfinite(x) for x in (value.lat, value.lon))):
                 continue
             if value.source == "photon_locality":
                 continue  # A settlement is never a reusable property coordinate.
@@ -1523,8 +1548,9 @@ def _geocode_pending_lots_unlocked(
                 cached = GeoQueryCache(cache_key=key, provider=value.source, result_json={})
                 session.add(cached)
             cached.provider = value.source
-            cached.result_json = _cache_payload(value)
-            cached.expires_at = utc_now() + timedelta(days=_SUCCESS_CACHE_DAYS)
+            observed = value.cache_observed_at
+            cached.result_json = _cache_payload(value, observed_at=observed)
+            cached.expires_at = (utc_datetime(observed) + timedelta(days=_SUCCESS_CACHE_DAYS)).replace(tzinfo=None)
         session.commit()
     resolve_duration_ms = round((time.monotonic() - resolve_started_at) * 1000)
     save_started_at = time.monotonic()

@@ -95,7 +95,7 @@ def test_parses_listing_card_into_normalized_lot() -> None:
     assert lot.raw_data["image_url"] == "https://catalog.lot-online.ru/cdn/bkr/353x254/lot-1759164.jpg"
     assert lot.raw_data["image_urls"] == ["https://catalog.lot-online.ru/cdn/bkr/353x254/lot-1759164.jpg"]
     assert lot.platform_name == "РАД / ЛОТ-ОНЛАЙН"
-    assert meta == {"has_more": True, "total_pages": 2}
+    assert meta == {"has_more": True, "total_pages": 2, "catalogue_pagination": "more"}
 
 
 def test_search_retries_transient_dns_connection_failure() -> None:
