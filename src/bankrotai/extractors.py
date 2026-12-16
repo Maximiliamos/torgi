@@ -207,7 +207,8 @@ def extract_cadastral_numbers(text: str) -> list[str]:
     if not text: 
         return [] 
  
-    nums = re.findall(r'\d{2}:\d{2}:\d{6,7}:\d{1,10}', text) 
+    matches = re.findall(r"(?<![\d:])\d{2}\s*:\s*\d{2}\s*:\s*\d{6,7}\s*:\s*\d{1,10}(?![\d:])", text)
+    nums = [re.sub(r"\s+", "", match) for match in matches]
     return list(dict.fromkeys(nums)) 
  
  

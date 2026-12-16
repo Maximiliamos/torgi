@@ -555,7 +555,9 @@ def parse_detail_html(
             r".{8,500}?(?=\s+(?:начальн|статус|организатор|дата|сведения)\b)",
         ) or "Лот"
 
-    cadastral = _CADASTRAL_RE.search(text_value)
+    from bankrotai.extractors import extract_cadastral_numbers
+    from bankrotai.services.lot_location_documents import asset_address
+    numbers = extract_cadastral_numbers(text_value)
     vin = _VIN_RE.search(text_value)
     area_match = _AREA_RE.search(text_value)
     procedure_number = _label_value(
@@ -580,8 +582,8 @@ def parse_detail_html(
         category=_category(text_value),
         region_slug=None,
         region_name=None,
-        address=None,
-        cadastral_number=cadastral.group(1) if cadastral else None,
+        address=asset_address(text_value),
+        cadastral_number=numbers[0] if len(numbers) == 1 else None,
         vin=vin.group(0).upper() if vin else None,
         area=area,
         start_price=price,
@@ -591,6 +593,7 @@ def parse_detail_html(
         source_url=detail_url,
         detail_level="detail",
         raw_data={
+            "cadastral_numbers": numbers,
             "complete_source_inventory": profile.complete_source_inventory,
             "safe_for_archival": profile.safe_for_archival,
             "reconcile_missing": False,
@@ -599,6 +602,9 @@ def parse_detail_html(
         platform_code=profile.platform_code,
         procedure_number=procedure_number,
         bankruptcy_case_number=case_number,
+        application_start_at=datetime_after(text_value, r"(?:дата\s+)?начал[оа]\s+(?:при[её]ма|представления)\s+заявок"),
+        deposit_deadline=datetime_after(text_value, r"(?:срок внесения|окончание внесения) задатка"),
+        published_at=datetime_after(text_value, r"дата публикации"),
         application_deadline=datetime_after(
             text_value,
             r"(?:окончание|дата окончания)\s+(?:приема|приёма|представления)\s+заявок",
@@ -876,7 +882,10 @@ class HtmlEtpConnector(AuctionConnector):
             raise SourceSchemaError(
                 f"{self.source_id}: public listing exists but the pagination/last-page contract is not verified"
             )
+        from bankrotai.connectors.etp_sources.pagination import page_evidence
         return ConnectorPage(items=lots, next_cursor=next_cursor, metadata={
+            "catalogue_pagination": page_evidence(self.profile, response.content, page, next_cursor, total, len(lots)),
+            "body_sha256": fingerprint,
             "source": self.source_id,
             "page": page,
             "items_on_page": len(lots),

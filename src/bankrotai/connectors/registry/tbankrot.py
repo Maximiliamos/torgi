@@ -39,7 +39,8 @@ class TBankrotConnector(AuctionConnector):
                 raise ValueError("TBankrot detail identity mismatch")
         raw = lot.raw_data if isinstance(lot.raw_data, dict) else {}
         listing_complete = (
-            lot.start_price is not None
+            bool(lot.address and (lot.cadastral_number or raw.get("cadastral_numbers")))
+            and lot.start_price is not None
             and lot.application_deadline is not None
             and lot.auction_at is not None
             and lot.auction_status not in {"", "unknown"}

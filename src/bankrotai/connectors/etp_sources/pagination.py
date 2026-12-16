@@ -71,3 +71,44 @@ def page_url(profile: EtpSourceProfile, page: int) -> str:
     query = parse_qs(parsed.query, keep_blank_values=True)
     query[profile.page_parameter] = [str(profile.first_page_value + page - 1)]
     return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
+
+
+def page_evidence(profile: EtpSourceProfile, content: bytes, page: int,
+                  next_cursor: str | None, total: int | None, count: int) -> str:
+    """No navigation is not evidence that a catalogue is finished."""
+    from bankrotai.connectors.etp_sources.common import _parse_soup
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+
+    if total is not None:
+        if count != min(21, max(0, total - (page - 1) * 21)):
+            return "unknown"
+        return "next" if next_cursor else "end"
+    soup = _parse_soup(content)
+    if profile.source_id == "roseltorg.ru" and soup.select_one(".search-category__pagination"):
+        return "next" if next_cursor else "end"
+    if profile.source_id == "utpl.ru":
+        from bankrotai.connectors.etp_sources.utpl_contract import is_terminal_page
+        return "end" if is_terminal_page(content, page) else "next"
+    pagers = soup.select('.pagination, .pager, .pages, .paginator, .paging, .page-numbers, [role=navigation]')
+    current = set()
+    for nav in pagers:
+        for el in nav.select('.active, .current, [aria-current="page"], .selected'):
+            value = el.get_text(strip=True)
+            if value.isdecimal():
+                current.add(int(value))
+    if current and current != {page}:
+        raise SourceSchemaError(f"{profile.source_id}: wrong current page {current}, requested {page}")
+    if next_cursor:
+        return "next"
+    for nav in pagers:
+        if any(int(t) > page for t in nav.stripped_strings if t.isdecimal()):
+            return "unknown"
+        if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
+            return "unknown"
+    counts = {(int(a), int(b)) for a, b in re.findall(
+        r"страница\s+(\d+)\s+из\s+(\d+)", soup.get_text(" ", strip=True), re.I)}
+    if counts == {(page, page)} or (current == {page} and any(
+        nav.select_one(".next.disabled, .disabled [rel=next], .next[aria-disabled=true]") for nav in pagers
+    )):
+        return "end"
+    return "unknown"

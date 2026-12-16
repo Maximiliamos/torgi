@@ -28,12 +28,9 @@ from bankrotai.logic import (
     persist_lot,
     reconcile_cross_source_duplicates,
 )
-from bankrotai.scraper_contracts import (
-    LotOnlineSearchFilters, TBankrotSearchFilters, TorgiGovSearchFilters,
-)
-from bankrotai.scrapers import (
-    LotOnlineClient, TBankrotClient, TorgiGovClient, is_sale_real_estate_lot,
-)
+from bankrotai.services.sale_evidence import Walk, record_page, candidate_for_detail
+from bankrotai.services.regional_specs import regional_source_specs as regional_source_specs
+from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
 from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
@@ -86,53 +83,6 @@ def source_full_specs(source_id: str) -> tuple[SourceSyncSpec, ...]:
     return operator_source_full_specs(source_id, default_source_specs())
 
 
-def regional_source_specs(
-    *,
-    region_code: str,
-    region_name: str,
-) -> tuple[SourceSyncSpec, ...]:
-    """Build a complete regional pilot without reconciling other regions."""
-    return (
-        SourceSyncSpec(
-            "torgi.gov.ru",
-            TorgiGovSearchFilters(
-                type_transaction="SALE",
-                category_code=TorgiGovClient.REAL_ESTATE_ROOT_CATEGORY_CODES,
-                lot_status=TorgiGovClient.DEFAULT_LOT_STATUS,
-                subject_rf=region_code,
-                page=1,
-                page_size=100,
-            ),
-            archive_region_code=region_code,
-            reconcile_missing=False,
-            require_source_end=True,
-        ),
-        SourceSyncSpec(
-            "tbankrot.ru",
-            TBankrotSearchFilters(
-                category_codes=TBankrotClient.REAL_ESTATE_CATEGORY_CODES,
-                region=TBankrotClient.normalize_region_filter(region_code),
-                page=1,
-                page_size=100,
-            ),
-            archive_region_code=region_code,
-            reconcile_missing=False,
-            require_source_end=True,
-        ),
-        SourceSyncSpec(
-            "lot-online.ru",
-            LotOnlineSearchFilters(
-                category_id=LotOnlineClient.DEFAULT_CATEGORY_ID,
-                region_feature=region_name,
-                archive_mode="false",
-                page=1,
-                page_size=96,
-            ),
-            archive_region_code=region_code,
-            reconcile_missing=False,
-            require_source_end=True,
-        ),
-    )
 
 
 class SyncAlreadyRunningError(RuntimeError):
@@ -417,11 +367,13 @@ class NationwideIngestionService:
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
             source_cycle_quarantined = 0
             catalogue_unproven = False
+            walk = Walk(spec.source_id)
             for _page_number in range(1, page_limit + 1):
                 page = await self._await_with_lease_heartbeat(
                     run_id,
                     connector.search(spec.filters, cursor),
                 )
+                result.page_evidence = walk.page(cursor, page)
                 pages_fetched = max(1, int(page.metadata.get("pages_fetched") or 1))
                 result.pages_scanned += pages_fetched
                 result.current_category = page.metadata.get("current_category") or page.metadata.get(
@@ -711,7 +663,7 @@ class NationwideIngestionService:
                     result.items_seen += 1
                     result.seen_external_ids.add(lot.external_id)
                 continue
-            if not is_sale_real_estate_lot(lot):
+            if not is_sale_real_estate_lot(lot) and not (connector and "detail_enrichment" in connector.capabilities and candidate_for_detail(lot)):
                 observe_rejection(result, lot.external_id)
                 continue
             if result.source_system == "nistp.ru" and not catalogue_row_eligible_for_detail(lot):
@@ -813,6 +765,7 @@ class NationwideIngestionService:
             if self.profile_timings:
                 event.listen(bind, "before_cursor_execute", count_statement)
             accepted = resolve_mets_alias_lots(session, accepted)
+            record_page(session, run_id, result, accepted, excluded, normalized_lots)
             if not self.use_gis_batch_persistence:
                 self._persist_page_legacy(session, run_id, result, accepted)
                 commit_started = time.perf_counter()

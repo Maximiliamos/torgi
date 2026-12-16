@@ -2095,7 +2095,7 @@ def test_fedresurs_public_asset_region_reaches_both_database_projections(session
 
 
 
-def test_fedresurs_imports_property_shares_and_heritage_but_not_lease(sessions, monkeypatch):
+def test_fedresurs_excludes_property_shares_heritage_and_lease(sessions, monkeypatch):
     from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
     from bankrotai.services.fedresurs_access import APPROVAL_ENV
 
@@ -2107,14 +2107,15 @@ def test_fedresurs_imports_property_shares_and_heritage_but_not_lease(sessions, 
         "Доля 1/2 в квартире, Ярославская область",
         "Здание — объект культурного наследия, Ярославская область",
         "Право аренды земельного участка, Ярославская область",
+        "Квартира целиком, Ярославская область",
     ), 1)]
     service = NationwideIngestionService(sessions, connector_factory=lambda _: FakeConnector([incoming]))
     run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
     result = asyncio.run(service.run(run_id, (SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),)))
     assert result["status"] == "success"
     with sessions() as session:
-        assert {row.external_id for row in session.scalars(select(SourceLot))} == {incoming[0].external_id, incoming[1].external_id}
-        assert {row.external_id for row in session.scalars(select(ProcessedLot))} == {incoming[0].external_id, incoming[1].external_id}
+        assert {row.external_id for row in session.scalars(select(SourceLot))} == {incoming[3].external_id}
+        assert {row.external_id for row in session.scalars(select(ProcessedLot))} == {incoming[3].external_id}
 @pytest.mark.parametrize('batch_writer', [True, False])
 def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_writer):
     sid = 'vertrades.ru'

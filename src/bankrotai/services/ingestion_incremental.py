@@ -304,6 +304,8 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "filter_signature": result.filter_signature,
         "resumed_from_run_id": result.resumed_from_run_id,
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
+        "review_pending": getattr(result, "review_pending", 0),
+        "catalogue_walk_complete": bool(result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
         "detail_attempts": result.detail_attempts,

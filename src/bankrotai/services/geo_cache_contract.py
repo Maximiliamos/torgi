@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-CACHE_CONTRACT = "exact-input-v2"
+CACHE_CONTRACT = "exact-input-v3"
 
 
 def utc_datetime(value: datetime) -> datetime:

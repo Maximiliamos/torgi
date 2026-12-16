@@ -509,6 +509,7 @@ class MetsSourceCrawler:
             items=accepted,
             next_cursor=next_cursor,
             metadata={
+                "raw_ids": sorted(identities),
                 "pages_fetched": 1,
                 "total_pages": pages_total,
                 "progress_current": page_number,

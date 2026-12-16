@@ -68,3 +68,5 @@ class SourceSyncResult:
     regions_total: int = 0
     overlapping_procedures_skipped: int = 0
     seen_external_ids: set[str] = field(default_factory=set, repr=False)
+    page_evidence: dict[str, Any] = field(default_factory=dict, repr=False)
+    review_pending: int = 0

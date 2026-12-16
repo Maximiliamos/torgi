@@ -12,12 +12,13 @@ def normalize_house(value: str) -> str:
     table = str.maketrans('авсехкмнорт', 'abcexkmhopt')
     value=re.sub(r'(?:корпус|корп\.?|к\.)\s*', 'к', value.casefold())
     value=re.sub(r'(?:строение|стр\.?|с\.)\s*', 'с', value)
+    value = re.sub(r'(?<=\d)\s*[-–‑]\s*(?=[а-яёa-z]$)', '', value)
     return re.sub(r'[\s,;]+', '', value).translate(table)
 
 
 def property_number(address: str | None) -> str:
     value = address or ''
-    number = r'[0-9]{1,5}[а-яa-z]?(?:\s*[/\-]\s*[0-9]{1,5}[а-яa-z]?)?'
+    number = r'[0-9]{1,5}(?:(?:\s*[-–‑]\s*)?[а-яёa-z])?(?:\s*[/\-]\s*[0-9]{1,5}[а-яa-z]?)?'
     unit = r'(?:\s*,?\s*(?:корпус|корп\.?|[кk]\.?|строение|стр\.?|[сc]\.?)\s*[0-9]{1,4}[а-яa-z]?)*'
     token = number+unit
     # A number following д. is a house, while д. followed by a name is a village.
@@ -65,9 +66,21 @@ def address_precision_rejection(query: str | None, matched: str | None) -> str |
     return None
 
 
+def address_fields(address: str) -> str:
+    """Keep owner names in legal clauses out of locality and house searches."""
+    head = re.split(
+        r"[,;]\s*(?:с\s+кадастровым\s+номером|наименование\s+собственника|"
+        r"правообладатель|собственник)\b", address, maxsplit=1, flags=re.I,
+    )[0]
+    if head == address or property_street(address[len(head):]) or property_number(address[len(head):]):
+        return address
+    return head if property_number(head) and property_street(head) else address
+
+
 def expected_locality_name(address: str | None) -> str:
     if not address:
         return ""
+    address = address_fields(address)
     full = list(re.finditer(
         r"(?:^|[,;]\s*)(?:город|деревня|село|пос[её]лок|хутор|станица|ст-ца)\s+([^,;]+)",
         address, re.IGNORECASE,

@@ -54,9 +54,9 @@ def test_trade_only_legacy_identifier_cannot_certify_an_individual_property(sour
 
 
 @pytest.mark.parametrize("title", ["Доля 1/2 в квартире", "Здание — объект культурного наследия"])
-def test_fedresurs_shares_and_heritage_reach_map_with_existing_other_source_policy(title):
+def test_fedresurs_shares_and_heritage_are_excluded_like_other_sources(title):
     row = {"identity_source_system": "fedresurs.ru", "category": "apartment", "title": title}
-    assert map_property_eligible(row)
+    assert not map_property_eligible(row)
     assert not map_property_eligible({**row, "identity_source_system": "torgi.gov.ru"})
 
 

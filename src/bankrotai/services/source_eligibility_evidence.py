@@ -20,6 +20,9 @@ PROOF = "source_sale_eligibility_evidence"
 
 
 def exclusion_reason(lot):
+    from bankrotai.services.real_estate_filter import has_disallowed_real_estate_terms
+    if has_disallowed_real_estate_terms(lot.title, getattr(lot, "description", None)):
+        return "share_or_heritage"
     category = explicit_nonproperty_category(lot.title or "")
     if category:
         return "explicit_primary_" + category

@@ -141,6 +141,12 @@ class TorgiGovConnector(AuctionConnector):
             http_requests += int(timings.get("http_requests") or 0)
         next_cursor = f"batch:{self._batch_number + 1}" if self._page_jobs else None
         return ConnectorPage(items=items, next_cursor=next_cursor, metadata={
+            "page_manifest": [
+                {"group": group, "category": category, "requested": number,
+                 "observed_zero": meta.get("page_number"), "signature": meta.get("raw_page_signature"),
+                 "pagination": meta.get("catalogue_pagination"), "ids": meta.get("raw_ids", [])}
+                for (group, category, number), (_, meta) in zip(jobs, results, strict=True)
+            ],
             "pages_fetched": len(jobs),
             "category_pages": category_pages,
             "current_category": jobs[-1][0] if jobs else None,

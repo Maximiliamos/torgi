@@ -45,6 +45,7 @@ _DISALLOWED_HERITAGE_RE = re.compile(
 def has_disallowed_real_estate_terms(*values: object) -> bool:
     """Reject partial ownership and heritage assets from search and maps."""
     text = " ".join(str(value) for value in values if value).casefold()
+    text = re.sub(r"\b(?:доли\s+отсутствуют|долей\s+нет|без\s+долей|нет\s+долей)\b", " ", text)
     return bool(_DISALLOWED_SHARE_RE.search(text) or _DISALLOWED_HERITAGE_RE.search(text))
 
 
@@ -146,10 +147,7 @@ def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:
         r"(?:\d+\s*/\s*\d+\s*)?(?:в\s+)?прав[оеа]\s+аренды\b",
         primary_title, re.IGNORECASE,
     )
-    ownership_allowed = (
-        getattr(lot, "source_system", None) == "fedresurs.ru"
-        or not has_disallowed_real_estate_terms(text)
-    )
+    ownership_allowed = not has_disallowed_real_estate_terms(text)
     return (
         not lease_transaction and not title_is_lease and not share_is_lease
         and not (rent_price and not (explicit_sale or sale_title or lease_encumbrance)) and ownership_allowed

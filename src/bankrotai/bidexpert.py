@@ -166,7 +166,7 @@ class BidExpertClient:
         # unrelated addresses and cadastral numbers.
         address = extract_asset_property_address(
             title=title, description=description,
-            cadastral_number=numbers[0] if numbers else None,
+            cadastral_number=numbers[0] if len(numbers) == 1 else None,
         ) or (
             " ".join(location.split()).strip(" ,.;:-") if location else None
         )
@@ -228,7 +228,7 @@ class BidExpertClient:
             region_slug=region_code,
             region_name=region_name,
             address=address,
-            cadastral_number=numbers[0] if numbers else None,
+            cadastral_number=numbers[0] if len(numbers) == 1 else None,
             vin=None,
             area=None,
             start_price=price,
@@ -282,7 +282,7 @@ class BidExpertClient:
         if len(page_pairs) > 1:
             raise RuntimeError("BidExpert contradictory catalogue pagination")
         observed, total = next(iter(page_pairs), (None, None))
-        if observed is not None and (observed != page or (total < observed and (observed, total) != (1, 0))):
+        if observed is not None and (observed != page or total is None or (total < observed and (observed, total) != (1, 0))):
             raise RuntimeError("BidExpert returned the wrong catalogue page")
         ids = frozenset(
             match[1] for node in soup.select('.bid-item a[href*="/bids/lot/?n="]')
@@ -302,6 +302,7 @@ class BidExpertClient:
         more = total is not None and page < total
         lots = self.parse_listing_html(response.text, filters=filters, endpoint=response.url)
         return lots, {
+            "raw_ids": sorted("bidexpert:" + key for key in ids),
             "source": "bidexpert.ru", "page": page, "total_pages": total, "has_more": more,
             "raw_endpoint": response.url,
             "catalogue_pagination": "unknown" if overlap else (
@@ -358,7 +359,7 @@ class BidExpertClient:
                 title=title[:500], description=title[:5000], category=classify_category(title, title),
                 region_slug=region_code, region_name=region_name,
                 address=address,
-                cadastral_number=numbers[0] if numbers else None, vin=None, area=None,
+                cadastral_number=numbers[0] if len(numbers) == 1 else None, vin=None, area=None,
                 start_price=price, current_price=None,
                 auction_status="active", lot_url=href, source_url=href, detail_level="search",
                 raw_data={"cadastral_numbers": numbers, "region_code": region_code, "application_deadline": deadline.isoformat() if deadline else None, "raw_endpoint": endpoint, "source_category": filters.category},

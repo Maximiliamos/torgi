@@ -32,3 +32,23 @@ def test_wrong_house_suffix_cannot_supply_an_exact_coordinate():
         assert found is None
         assert get.call_args_list[0].args[0].endswith("/structured")
         assert get.call_count == 2
+
+
+def test_owner_clause_does_not_override_village_or_enter_photon():
+    from bankrotai.services.geo_feature_precision import address_fields, expected_locality_name
+
+    base = "Скопинский район, с. Богослово, ул. Центральная, д. 3"
+    text = base + ", с кадастровым номером 62:19:0010401:4; договор с Ивановым Иваном"
+    assert expected_locality_name(text) == "богослово"
+    assert address_fields(text) == base
+    assert address_fields(text + "; ул. Лесная, д. 9") != base
+
+
+def test_hyphenated_letter_is_not_the_base_building():
+    from bankrotai.services.geo_feature_precision import normalize_house, property_number
+
+    number = property_number("с. Маклино, ул. Центральная, д. 77-А. Категория: Здания")
+    assert number == normalize_house("77А") == normalize_house("77-А")
+    assert number != normalize_house("77")
+    assert property_number("дом 7-12") == "7-12"
+    assert property_number("дом 7 - земельный участок") == "7"

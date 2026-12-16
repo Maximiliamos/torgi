@@ -42,7 +42,8 @@ class LotOnlineConnector(AuctionConnector):
         lot.raw_data = raw
         lot.address = detail.get("address") or lot.address
         cadastral_numbers = detail.get("cadastral_numbers") or []
-        lot.cadastral_number = (cadastral_numbers[0] if cadastral_numbers else None) or lot.cadastral_number
+        if cadastral_numbers:
+            lot.cadastral_number = cadastral_numbers[0] if len(set(cadastral_numbers)) == 1 else None
         lot.description = detail.get("description") or lot.description
         lot.start_price = detail.get("start_price")
         lot.current_price = detail.get("current_price")

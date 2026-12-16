@@ -310,7 +310,7 @@ def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch
     assert resumed.restore_resume_checkpoint(checkpoint) is None
     replayed = asyncio.run(resumed.search(filters))
     assert replayed.items[0].external_id == page.items[0].external_id
-    assert is_sale_real_estate_lot(replayed.items[0])
+    assert not is_sale_real_estate_lot(replayed.items[0])
     assert replayed.metadata["resume_checkpoint"]["version"] == full.CHECKPOINT_VERSION
 
 

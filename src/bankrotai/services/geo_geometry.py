@@ -18,6 +18,9 @@ def centroid_from_geometry(geom: dict | None) -> tuple[float | None, float | Non
     if not coords:
         return None, None
 
+    if geom.get("type") in {"Polygon", "MultiPolygon"}:
+        return _surface_point([coords] if geom["type"] == "Polygon" else coords)
+
     points = []
 
     def collect(obj):
@@ -85,3 +88,54 @@ def geometry_to_wgs84(geom: dict | None) -> dict | None:
         "type": geom.get("type"),
         "coordinates": convert(coords),
     }
+
+
+def _surface_point(polygons: Any) -> tuple[float | None, float | None]:
+    """Scan between vertex levels. Subtract holes, choose the widest inner interval."""
+    best = 0.0
+    point: tuple[float | None, float | None] = (None, None)
+    try:
+        for polygon in polygons:
+            if not polygon:
+                return None, None
+            rings = []
+            levels = set()
+            for ring in polygon:
+                if len(ring) < 3:
+                    return None, None
+                vertices = []
+                for pos in ring:
+                    x, y = pos[:2]
+                    if not all(type(v) in (int, float) and math.isfinite(v) for v in (x, y)):
+                        return None, None
+                    vertices.append((x, y))
+                    levels.add(y)
+                rings.append(list(zip(vertices, vertices[1:] + vertices[:1])))
+            ys = sorted(levels)
+            # Bound work for cadastral contours with thousands of vertices.
+            gaps = sorted(zip(ys, ys[1:]), key=lambda pair: pair[1] - pair[0], reverse=True)
+            for lo, hi in gaps[:32]:
+                mid = (lo + hi) / 2
+                if not lo < mid < hi:
+                    continue
+                spans: list[tuple[float, float]] = []
+                for index, edges in enumerate(rings):
+                    xs = sorted(x + (u - x) * (mid - y) / (v - y)
+                                for (x, y), (u, v) in edges if (y < mid) != (v < mid))
+                    if len(xs) % 2:
+                        return None, None
+                    pairs = list(zip(xs[::2], xs[1::2]))
+                    if not index:
+                        spans = pairs
+                        continue
+                    for a, b in pairs:
+                        spans = [(l, r) for left, right in spans
+                                 for l, r in ((left, min(right, a)), (max(left, b), right)) if l < r]
+                for left, right in spans:
+                    centre = (left + right) / 2
+                    if right - left > best and left < centre < right:
+                        point = mid, centre
+                        best = right - left
+    except (TypeError, ValueError, OverflowError, IndexError, KeyError):
+        return None, None
+    return point

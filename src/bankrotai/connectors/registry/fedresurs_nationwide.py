@@ -26,10 +26,10 @@ CATALOGUE_CAP = 10_000
 BATCH_PROCEDURES = 10
 SLICE_SECONDS = 60 * 60
 ACTIVE = {"onlyAvailableToParticipate": "true"}
-# Old slices were collected while shares/heritage could be excluded. Replay
+# Older slices allowed shares and heritage. Replay
 # them under the current property policy instead of certifying partial coverage.
 # Eligibility/normalization changes must advance this semantic checkpoint version.
-CHECKPOINT_VERSION = 6
+CHECKPOINT_VERSION = 7
 
 
 def _guid(row: dict[str, Any]) -> str:
@@ -266,7 +266,7 @@ def search_batch(
     items: list[NormalizedLot] = []
     detail_attempts = 0
     repeated = 0
-    rejected = Counter()
+    rejected: Counter[str] = Counter()
     samples: list[dict[str, str]] = []
     catalogue_lots = 0
     for bidding in selected:

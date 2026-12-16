@@ -374,6 +374,7 @@ def _work_key(item: GeoWorkItem) -> str:
     value = {
         "contract": CACHE_CONTRACT,
         "deployment": os.environ.get("BANKROTAI_DEPLOY_SHA") or "local",
+        "nspdmps": os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"},
         "photon_index_epoch": os.environ.get("GEO_PHOTON_INDEX_EPOCH") or "unversioned",
         "bulk_optional_providers": [settings.geo_bulk_ik12_fallback, settings.geo_bulk_nominatim_fallback],
         # Keep order and exact text: fallback candidates are derived from all
@@ -1066,6 +1067,10 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         )
         or 0
     )
+    all_total, all_mapped = session.execute(
+        select(func.count(), func.count().filter(has_geo)).select_from(ProcessedLot)
+        .where(*population[:2])
+    ).one()
     fast_drain_row = session.scalar(
         select(BackgroundTaskState)
         .where(BackgroundTaskState.task_type == "geocoding_fast_drain")
@@ -1077,6 +1082,9 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
     deferred = deferred_no_match + deferred_validation
     classified = min(total, geocoded + terminal + deferred)
     return {
+        "all_sales_total": all_total,
+        "all_sales_with_coordinates": all_mapped,
+        "all_sales_percent": round(100 * all_mapped / all_total, 1) if all_total else None,
         "total": total,
         "geocoded": geocoded,
         "remaining": max(0, total - geocoded),
@@ -1493,7 +1501,7 @@ def _geocode_pending_lots_unlocked(
                 except (TypeError, ValueError):
                     continue
                 if (cached_value.source != cached.provider or cached_value.source == "photon_locality"
-                        or any(type(x) not in (int, float) or not math.isfinite(x)
+                        or any(x is None or type(x) not in (int, float) or not math.isfinite(x)
                                for x in (cached_value.lat, cached_value.lon))):
                     continue
                 cached_value.cache_observed_at = observed
@@ -1539,7 +1547,7 @@ def _geocode_pending_lots_unlocked(
         for key in missing_groups:
             value = resolved.get(key)
             if (not isinstance(value, CadastralObjectResult) or value.error
-                    or any(type(x) not in (int, float) or not math.isfinite(x) for x in (value.lat, value.lon))):
+                    or any(x is None or type(x) not in (int, float) or not math.isfinite(x) for x in (value.lat, value.lon))):
                 continue
             if value.source == "photon_locality":
                 continue  # A settlement is never a reusable property coordinate.
@@ -1548,6 +1556,8 @@ def _geocode_pending_lots_unlocked(
                 cached = GeoQueryCache(cache_key=key, provider=value.source, result_json={})
                 session.add(cached)
             cached.provider = value.source
+            if value.cache_observed_at is None:
+                continue
             observed = value.cache_observed_at
             cached.result_json = _cache_payload(value, observed_at=observed)
             cached.expires_at = (utc_datetime(observed) + timedelta(days=_SUCCESS_CACHE_DAYS)).replace(tzinfo=None)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from dataclasses import dataclass, field
 from copy import deepcopy
 from typing import Any, Callable
@@ -16,6 +17,7 @@ import requests
 from requests.exceptions import SSLError
 from sqlalchemy.orm import Session
 
+from bankrotai.services.geo_score import geocoding_result_quality_score as geocoding_result_quality_score
 from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot, distance_km
 from bankrotai.core import get_settings, utc_now
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
@@ -40,7 +42,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    address_fields, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,7 @@ class CadastralObjectResult:
     error: str | None = None
     status: str = "GEOCODED"
     attempts: list[dict[str, Any]] = field(default_factory=list)
+    cache_observed_at: datetime | None = None
 
 
 IK12_API_BASE = "https://api.roscadastres.com/pkk_files"
@@ -1439,6 +1442,7 @@ class PhotonGeocoder:
         return None
 
     def geocode(self, address: str) -> dict[str, Any] | None:
+        address = address_fields(address)
         if len(address.strip()) < 5 or is_region_only_address(address):
             return None
         if not self.base_url:
@@ -1455,7 +1459,6 @@ class PhotonGeocoder:
         expected_street = property_street(address)
         expected_house = property_number(address)
         from bankrotai.regions import normalize_region_code, region_code_from_text
-
         expected_region = region_code_from_text(address) or normalize_region_code(address)
         expected_locality = expected_locality_name(address)
         scored: list[tuple[int, int, dict[str, Any]]] = []
@@ -2005,64 +2008,7 @@ def validate_geocoding_result(
     return True, "validated"
 
 
-def geocoding_result_quality_score(
-    result: CadastralObjectResult | None,
-    *,
-    cadastral_number: str | None,
-    address: str | None,
-    region_name: str | None,
-    region_code: str | None = None,
-) -> int:
-    """Score an accepted coordinate for audit/ranking without weakening validation."""
-    if result is None or result.lat is None or result.lon is None:
-        return 0
 
-    confidence_scores = {
-        "high": 45,
-        "medium": 35,
-        "low": 15,
-        "none": 0,
-        "unknown": 0,
-    }
-    score = confidence_scores.get(str(result.confidence or "").casefold(), 20)
-    source = str(result.source or "").casefold()
-    if source.startswith("nspd") or source.startswith("ik12"):
-        score += 20
-    elif source in {"photon", "nominatim", "address_geocoder"}:
-        score += 10
-
-    expected_cad = re.sub(r"\s+", "", str(cadastral_number or ""))
-    observed_cad = re.sub(r"\s+", "", str(result.cadastral_number or ""))
-    if expected_cad and observed_cad:
-        score += 15 if expected_cad == observed_cad else -30
-
-    expected_locality = expected_locality_name(address)
-    observed_address = str(result.address or "").casefold()
-    if expected_locality and observed_address:
-        score += 10 if expected_locality in observed_address else -15
-
-    from bankrotai.regions import normalize_region_code, region_code_from_text
-
-    expected_region = normalize_region_code(region_code)
-    if expected_region is None and region_name:
-        expected_region = normalize_region_code(region_name)
-    if expected_region and observed_address:
-        observed_region = region_code_from_text(result.address)
-        if observed_region:
-            score += 10 if observed_region == expected_region else -20
-
-    valid, _reason = validate_geocoding_result(
-        result,
-        cadastral_number=cadastral_number,
-        address=address,
-        region_name=region_name,
-        region_code=region_code,
-    )
-    if valid:
-        score += 15
-    else:
-        score = min(score, 49)
-    return max(0, min(100, int(score)))
 
 def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: CadastralObjectResult | None) -> bool:
     from bankrotai.services.geo_save_guard import final_geo_result_allowed
