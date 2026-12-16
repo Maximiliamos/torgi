@@ -104,6 +104,8 @@ def regional_source_specs(
                 page_size=100,
             ),
             archive_region_code=region_code,
+            reconcile_missing=False,
+            require_source_end=True,
         ),
         SourceSyncSpec(
             "tbankrot.ru",
@@ -114,6 +116,8 @@ def regional_source_specs(
                 page_size=100,
             ),
             archive_region_code=region_code,
+            reconcile_missing=False,
+            require_source_end=True,
         ),
         SourceSyncSpec(
             "lot-online.ru",
@@ -125,6 +129,8 @@ def regional_source_specs(
                 page_size=96,
             ),
             archive_region_code=region_code,
+            reconcile_missing=False,
+            require_source_end=True,
         ),
     )
 
@@ -750,6 +756,7 @@ class NationwideIngestionService:
                         if getattr(getattr(exc, "response", None), "status_code", None) in {401, 403, 429}:
                             provider_refused.set()
                         if quarantine_detail_error(result, lot, exc):
+                            current_raw["detail_enrichment_quarantined"] = True
                             lot.raw_data = current_raw
                             return
                         if result.source_system != "nistp.ru" or not isinstance(exc, ValueError):

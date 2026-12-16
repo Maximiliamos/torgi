@@ -10,6 +10,7 @@ from bankrotai.scraper_contracts import LotOnlineSearchFilters
 
 class LotOnlineConnector(AuctionConnector):
     source_id = "lot-online.ru"
+    safe_for_reconciliation = False
     detail_enrichment_version = 5
     capabilities = frozenset({"search", "detail_enrichment"})
 

@@ -11,6 +11,7 @@ from bankrotai.scraper_contracts import TBankrotSearchFilters
 
 class TBankrotConnector(AuctionConnector):
     source_id = "tbankrot.ru"
+    safe_for_reconciliation = False
     capabilities = frozenset({"search", "detail_enrichment"})
     detail_enrichment_version = 6
 

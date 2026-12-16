@@ -16,6 +16,7 @@ from bankrotai.scraper_contracts import TorgiGovSearchFilters
 
 class TorgiGovConnector(AuctionConnector):
     source_id = "torgi.gov.ru"
+    safe_for_reconciliation = False
     # Explicit exact-ID detail is available for controlled GEO recovery.
     # Do not advertise detail_enrichment: a nationwide scan must not fan out
     # thousands of detail requests until the bounded GEO canary is accepted.

@@ -112,7 +112,7 @@ def test_html_interstitial_is_not_accepted_as_empty_source_page():
 
 
 def test_reported_lots_must_not_be_silently_lost():
-    client = TorgiRussiaClient(session=FakeSession(html_with_meta([], total=42)))
+    client = TorgiRussiaClient(session=FakeSession(html_with_meta([], total=12)))
     with pytest.raises(RuntimeError, match="positive total but parsed zero"):
         client.search_lots(TorgiRussiaSearchFilters(region_id=1))
 
@@ -330,7 +330,7 @@ def test_repeated_nonempty_page_aborts_source_before_reconciliation():
     filters = TorgiRussiaSearchFilters(category_id="6", history_only=False, page=1)
     first = asyncio.run(connector.search(filters))
     assert first.next_cursor == "region:0:2"
-    with pytest.raises(RuntimeError, match="refusing incomplete full reconciliation"):
+    with pytest.raises(RuntimeError, match="repeated pagination identity"):
         asyncio.run(connector.search(filters, first.next_cursor))
 
 
@@ -350,3 +350,108 @@ def test_different_pages_are_not_mistaken_for_repeated_inventory():
     first = asyncio.run(connector.search(filters))
     second = asyncio.run(connector.search(filters, first.next_cursor))
     assert second.next_cursor is None
+
+def test_scoped_ssr_keeps_canonical_string_ids_and_quarantines_invalid_rows():
+    a = {"id": "42", "title": "Дом", "region_title": "Республика Адыгея"}
+    b = {"id": True, "title": "Лот с ошибочным ID", "region_title": "Республика Адыгея"}
+    html = html_with_meta([a, b], total=2).replace(
+        "</main>", '<a href="/lot/99">Соседний виджет</a></main>'
+    )
+    client = TorgiRussiaClient(session=FakeSession(html))
+    rows, meta = client.search_lots(TorgiRussiaSearchFilters(region_id=1))
+    assert [lot.external_id for lot in rows] == ["torgi-russia:42"]
+    assert meta["catalogue_rows"] == 2 and meta["quarantined_records"] == 1
+
+
+def test_missing_last_page_requires_independent_count_and_page_size():
+    from bankrotai.torgi_russia import checked_page_metadata
+
+    with pytest.raises(RuntimeError, match="pagination end is unverified"):
+        checked_page_metadata({"current_page": 2, "total": 65}, 2, transport="test")
+    metadata = checked_page_metadata(
+        {"current_page": 2, "total": 65, "per_page": 24}, 2, transport="test",
+    )
+    assert metadata["has_more"] and metadata["total_pages"] == 3
+
+
+def test_wrong_page_and_short_regional_walk_cannot_report_success(monkeypatch):
+    from bankrotai.torgi_russia import checked_page_metadata
+
+    with pytest.raises(RuntimeError, match="wrong page"):
+        checked_page_metadata({"current_page": 1, "last_page": 3}, 2, transport="test")
+    connector = TorgiRussiaConnector()
+    connector._region_ids = [1]
+    monkeypatch.setattr(connector.client, "search_lots", lambda filters: (
+        [], {"has_more": False, "catalogue_rows": 1, "catalogue_ids": [42], "total": 2},
+    ))
+    with pytest.raises(RuntimeError, match="advertised=2 observed=1"):
+        asyncio.run(connector.search(TorgiRussiaSearchFilters()))
+
+
+def test_exact_detail_uses_string_id_keeps_cadastres_and_does_not_invent_timing(monkeypatch):
+    row = {
+        "id": "11",
+        "title": "Помещение, кадастровый номер 76:23:010101:42",
+        "information": "Помещение. Адрес: Ярославская область, г. Ярославль, ул. Свободы, д. 9; "
+                       "Адрес организатора: г. Москва, ул. Арбат, д. 1.",
+        "cadastrals": ["76:23:010101:42", "76:23:010101:43", "без номера"],
+        "trade_form": "Публичное предложение",
+        "begin_offer_time": "2027-01-21 10:30:00",
+        "stages": {"begin_bid_time": "15.12.2026", "end_bid_time": "2027-01-19 18:00:00"},
+    }
+    lot, = TorgiRussiaClient.parse_search_payload({"data": [row]})
+    connector = TorgiRussiaConnector()
+    html = html_with_detail_lot(row)
+    monkeypatch.setattr(connector.client, "fetch_lot_page", lambda _: (html, lot.lot_url))
+    exact = asyncio.run(connector.enrich_lot(lot))
+    assert exact.address == "Ярославская область, г. Ярославль, ул. Свободы, д. 9"
+    assert exact.cadastral_number is None
+    assert exact.raw_data["cadastral_numbers"] == ["76:23:010101:42", "76:23:010101:43"]
+    assert exact.application_start_at is None and exact.auction_at is None
+    assert exact.application_deadline.isoformat() == "2027-01-19T18:00:00"
+    assert exact.raw_data["auction_at_applicable"] is False
+
+
+def test_conflicting_visible_deadlines_do_not_win_or_reuse_storage_proof():
+    from datetime import datetime
+    from bankrotai.services.source_auction_facts import source_auction_date
+
+    row = {"id": 11, "title": "Дом"}
+    html = html_with_detail_lot(row).replace("</main>",
+        '<div class="lot-data__text"><span>Конец приема заявок:</span> 22.01.2027 10:00</div>'
+        '<div class="lot-data__text"><span>Конец приема заявок:</span> 23.01.2027 12:00</div></main>')
+    parsed = TorgiRussiaClient.parse_lot_page(html, "https://example.test/lot/11")
+    assert parsed.application_deadline is None
+    assert "application_deadline" in parsed.date_conflicts
+    source = SimpleNamespace(
+        source_system="torgi-russia.ru", external_id="torgi-russia:11",
+        application_deadline=datetime(2027, 1, 22, 10), raw_data={
+          **parsed.as_dict(), "detail_enrichment_version": 8,
+          "verified_source_fields": {
+              "application_deadline": {"sha256": "a" * 64, "checked_at_utc": "2026-12-05T10:00:00+00:00"}
+          },
+        },
+    )
+    assert source_auction_date(source, "application_deadline") is None
+
+def test_exact_property_region_conflict_is_quarantined_without_shallow_write(monkeypatch):
+    from bankrotai.services.detail_freshness import without_failed_etp_details
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_quarantine import quarantine_detail_error
+
+    row = {
+        "id": 11, "title": "Помещение", "cadastrals": ["76:23:010101:42"],
+        "information": "Помещение по адресу: Вологодская область, г. Вологда, ул. Мира, д. 5",
+    }
+    lot, = TorgiRussiaClient.parse_search_payload({"data": [row]})
+    connector = TorgiRussiaConnector()
+    monkeypatch.setattr(connector.client, "fetch_lot_page", lambda _: (html_with_detail_lot(row), lot.lot_url))
+    with pytest.raises(ValueError, match="torgi_russia_exact_property_region_conflict") as caught:
+        asyncio.run(connector.enrich_lot(lot))
+    result = SourceSyncResult(source_system="torgi-russia.ru")
+    assert quarantine_detail_error(result, lot, caught.value)
+    assert result.quarantined_records == 1
+    lot.raw_data["detail_enrichment_status"] = "failed"
+    assert without_failed_etp_details([lot], "torgi-russia.ru") == [lot]
+    lot.raw_data["detail_enrichment_quarantined"] = True
+    assert without_failed_etp_details([lot], "torgi-russia.ru") == []

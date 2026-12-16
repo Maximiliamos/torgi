@@ -80,7 +80,9 @@ def _run_profile(rows: int, database_url: str, persistence: str, batch_size: int
         reports = []
         for mode in ("insert", "update"):
             run_id = service.create_run(triggered_by="local-profile", trigger_type="benchmark", total_sources=1)
-            result = asyncio.run(service.run(run_id, (SourceSyncSpec("torgi.gov.ru", {}),)))
+            result = asyncio.run(service.run(run_id, (
+                SourceSyncSpec("torgi.gov.ru", {}, reconcile_missing=False, require_source_end=True),
+            )))
             reports.append({"mode": mode, **result["sources"][0], **result["profile"]})
         engine.dispose()
         return {

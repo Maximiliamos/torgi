@@ -78,12 +78,35 @@ def trusted_preview_raw(source) -> dict:
     return raw
 
 
+def _newer_timing_proof(raw: dict, field: str, value) -> bool:
+    # A later independently verified repair can supersede a previous detail
+    # conflict. An old proof or a proof without its exact value cannot.
+    proofs = raw.get("verified_source_fields")
+    proof = proofs.get(field) if isinstance(proofs, dict) else None
+    if (value is None or not isinstance(proof, dict)
+            or proof.get("value") != verification_value(value)
+            or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256", "")))):
+        return False
+    try:
+        checked = datetime.fromisoformat(proof["checked_at_utc"])
+        observed = datetime.fromisoformat(raw.get("detail_fetched_at") or raw["ingestion_observed_at"])
+        return checked.tzinfo is not None and observed.tzinfo is not None and checked > observed
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def source_auction_date(source, field: str) -> datetime | None:
     if source is None:
         return None
     value = getattr(source, field, None)
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     receipt = raw.get("map_auction_dates_refresh")
+    if source.source_system == "torgi-russia.ru" and _scoped_identity(source, raw, 8):
+        blocked = field in (raw.get("date_conflicts") or []) or (
+            field == "auction_at" and raw.get("auction_at_applicable") is False
+        )
+        if blocked and not _newer_timing_proof(raw, field, value):
+            return None
     if (field == "auction_at" and isinstance(receipt, dict)
             and receipt.get("source_system") == source.source_system
             and receipt.get("external_id") == source.external_id

@@ -6,14 +6,19 @@ from typing import Any
 
 from bankrotai.connectors.base import AuctionConnector, ConnectorPage
 from bankrotai.scraper_contracts import TorgiRussiaSearchFilters
-from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS, TorgiRussiaClient
+from bankrotai.regions import region_code_from_cadastral_number, region_code_from_text
+from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS, TorgiRussiaClient, primary_cadastral_number
+from bankrotai.torgi_russia_detail_fields import is_public_offer
 
 
 
 class TorgiRussiaConnector(AuctionConnector):
     source_id = "torgi-russia.ru"
-    detail_enrichment_version = 7
-    compatible_detail_enrichment_versions = frozenset({7})
+    safe_for_reconciliation = False
+    # Revision 8 is for newly fetched observations. Keep v7 under the
+    # existing TTL to avoid a catalogue-wide burst of detail requests.
+    detail_enrichment_version = 8
+    compatible_detail_enrichment_versions = frozenset({7, 8})
     # Listing-page price/status/photo changes do not invalidate stable detail
     # fields such as address/cadastral/procedure data. This also prevents the
     # new Next.js transport shape from forcing a mass detail refetch.
@@ -26,7 +31,11 @@ class TorgiRussiaConnector(AuctionConnector):
         # advertising substantially more active real-estate lots. regions[]
         # uses the site's verified internal sequential filter IDs.
         self._region_ids = list(PUBLIC_REGION_FILTER_IDS)
-        self._previous_page_signature: tuple[int, frozenset[str]] | None = None
+        self._active_region: int | None = None
+        self._region_seen_ids: set[int | str] = set()
+        self._region_raw_count = 0
+        self._region_expected_total: int | None = None
+        self._region_started_on_first_page = False
 
     @staticmethod
     def _decode_cursor(cursor: str | None) -> tuple[int, int]:
@@ -59,20 +68,32 @@ class TorgiRussiaConnector(AuctionConnector):
         normalized = replace(normalized, page=page, region_id=region_id)
         lots, metadata = await asyncio.to_thread(self.client.search_lots, normalized)
 
-        page_ids = frozenset(lot.external_id for lot in lots)
-        signature = (region_id, page_ids)
-        repeated_page = (
-            bool(page_ids)
-            and self._previous_page_signature == signature
-        )
-        if repeated_page:
-            # The upstream returned the same nonempty page for a different
-            # cursor. Its regional inventory is unverified: pretending to
-            # finish it would allow a full sync to archive missing lots.
+        if self._active_region != region_id or page == 1:
+            self._active_region = region_id
+            self._region_seen_ids.clear()
+            self._region_raw_count = 0
+            self._region_expected_total = None
+            self._region_started_on_first_page = page == 1
+
+        page_ids = set(metadata.pop("catalogue_ids", [lot.external_id for lot in lots]))
+        if self._region_seen_ids & page_ids:
+            raise RuntimeError("Torgi Russia repeated pagination identity within a region")
+        self._region_seen_ids.update(page_ids)
+        self._region_raw_count += metadata.get("catalogue_rows", len(lots))
+        total = metadata.get("total")
+        if total is not None:
+            if self._region_expected_total is not None and self._region_expected_total != total:
+                raise RuntimeError("Torgi Russia regional count drifted; completeness unverified")
+            self._region_expected_total = total
+        if (
+            not metadata.get("has_more") and self._region_started_on_first_page
+            and self._region_expected_total is not None
+            and self._region_expected_total != self._region_raw_count
+        ):
             raise RuntimeError(
-                "Torgi Russia repeated pagination; refusing incomplete full reconciliation"
+                f"Torgi Russia regional catalogue is incomplete; region={region_id} "
+                f"advertised={self._region_expected_total} observed={self._region_raw_count}"
             )
-        self._previous_page_signature = signature
 
         if metadata.get("has_more"):
             next_cursor = f"region:{region_index}:{page + 1}"
@@ -98,8 +119,24 @@ class TorgiRussiaConnector(AuctionConnector):
         detail = self.client.parse_lot_page(html, page_url)
         if not detail.detail_identity_verified or detail.detail_external_id != lot.external_id:
             raise RuntimeError("Torgi Russia detail identity is unverified")
+        # Do not publish a synthetic joint location when this exact card
+        # supplies a single cadastre and an explicit address in different subjects.
+        if detail.address and len(detail.cadastral_numbers) == 1:
+            address_region = region_code_from_text(detail.address)
+            cadastre_region = region_code_from_cadastral_number(detail.cadastral_numbers[0])
+            if address_region and cadastre_region and address_region != cadastre_region:
+                raise ValueError("torgi_russia_exact_property_region_conflict")
         raw = dict(lot.raw_data or {})
+        listing_cadastres = raw.get("cadastral_numbers") or []
         raw.update(detail.as_dict())
+        cadastres = detail.cadastral_numbers or listing_cadastres
+        raw["cadastral_numbers"] = cadastres
+        raw["property_address_evidence"] = "exact_detail" if detail.address else (
+            "catalogue" if lot.address else "unobserved"
+        )
+        raw["property_cadastre_evidence"] = (
+            "exact_detail" if detail.cadastral_numbers else "catalogue" if cadastres else "unobserved"
+        )
         if detail.trade_form:
             raw["trade_form"] = detail.trade_form
             lot.auction_type = detail.trade_form[:100]
@@ -108,20 +145,23 @@ class TorgiRussiaConnector(AuctionConnector):
         lot.raw_data = raw
         lot.description = str(detail.description or lot.description)[:5000]
         lot.address = detail.address or lot.address
-        lot.cadastral_number = (
-            detail.cadastral_numbers[0]
-            if detail.cadastral_numbers
-            else lot.cadastral_number
-        )
+        lot.cadastral_number = primary_cadastral_number(cadastres)
         # A conflicting primary timeline must not silently fall back to
         # potentially older listing clocks.
         for field in ("application_start_at", "application_deadline", "auction_at"):
             value = None if field in detail.date_conflicts else getattr(detail, field) or getattr(lot, field)
             setattr(lot, field, value)
+        if is_public_offer(detail.trade_form, lot.auction_type, raw.get("trade_type"), raw.get("trade_form")):
+            lot.auction_at = None
+            raw["auction_at"] = None
+            raw["auction_at_applicable"] = False
         if (lot.application_start_at and lot.application_deadline
                 and lot.application_start_at > lot.application_deadline):
             lot.application_start_at = lot.application_deadline = None
             raw["application_start_at"] = raw["application_deadline"] = None
+            raw["date_conflicts"] = sorted(set(raw["date_conflicts"]) | {
+                "application_start_at", "application_deadline",
+            })
         if detail.auction_status not in {None, "", "unknown"}:
             lot.auction_status = detail.auction_status
         lot.procedure_number = detail.procedure_number or lot.procedure_number

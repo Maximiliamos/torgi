@@ -126,7 +126,11 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
         result.source_system == "vertrades.ru" and isinstance(exc, SourceSchemaError)
         and reason == "vertrades.ru: unrecognized explicit lot status"
     )
-    if not (isolated_content or price_disagreement or incomplete_offer or inactive_or_unpriced
+    conflicting_torgi_russia_location = (
+        result.source_system == "torgi-russia.ru" and type(exc) is ValueError
+        and reason == "torgi_russia_exact_property_region_conflict"
+    )
+    if not (isolated_content or conflicting_torgi_russia_location or price_disagreement or incomplete_offer or inactive_or_unpriced
             or conflicting_rus_on_price or unknown_vertrades_status):
         return False
     merge_page_quarantine(result, {

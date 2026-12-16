@@ -28,6 +28,10 @@ def without_failed_etp_details(lots: list[Any], source_system: str) -> list[Any]
     """A failed mandatory ETP card cannot refresh facts from its unproven listing."""
     from bankrotai.services.etp_incremental_specs import ADDITIONAL_ETP_SOURCE_IDS
     # NISTP already has an independent rejection stage with its own counters.
+    if source_system == "torgi-russia.ru":
+        # A real location contradiction is not the same as a temporary
+        # network failure, which may safely reuse prior exact detail fields.
+        return [lot for lot in lots if not (lot.raw_data or {}).get("detail_enrichment_quarantined")]
     if source_system not in ADDITIONAL_ETP_SOURCE_IDS or source_system == "nistp.ru":
         return lots
     return [lot for lot in lots if (lot.raw_data or {}).get("detail_enrichment_status") != "failed"]
