@@ -303,14 +303,6 @@ class BidExpertClient:
             numbers = extract_cadastral_numbers(title)
             price_node = card.select_one(".start-price")
             price = parse_money(price_node.get_text(" ", strip=True) if price_node else None)
-            if price is None:
-                money = re.search(
-                    r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|"
-                    r"\d{4,14}(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:\.|лей)?)",
-                    text,
-                    re.IGNORECASE,
-                )
-                price = parse_money(money.group(0)) if money else None
             deadline_node = card.select_one(".application-submit-end span")
             deadline = self._parse_moscow_datetime(deadline_node.get_text(" ", strip=True) if deadline_node else "")
             address = extract_address(title)
@@ -344,7 +336,11 @@ class BidExpertClient:
 
     @staticmethod
     def _parse_moscow_datetime(value: str) -> datetime | None:
-        match = re.search(r"(\d{2})-(\d{2})-(\d{4}),\s*(\d{2}):(\d{2})", value)
+        match = re.search(r"\b(\d{1,2})([-.])(\d{1,2})\2(\d{4})\s*,?\s*(\d{1,2}):(\d{2})\b", value)
         if not match:
             return None
-        return datetime(int(match.group(3)), int(match.group(2)), int(match.group(1)), int(match.group(4)), int(match.group(5)))
+        day, _, month, year, hour, minute = match.groups()
+        try:
+            return datetime(int(year), int(month), int(day), int(hour), int(minute))
+        except ValueError:
+            return None

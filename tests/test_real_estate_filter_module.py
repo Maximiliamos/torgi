@@ -57,3 +57,26 @@ def test_sale_with_occupants_is_kept_but_lease_transaction_is_excluded() -> None
     assert scrapers.is_sale_real_estate_lot(lot(title="Здание продается, участок находится в аренде"))
     assert not scrapers.is_sale_real_estate_lot(lot(description="Право на заключение договора аренды земельного участка"))
     assert not scrapers.is_sale_real_estate_lot(lot(description="Предоставление в аренду земельного участка"))
+
+
+def test_sale_with_rent_amount_is_not_a_rental_transaction():
+    assert scrapers.is_sale_real_estate_lot(lot(
+        title="Продаётся нежилое помещение", category="commercial",
+        description="Обременение: договор аренды, размер ежемесячной арендной платы 10 000 руб.",
+    ))
+    assert scrapers.is_sale_real_estate_lot(lot(
+        title="Помещение", category="commercial",
+        description="Размер арендной платы 20 000 руб.", raw_data={"typeTransaction": {"code": "SALE"}},
+    ))
+    assert not scrapers.is_sale_real_estate_lot(lot(
+        title="Земельный участок", description="Размер арендной платы 20 000 руб.",
+    ))
+    assert not scrapers.is_sale_real_estate_lot(lot(
+        title="Продажа права аренды земельного участка",
+        description="По действующему договору аренды размер арендной платы 20 000 руб.",
+    ))
+    assert not scrapers.is_sale_real_estate_lot(lot(
+        title="Продажа нежилого помещения", category="commercial",
+        raw_data={"raw": {"typeTransaction": {"code": "RENT"}}},
+        description="Действующий договор аренды",
+    ))

@@ -102,7 +102,12 @@ def resume_checkpoint_for_source(
             checkpoint = row.checkpoint_json if isinstance(row.checkpoint_json, dict) else {}
             if checkpoint.get("filter_signature") != expected_filter_signature:
                 continue
-            if fedresurs and row.status == "success":
+            if fedresurs and (
+                row.status == "success" or (
+                    row.status == "partial" and checkpoint.get("phase") == "complete_with_quarantine"
+                    and not checkpoint.get("resume_cursor")
+                )
+            ):
                 return None
             planned = fedresurs and row.status == "partial" and checkpoint.get("phase") == "continuation_required"
             classification = classify_source_error(row.error_message)

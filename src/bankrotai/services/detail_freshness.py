@@ -46,8 +46,13 @@ def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_r
     for field in ("application_start_at", "application_deadline", "auction_at"):
         setattr(lot, field, getattr(lot, field, None) or getattr(existing, field, None))
     for field in ("start_price", "current_price"):
-        if getattr(lot, field) is None:
-            setattr(lot, field, getattr(existing, field))
+        if getattr(lot, field) is not None:
+            continue
+        if (lot.source_system == "lot-online.ru" and field not in (
+            previous_raw.get("detail_observed_fields") or ()
+        )):
+            continue  # Legacy RAD copied the same unlabelled display amount into both fields.
+        setattr(lot, field, getattr(existing, field))
     lot.detail_level = "detail"
     lot.raw_data = {**previous_raw, **current_raw}
     if not current_raw.get("cadastral_numbers") and previous_raw.get("cadastral_numbers"):

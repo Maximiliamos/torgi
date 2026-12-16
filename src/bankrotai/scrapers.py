@@ -390,7 +390,7 @@ class TorgiGovClient:
 
         page = max(1, int(filters.page or 1))
         page_size = max(1, min(int(filters.page_size or 100), 100))
-        has_more = self._has_more(payload, page, page_size, len(lots), total)
+        has_more = self._has_more(payload, page, page_size, len(items), total)
         if skipped_without_id:
             warnings.append(f"{skipped_without_id} лотов пропущено: API не вернул стабильный ID.")
         if normalization_errors:
@@ -1610,27 +1610,32 @@ class ManualHtmlParser:
     def __init__(self, config: ParserConfig | None = None): 
         self.config = config or ParserConfig() 
  
-    def parse_file(self, file_path: str) -> list[ParsedLotData]: 
-        """Надёжное чтение с приоритетом Windows-1251""" 
-        encodings = ['cp1251', 'windows-1251', 'utf-8', 'latin1'] 
-        html = None 
-        
-        for enc in encodings: 
-            try: 
-                with open(file_path, "r", encoding=enc) as f: 
-                    html = f.read() 
-                logger.info(f"✅ Файл успешно прочитан в кодировке {enc}") 
-                break 
-            except UnicodeDecodeError: 
-                continue 
-        
-        if html is None: 
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f: 
-                html = f.read() 
-            logger.warning("⚠️ Файл прочитан с заменой символов (utf-8 errors=replace)") 
-        
-        return self.parse_html(html) 
- 
+    def parse_file(self, file_path: str) -> list[ParsedLotData]:
+        """Decode a saved page using BOM, a supported declaration, then UTF-8 and CP1251."""
+        data = Path(file_path).read_bytes()
+        if data.startswith(b"\xef\xbb\xbf"):
+            candidates = ("utf-8-sig",)
+        elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            candidates = ("utf-16",)
+        else:
+            meta = re.search(
+                rb"<meta\b[^>]*?charset\s*=\s*[\x22\x27\s]*([A-Za-z0-9_-]+)",
+                data[:8192], flags=re.I,
+            )
+            declaration = meta.group(1).decode("ascii").lower() if meta else ""
+            declared = {
+                "utf-8": "utf-8", "utf8": "utf-8", "windows-1251": "cp1251", "cp1251": "cp1251",
+            }.get(declaration)
+            candidates = tuple(dict.fromkeys(codec for codec in (declared, "utf-8", "cp1251") if codec))
+        for codec in candidates:
+            try:
+                html = data.decode(codec)
+            except UnicodeDecodeError:
+                continue
+            return self.parse_html(html)
+        logger.warning("HTML import could not decode the declared/expected encoding")
+        return self.parse_html(data.decode(candidates[0], errors="replace"))
+
     def parse_html(self, html: str) -> list[ParsedLotData]: 
         soup = BeautifulSoup(html, "lxml") 
  
@@ -2515,9 +2520,17 @@ class TBankrotClient:
         This method is deliberately not enabled as nationwide bulk enrichment: the
         source may require a paid/authenticated export for complete automated access.
         """
-        response = self.session.get(lot_url, timeout=self.timeout)
+        from bankrotai.tbankrot_detail import tbankrot_detail_id
+
+        requested = tbankrot_detail_id(lot_url)
+        if requested is None:
+            raise ValueError("TBankrot detail identity mismatch")
+        response = self.session.get(lot_url, timeout=self.timeout, allow_redirects=False)
         response.raise_for_status()
-        return self.parse_detail_html(response.text, response.url or lot_url)
+        final_url = response.url or lot_url
+        if 300 <= response.status_code < 400 or tbankrot_detail_id(final_url) != requested:
+            raise ValueError("TBankrot detail identity mismatch")
+        return self.parse_detail_html(response.text, final_url)
 
     @staticmethod
     def parse_detail_html(html: str, page_url: str) -> dict[str, Any]:

@@ -109,7 +109,7 @@ def test_bidexpert_isolates_adjacent_cards_and_builds_working_absolute_url() -> 
       <div class="bid-item">
         <a href="/bids/lot/?n=1121014">
           <div class="title">Нежилое помещение, кадастровый номер 50:46:0010101:10</div>
-          <div>4 250 000 ₽</div>
+          <div class="start-price">4 250 000 ₽</div>
         </a>
       </div>
     </div>

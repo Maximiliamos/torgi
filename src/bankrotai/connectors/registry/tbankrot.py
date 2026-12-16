@@ -7,13 +7,15 @@ from typing import Any
 from bankrotai.connectors.base import AuctionConnector, ConnectorPage
 from bankrotai.domain import NormalizedLot
 from bankrotai.scraper_contracts import TBankrotSearchFilters
+from bankrotai.tbankrot_detail import tbankrot_detail_id
 
 
 class TBankrotConnector(AuctionConnector):
     source_id = "tbankrot.ru"
     safe_for_reconciliation = False
     capabilities = frozenset({"search", "detail_enrichment"})
-    detail_enrichment_version = 6
+    detail_enrichment_version = 7
+    compatible_detail_enrichment_versions = frozenset({6, 7})
 
     def __init__(self) -> None:
         from bankrotai.scrapers import TBankrotClient
@@ -31,6 +33,10 @@ class TBankrotConnector(AuctionConnector):
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
         """Fill missing source-backed fields without requiring every listing to hit detail."""
+        if lot.lot_url:
+            url_id = tbankrot_detail_id(lot.lot_url)
+            if url_id is None or lot.external_id != f"tbankrot:{url_id}":
+                raise ValueError("TBankrot detail identity mismatch")
         raw = lot.raw_data if isinstance(lot.raw_data, dict) else {}
         listing_complete = (
             lot.start_price is not None
@@ -52,7 +58,7 @@ class TBankrotConnector(AuctionConnector):
             return lot
 
         fields = await asyncio.to_thread(self.client.fetch_detail_fields, lot.lot_url)
-        if not fields.get("detail_identity_verified"):
+        if fields.get("detail_identity_verified") is not True or fields.get("detail_external_id") != lot.external_id:
             raise ValueError("TBankrot detail lacks independent exact-lot identity")
         if fields.get("detail_identity_verified"):
             from bankrotai.logic import classify_category
@@ -61,10 +67,11 @@ class TBankrotConnector(AuctionConnector):
             lot.address = fields.get("address") or lot.address
             numbers = fields.get("cadastral_numbers") or []
             if numbers:
-                lot.cadastral_number = numbers[0]
+                lot.cadastral_number = numbers[0] if len(numbers) == 1 else None
                 raw["cadastral_numbers"] = numbers
             lot.category = classify_category(lot.title, lot.description)
             raw["detail_identity_verified"] = True
+            raw["detail_external_id"] = fields["detail_external_id"]
         if fields.get("start_price") is not None:
             lot.start_price = fields["start_price"]
         if fields.get("current_price") is not None:

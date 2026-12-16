@@ -87,8 +87,8 @@ def test_parses_listing_card_into_normalized_lot() -> None:
     assert lot.source_system == "lot-online.ru"
     assert lot.region_slug == "76"
     assert lot.region_name == "Ярославская область"
-    assert lot.start_price == 7_090_000
-    assert lot.current_price == 7_090_000
+    assert lot.start_price is None and lot.current_price is None
+    assert lot.raw_data["listing_display_price"] == 7_090_000
     assert lot.auction_status == "active"
     assert lot.procedure_number == "РАД-453717"
     assert lot.cadastral_number == "76:23:010101:42"

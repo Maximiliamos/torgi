@@ -12,6 +12,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
@@ -19,6 +20,7 @@ from uuid import UUID
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.base import AuctionConnector, ConnectorHealth, ConnectorPage
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_area, extract_cadastral_numbers
@@ -30,6 +32,30 @@ from bankrotai.regions import REGIONS_BY_CODE
 
 class FedresursPublicError(RuntimeError):
     pass
+
+
+class FedresursLotContentError(FedresursPublicError):
+    """One row is unusable; pagination and identifier errors remain structural."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+_CLOCK_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+    r"(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+
+
+def _clock(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not _CLOCK_RE.fullmatch(value.strip()):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return to_moscow_datetime(parsed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +75,7 @@ class FedresursBiddingsFilters:
         if self.region_code and not re.fullmatch(r"\d{1,3}", self.region_code):
             raise ValueError("Fedresurs region_code must be a region code")
         for value in (self.price_min, self.price_max):
-            if value is not None and (not math.isfinite(value) or value < 0):
+            if value is not None and (isinstance(value, bool) or not math.isfinite(value) or value < 0):
                 raise ValueError("Invalid Fedresurs price")
         if self.price_min is not None and self.price_max is not None and self.price_min > self.price_max:
             raise ValueError("Fedresurs price_min must not exceed price_max")
@@ -60,7 +86,11 @@ class FedresursBiddingsFilters:
         if parsed.scheme != "https" or parsed.hostname not in {"fedresurs.ru", "www.fedresurs.ru"} or parsed.path.rstrip("/") != "/biddings":
             raise ValueError("Expected an HTTPS fedresurs.ru/biddings URL")
         values = {key: items[-1] for key, items in parse_qs(parsed.query).items()}
-        price = json.loads(values.get("price", "null")) or {}
+        price = json.loads(values.get("price", "null"))
+        if price is None:
+            price = {}
+        if not isinstance(price, dict) or any(isinstance(price.get(key), bool) for key in ("begin", "end")):
+            raise ValueError("Invalid Fedresurs price")
         return cls(
             region_code=values.get("regionNumber") if values.get("regionNumber") not in {None, "all", "null"} else None,
             search_text=values.get("searchString", ""),
@@ -252,7 +282,7 @@ class FedresursBiddingsConnector(AuctionConnector):
             raise FedresursPublicError("Fedresurs lot has no stable positive lot number")
         description = BeautifulSoup(str(lot.get("tradeObject") or ""), "html.parser").get_text(" ", strip=True)
         if not description:
-            raise FedresursPublicError("Fedresurs lot has no property description")
+            raise FedresursLotContentError("fedresurs_missing_description", "Fedresurs lot has no property description")
         title = re.sub(r"\s+", " ", description)[:500]
         cadastres = extract_cadastral_numbers(description)
         # Avoid storing private identifiers unrelated to the offered property.
@@ -264,12 +294,14 @@ class FedresursBiddingsConnector(AuctionConnector):
         status = (lot.get("status") or bidding.get("status") or card.get("status") or {}).get("code", "")
         state = {"BiddingDeclared": "scheduled", "ApplicationSessionStarted": "active", "BiddingStarted": "active", "BiddingCompleted": "closed", "BiddingCancelled": "cancelled", "BiddingFailed": "failed", "Finished": "closed", "BiddingFail": "failed", "BiddingCanceled": "cancelled"}.get(status, "unknown")
         start = lot.get("startPrice")
+        if isinstance(start, bool):
+            raise FedresursLotContentError("fedresurs_invalid_start_price", "Invalid Fedresurs lot price")
         try:
             price = float(start) if start is not None else None
         except (ValueError, TypeError) as exc:
-            raise FedresursPublicError("Invalid Fedresurs lot price") from exc
+            raise FedresursLotContentError("fedresurs_invalid_start_price", "Invalid Fedresurs lot price") from exc
         if price is not None and (not math.isfinite(price) or price < 0):
-            raise FedresursPublicError("Invalid Fedresurs lot price")
+            raise FedresursLotContentError("fedresurs_invalid_start_price", "Invalid Fedresurs lot price")
         period, bidding_period = card.get("applicationPeriod") or {}, card.get("biddingPeriod") or {}
         message = card.get("message") or {}
         auction_type = (card.get("type") or {}).get("code") or {
@@ -279,18 +311,34 @@ class FedresursBiddingsConnector(AuctionConnector):
         }.get(str(bidding.get("type") or ""))
         # The observed public-offer priceReduction is prose, not a verified
         # machine-readable schedule. Never invent a current price from it.
-        current_price = price if state == "scheduled" else None
-        if auction_type in {"OpenAuction", "CloseAuction", "OpenConcours", "CloseConcours"} and state == "active" and status == "ApplicationSessionStarted":
-            current_price = price
+        public_offer = auction_type in {"PublicOffer", "ClosePublicOffer"}
+        standard_bidding = auction_type in {"OpenAuction", "CloseAuction", "OpenConcours", "CloseConcours"}
+        current_price = price if standard_bidding and (
+            state == "scheduled" or (state == "active" and status == "ApplicationSessionStarted")
+        ) else None
         raw["current_price_evidence"] = "initial_before_bidding" if current_price is not None else "unverified"
         if lot.get("currentPrice") is not None:
             try:
-                observed = float(lot["currentPrice"])
-                if math.isfinite(observed) and observed > 0:
-                    current_price = observed
-                    raw["current_price_evidence"] = "explicit_lot_field"
+                value = lot["currentPrice"]
+                if isinstance(value, bool):
+                    raise ValueError("Unexpected boolean price")
+                observed = float(value)
+                if not math.isfinite(observed) or observed <= 0:
+                    raise ValueError("Invalid current price")
+                current_price = observed
+                raw["current_price_evidence"] = "explicit_lot_field"
             except (TypeError, ValueError):
-                pass
+                # An explicit but unusable current-price field does not
+                # authorize substituting the initial amount.
+                current_price = None
+                raw["current_price_evidence"] = "invalid_lot_field"
+        application_start = _clock(period.get("startDate"))
+        application_deadline = _clock(period.get("endDate"))
+        if application_start and application_deadline and application_start > application_deadline:
+            application_start = application_deadline = None
+            raw["date_conflicts"] = ["application_start_at", "application_deadline"]
+        if public_offer:
+            raw["auction_at_applicable"] = False
         category = classify_category(title, description)
         if category == "other" and category_titles:
             category = classify_category(" ".join(category_titles), "")
@@ -298,7 +346,7 @@ class FedresursBiddingsConnector(AuctionConnector):
             external_id=f"{guid}:{number}", source="fedresurs", source_system="fedresurs.ru",
             title=title, description=description[:5000], category=category,
             region_slug=None, region_name=None, address=extract_property_address(description),
-            cadastral_number=cadastres[0] if cadastres else None, vin=None, area=extract_area(description),
+            cadastral_number=cadastres[0] if len(cadastres) == 1 else None, vin=None, area=extract_area(description),
             start_price=price, current_price=current_price, auction_status=state,
             lot_url=f"https://fedresurs.ru/biddings/{guid}", source_url=f"https://fedresurs.ru/biddings/{guid}",
             detail_level="public_api_lot", raw_data=raw,
@@ -309,9 +357,9 @@ class FedresursBiddingsConnector(AuctionConnector):
             organizer_name=(card.get("organizer") or {}).get("name"),
             auction_manager_name=(card.get("arbitrManager") or {}).get("name"),
             bankruptcy_case_number=(card.get("legalCase") or {}).get("number"),
-            application_start_at=_to_datetime(period.get("startDate")),
-            application_deadline=_to_datetime(period.get("endDate")),
-            auction_at=_to_datetime(bidding_period.get("startDate")),
+            application_start_at=application_start,
+            application_deadline=application_deadline,
+            auction_at=None if public_offer else _clock(bidding_period.get("startDate")),
             deposit_percent=lot.get("advancePercent"), auction_step_percent=lot.get("stepPricePercent"),
             auction_step_amount=lot.get("stepPrice"), auction_type=auction_type,
         )

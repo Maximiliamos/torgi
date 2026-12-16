@@ -17,7 +17,7 @@ import requests
 from bankrotai.connectors.base import ConnectorPage
 from bankrotai.connectors.registry.etp_incremental import PROPERTY_CATEGORIES, _property_ready
 from bankrotai.connectors.registry.mets_public import (
-    BASE, MetsEvidenceError, MetsPublicPilot, parse_mets_lot,
+    BASE, METS_AUCTION_DATES_CONTRACT_VERSION, MetsEvidenceError, MetsPublicPilot, parse_mets_lot,
 )
 from bankrotai.services.etp_mets_full_catalogue import (
     MAX_SCAN_PAGES, MetsCatalogueScanError, _parse_page, _request_page,
@@ -124,10 +124,11 @@ class MetsSourceCrawler:
 
     def _can_reuse_detail(self, item) -> bool:
         external_id, catalogue_price, catalogue_status, title = item
-        if (self._detail_cache.get(external_id) or {}).get("auction_dates_contract_version") != 1:
+        snapshot = self._detail_cache.get(external_id)
+        if not snapshot or snapshot.get("auction_dates_contract_version") != METS_AUCTION_DATES_CONTRACT_VERSION:
             return False
         return snapshot_reusable(
-            self._detail_cache.get(external_id),
+            snapshot,
             expected_price=catalogue_price,
             expected_status=self._expected_status(catalogue_status),
             expected_title=title,

@@ -415,6 +415,7 @@ class NationwideIngestionService:
             if spec.reconcile_missing and not connector.safe_for_reconciliation:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
+            source_cycle_quarantined = 0
             for _page_number in range(1, page_limit + 1):
                 page = await self._await_with_lease_heartbeat(
                     run_id,
@@ -450,6 +451,8 @@ class NationwideIngestionService:
                     group = str(category_group)
                     result.category_pages[group] = result.category_pages.get(group, 0) + 1
                 merge_page_quarantine(result, page.metadata)
+                if spec.source_id == "fedresurs.ru":
+                    source_cycle_quarantined = int(page.metadata.get("cycle_quarantined_lots") or 0)
                 mark_reused_rows(self.session_factory, run_id, result, page.metadata)
                 await self._persist_page(
                     run_id, result, page.items, connector=connector,
@@ -479,11 +482,12 @@ class NationwideIngestionService:
                 result.complete_source_run = False
                 if spec.require_source_end and not result.catalogue_end_reached:
                     raise RuntimeError("operator source page limit exhausted before last page")
-                if result.quarantined_records:
+                quarantined = max(result.quarantined_records, source_cycle_quarantined)
+                if quarantined:
                     result.status = "partial"
                     result.phase = "complete_with_quarantine"
                     result.error = (
-                        f"source completed with {result.quarantined_records} "
+                        f"source completed with {quarantined} "
                         "quarantined malformed record(s); archival forbidden"
                     )
                 else:

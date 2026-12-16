@@ -89,8 +89,9 @@ class TorgiGovConnector(AuctionConnector):
             first_results = self._run_jobs(normalized, first_jobs)
             remaining: list[tuple[str, str, int]] = []
             for job, (_lots, metadata) in zip(first_jobs, first_results, strict=True):
-                total_pages = max(1, int(metadata.get("total_pages") or 1))
-                remaining.extend((job[0], job[1], page) for page in range(2, total_pages + 1))
+                total_pages = metadata.get("total_pages")
+                if total_pages is not None:
+                    remaining.extend((job[0], job[1], page) for page in range(2, max(1, int(total_pages)) + 1))
             self._page_jobs = remaining
             self._total_pages = len(first_jobs) + len(remaining)
             jobs, results = first_jobs, first_results
@@ -108,7 +109,18 @@ class TorgiGovConnector(AuctionConnector):
         category_pages: dict[str, int] = {}
         request_ms = json_decode_ms = normalize_ms = 0.0
         response_bytes = http_requests = 0
-        for (group, _category, _page), (lots, metadata) in zip(jobs, results, strict=True):
+        for (group, category, requested_page), (lots, metadata) in zip(jobs, results, strict=True):
+            observed_page = metadata.get("page_number")
+            if observed_page is not None and int(observed_page) != requested_page - 1:
+                raise RuntimeError(
+                    f"GIS returned the wrong page for category {category}: "
+                    f"requested={requested_page} observed_zero_based={observed_page}"
+                )
+            if metadata.get("has_more") is True:
+                candidate = (group, category, requested_page + 1)
+                if candidate not in self._page_jobs and candidate not in jobs:
+                    self._page_jobs.append(candidate)
+                    self._total_pages += 1
             category_pages[group] = category_pages.get(group, 0) + 1
             for lot in lots:
                 if lot.external_id not in seen:

@@ -1,8 +1,11 @@
 """Roseltorg sale cards. Scope facts to the numbered lot, outside recommendations."""
+from collections.abc import Iterator
 from datetime import datetime
 import hashlib
 import re
 from urllib.parse import parse_qs, urlsplit
+
+from bs4 import Tag
 
 from bankrotai.connectors.etp_sources.common import SourceSchemaError, _category, _clean, _parse_soup
 from bankrotai.domain import NormalizedLot
@@ -10,6 +13,32 @@ from bankrotai.domain import NormalizedLot
 
 def _text(node):
     return _clean(node.get_text(" ", strip=True)) if node else ""
+
+
+def _primary_date_rows(scope: Tag) -> Iterator[tuple[Tag, Tag]]:
+    """Read the lot's date block, including its sibling layout on the provider."""
+    foreign_region = re.compile(r"(?:^|[-_])(?:recommend\w*|related\w*|card-lot|lot-card)(?:$|[-_])", re.I)
+    parent = scope.parent
+    if not isinstance(parent, Tag):
+        return
+    for node in parent.select(".data-table__title"):
+        row = node.parent.parent if node.parent is not None else None
+        if not isinstance(row, Tag):
+            continue
+        # Allow the sibling timeline but never enter the identity boundary of
+        # another card, recommendations, sidebars, or page chrome.
+        for owner in (row, *row.parents):
+            if owner is parent or owner is scope:
+                yield node, row
+                break
+            if (
+                owner.name in {"aside", "nav", "footer", "header", "noindex"}
+                or owner.has_attr("data-feature-favorite-lots-procedure-number")
+                or "lot__content" in owner.get("class", [])
+                or any(foreign_region.search(name) for name in owner.get("class", []))
+                or owner.select_one("[data-feature-favorite-lots-procedure-number]")
+            ):
+                break
 
 
 def has_next(content, page):
@@ -66,14 +95,15 @@ def parse_roseltorg(profile, content, url, external_id):
               "дата и время окончания приема заявок": "end",
               "дата и время окончания подачи заявок": "end",
               "проведение торгов": "auction"}
-    for node in soup.select(".data-table__title"):
+    for node, row in _primary_date_rows(scope):
         name = _text(node).casefold().replace("ё", "е")
         label = labels.get(name)
-        if name == "прием заявок" and _text(node.parent.parent.select_one(".data-table__info")).startswith("до "):
+        value = _text(row.select_one(".data-table__info"))
+        if name == "прием заявок" and value.startswith("до "):
             label = "end"
         if not label:
             continue
-        value = _text(node.parent.parent.select_one(".data-table__info")).removeprefix("до ")
+        value = value.removeprefix("до ")
         if label in dates or not re.fullmatch(r"\d\d\.\d\d\.\d\d \d\d:\d\d \(МСК\)", value):
             raise SourceSchemaError("Ambiguous Roseltorg clock")
         dates[label] = datetime.strptime(value, "%d.%m.%y %H:%M (МСК)")
@@ -85,7 +115,7 @@ def parse_roseltorg(profile, content, url, external_id):
         source="roseltorg", source_system=profile.source_id, external_id=external_id,
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),
         region_slug=None, region_name=None, address=address.group(1).strip() if address else None,
-        cadastral_number=cadastres[0] if cadastres else None, vin=None, area=None,
+        cadastral_number=cadastres[0] if len(cadastres) == 1 else None, vin=None, area=None,
         start_price=price, current_price=None, auction_status="active", detail_level="detail",
         application_start_at=dates.get("start"), application_deadline=dates["end"], auction_at=dates.get("auction"),
         auction_timezone="Europe/Moscow", auction_type="RENT" if rental else _text(scope.select_one(".lot-sidebar__desc")),

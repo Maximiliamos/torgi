@@ -24,18 +24,29 @@ ACTIVE_DETAIL_MARKERS = (
 )
 
 
+def tbankrot_detail_id(url: str) -> str | None:
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc not in {"tbankrot.ru", "www.tbankrot.ru"}
+            or parsed.path.rstrip("/") != "/item"):
+        return None
+    values = parse_qs(parsed.query, keep_blank_values=True).get("id", [])
+    return values[0] if len(values) == 1 and re.fullmatch(r"[0-9]+", values[0]) else None
+
+
 def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
     soup = BeautifulSoup(html, "html.parser")
     panel = soup.select_one("#lot_info")
     identity_verified = False
+    observed_id = None
     title = description = address = None
     cadastral_numbers: list[str] = []
     if panel is not None:
-        requested = parse_qs(urlsplit(page_url).query).get("id", [None])[0]
+        requested = tbankrot_detail_id(page_url)
         observed = panel.get("data-id") or panel.get("data-rel")
         if not requested or str(observed) != requested:
             raise ValueError("TBankrot detail identity mismatch")
         identity_verified = True
+        observed_id = f"tbankrot:{requested}"
         heading = soup.select_one(".lot_head h1")
         title = re.sub(r"^Торги\s*№\s*\d+\s*[-–—]\s*", "", heading.get_text(" ", strip=True)) if heading else None
         text_node = panel.select_one(".lot_text")
@@ -45,7 +56,13 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
         from bankrotai.extractors import extract_cadastral_numbers
         cadastral_numbers = extract_cadastral_numbers(description or "")
         soup = panel
-    page_text = soup.get_text(" ", strip=True).casefold()
+    # A property description can quote an earlier attempt. It is not a
+    # current lifecycle status or source of auction timestamps.
+    structured = BeautifulSoup(str(soup), "html.parser")
+    for node in structured.select(".lot_text, .recommendations, .related_lots"):
+        node.decompose()
+    status_node = structured.select_one(".lot_status, .lot-status, [data-lot-status]")
+    page_text = (status_node or structured).get_text(" ", strip=True).casefold()
     if "торги приостановлены" in page_text:
         auction_status = "paused"
     elif any(token in page_text for token in ENDED_DETAIL_MARKERS):
@@ -93,18 +110,18 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
                 image_urls.append(url)
 
     def labelled_datetime(*labels: str) -> datetime | None:
-        text_value = soup.get_text(" ", strip=True)
+        text_value = structured.get_text(" ", strip=True)
         joined = "|".join(re.escape(label) for label in labels)
         match = re.search(
             rf"(?:{joined})\s*[:\-]?\s*(\d{{1,2}}\.\d{{1,2}}\.\d{{2,4}})"
-            r"(?:\s+(?:в\s*)?(\d{1,2}:\d{2}))?",
+            r"\s+(?:в\s*)?(\d{1,2}:\d{2})\b",
             text_value,
             re.IGNORECASE,
         )
         if not match:
             return None
         raw_date = match.group(1)
-        raw_time = match.group(2) or "00:00"
+        raw_time = match.group(2)
         for fmt in ("%d.%m.%y %H:%M", "%d.%m.%Y %H:%M"):
             try:
                 return datetime.strptime(f"{raw_date} {raw_time}", fmt)
@@ -114,6 +131,7 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
 
     return {
         "detail_identity_verified": identity_verified,
+        "detail_external_id": observed_id,
         "title": title,
         "description": description,
         "address": address,

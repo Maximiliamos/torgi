@@ -6,13 +6,6 @@ import re
 def _status(value: str) -> str:
     """Map explicit public-auction states without guessing intermediate stages."""
     lowered = re.sub(r"\s+", " ", value.replace("\xa0", " ")).strip().lower()
-    if re.search(
-        r"(?:при[её]м\s+заявок\s+заверш|заверш[её]н\s+при[её]м\s+заявок)",
-        lowered,
-    ):
-        return "unknown"
-    if "приостанов" in lowered:
-        return "paused"
     closed_markers = (
         "торги отменен",
         "торги отменён",
@@ -23,6 +16,15 @@ def _status(value: str) -> str:
     )
     if any(marker in lowered for marker in closed_markers):
         return "closed"
+    if "приостанов" in lowered:
+        return "paused"
+    if re.search(
+        r"(?:при[её]м\s+заявок\s+(?:заверш|окончен|прекращ|закрыт|не\s+(?:вед[её]тся|ид[её]т))"
+        r"|(?:заверш[её]н|окончен|прекращ[её]н|закрыт)\s+при[её]м\s+заявок"
+        r"|заявки\s+не\s+принимаются)",
+        lowered,
+    ):
+        return "unknown"
     scheduled_markers = (
         "торги объявлен",
         "статус торгов объявлен",
@@ -33,6 +35,8 @@ def _status(value: str) -> str:
         "ожидается начало приёма заявок",
     )
     if any(marker in lowered for marker in scheduled_markers):
+        return "scheduled"
+    if re.search(r"при[её]м\s+заявок\s+(?:ещ[её]\s+)?не\s+нача", lowered):
         return "scheduled"
     if (
         re.search(r"при[её]м\s+заявок(?!\s+заверш)", lowered)

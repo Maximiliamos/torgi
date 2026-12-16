@@ -115,22 +115,42 @@ def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:
         r"(?:право\s+(?:на\s+)?заключени[ея]\s+договора\s+аренды|"
         r"(?:предоставлен\w*|передач\w*)\s+в\s+аренду|"
         r"(?:вид\s+торгов|предмет\s+аукциона)\s*[:–—-]\s*аренд|"
-        r"к\s+аренде\s+предлага|размер[^.]{0,100}\s+арендн\w*\s+плат)",
+        r"к\s+аренде\s+предлага)",
         text, re.IGNORECASE,
     )
     from bankrotai.services.asset_category import primary_object_title
 
+    # An amount in a registered lease is often an encumbrance, not the
+    # transaction being sold. For unlabelled notices, keep the conservative
+    # rental-price inference unless ownership sale or existing lease evidence
+    # is explicit. Structured and explicit lease transactions still win.
+    rent_price = re.search(r"размер[^.]{0,100}\s+арендн\w*\s+плат", text, re.I)
+    primary_title = primary_object_title(lot.title or "")
+    sale_title = re.search(
+        r"\b(?:прода[еёю]тся|продажа|купл[ия][ -]продаж[аи])\b", primary_title, re.I,
+    )
+    lease_encumbrance = re.search(
+        r"\bобременени\w*\s*[:–—-]?\s*(?:договор\s+)?аренд",
+        lot.description or "", re.I,
+    )
+    explicit_sale = any(
+        str((value.get("code") if isinstance(value, dict) else value) or "").strip().upper() == "SALE"
+        for value in (raw.get("typeTransaction"), original.get("typeTransaction"))
+    )
     title_is_lease = re.match(
         r"\s*(?:аренда|арендный|субаренда|(?:продажа\s+)?прав[оа]\s+аренды)\b",
-        primary_object_title(lot.title or ""), re.IGNORECASE,
+        primary_title, re.IGNORECASE,
     )
     share_is_lease = re.match(
         r"\s*(?:продажа\s+)?(?:\d+\s*/\s*\d+\s*)?дол(?:я|и|ю|ей|е)\s+"
         r"(?:\d+\s*/\s*\d+\s*)?(?:в\s+)?прав[оеа]\s+аренды\b",
-        primary_object_title(lot.title or ""), re.IGNORECASE,
+        primary_title, re.IGNORECASE,
     )
     ownership_allowed = (
         getattr(lot, "source_system", None) == "fedresurs.ru"
         or not has_disallowed_real_estate_terms(text)
     )
-    return not lease_transaction and not title_is_lease and not share_is_lease and ownership_allowed
+    return (
+        not lease_transaction and not title_is_lease and not share_is_lease
+        and not (rent_price and not (explicit_sale or sale_title or lease_encumbrance)) and ownership_allowed
+    )

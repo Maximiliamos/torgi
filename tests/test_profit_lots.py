@@ -75,3 +75,31 @@ def test_overlap_preserves_explicit_application_window_without_price_projection(
     assert item.raw_data["schedule_overlap"]
     assert not item.public_offer_schedule and item.current_price is None
     assert item.application_deadline.isoformat() == "2027-01-27T14:00:00"
+
+
+@pytest.mark.parametrize("internal_gap", [False, True])
+def test_gap_preserves_verified_window_without_showing_unproven_schedule(monkeypatch, internal_gap):
+    html = fixture("otpp")
+    if internal_gap:
+        html = html.replace(
+            "<td>27.01.2027 14:00:00</td>",
+            "<td>19.01.2027 09:00:00</td><td>222 750.00</td><td>10 000.00</td></tr>"
+            "<tr><td>2</td><td>20.01.2027 09:00:00</td><td>27.01.2027 14:00:00</td>",
+        )
+    else:
+        html = html.replace("<td>14.12.2026 14:00:00</td>", "<td>22.12.2026 14:00:00</td>")
+    item = fetch(monkeypatch, html, "otpp")
+    assert item.raw_data["schedule_gap"]
+    assert not item.raw_data["schedule_overlap"]
+    assert item.application_start_at.isoformat() == "2026-12-14T14:00:00"
+    assert item.application_deadline.isoformat() == "2027-01-27T14:00:00"
+    assert item.public_offer_schedule is None
+    assert item.current_price is None
+    assert item.next_interval_price is None
+
+
+def test_multi_asset_card_does_not_nominate_first_cadastre(monkeypatch):
+    html = fixture().replace("26:02:130409:269", "26:02:130409:269; 26:02:130409:270")
+    item = fetch(monkeypatch, html)
+    assert item.cadastral_number is None
+    assert item.raw_data["cadastral_numbers"] == ["26:02:130409:269", "26:02:130409:270"]

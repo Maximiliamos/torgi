@@ -1,6 +1,7 @@
 """Resumable, non-reconciling public Fedresurs regional catalogue traversal."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import re
 import time
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from bankrotai.connectors.base import ConnectorPage
-from bankrotai.connectors.registry.fedresurs_public import FedresursPublicError
+from bankrotai.connectors.registry.fedresurs_public import FedresursLotContentError, FedresursPublicError
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 from bankrotai.services.incremental_detail_cache import catalogue_fingerprint
@@ -28,7 +29,7 @@ ACTIVE = {"onlyAvailableToParticipate": "true"}
 # Old slices were collected while shares/heritage could be excluded. Replay
 # them under the current property policy instead of certifying partial coverage.
 # Eligibility/normalization changes must advance this semantic checkpoint version.
-CHECKPOINT_VERSION = 5
+CHECKPOINT_VERSION = 6
 
 
 def _guid(row: dict[str, Any]) -> str:
@@ -54,6 +55,7 @@ class CrawlState:
     resume_digest: str | None = None
     expected_cursor: str | None = None
     completed_procedures: int = 0
+    quarantined_lots: int = 0
     region_counts: dict[str, int] = field(default_factory=dict)
     seen_procedures: dict[str, str] = field(default_factory=dict)
 
@@ -179,6 +181,9 @@ def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -
         index, offset = _cursor(cursor)
         witness = {_guid({"guid": value}) for value in checkpoint["witnesses"]}
         completed = checkpoint["completed_procedures"]
+        quarantined = checkpoint.get("quarantined_lots", 0)
+        if type(quarantined) is not int or quarantined < 0:
+            return None
         counts = checkpoint["region_counts"]
         seen = checkpoint.get("seen_procedures", {})
         if not isinstance(seen, dict) or any(
@@ -199,6 +204,7 @@ def restore(connector: FedresursBiddingsConnector, checkpoint: dict[str, Any]) -
         return None
     state.witnesses, state.completed_procedures, state.region_counts = witness, completed, counts
     state.seen_procedures = dict(seen)
+    state.quarantined_lots = quarantined
     state.resume_digest = digest if offset else None
     state.expected_cursor = cursor
     state.rows = None
@@ -260,6 +266,9 @@ def search_batch(
     items: list[NormalizedLot] = []
     detail_attempts = 0
     repeated = 0
+    rejected = Counter()
+    samples: list[dict[str, str]] = []
+    catalogue_lots = 0
     for bidding in selected:
         guid = _guid(bidding)
         fingerprint = catalogue_fingerprint({key: bidding.get(key) for key in ("guid", "number", "type", "status", "dateStart", "dateFinish", "dateCreate")})
@@ -268,15 +277,28 @@ def search_batch(
             repeated += 1
             continue
         lots = list(individual_rows(connector, guid))
-        prelim = [connector._normalize(guid, bidding, {}, lot) for lot in lots]
-        if any(is_sale_real_estate_lot(lot) for lot in prelim):
+        catalogue_lots += len(lots)
+        prelim = []
+        for row in lots:
+            try:
+                prelim.append((row, connector._normalize(guid, bidding, {}, row)))
+            except FedresursLotContentError as exc:
+                rejected[exc.code] += 1
+                if len(samples) < 20:
+                    identity = f"{guid}:{row['number']}"
+                    samples.append({
+                        "external_id": identity, "reason": exc.code,
+                        "record_sha256": _digest([identity, exc.code]),
+                    })
+        if any(is_sale_real_estate_lot(lot) for _, lot in prelim):
             card = connector._get(f"biddings/{guid}")
-            items.extend(connector._normalize(guid, bidding, card, lot) for lot in lots)
+            items.extend(connector._normalize(guid, bidding, card, row) for row, _ in prelim)
             detail_attempts += 1
         else:
-            items.extend(prelim)
+            items.extend(lot for _, lot in prelim)
         state.witnesses.discard(guid)
         state.seen_procedures[guid] = fingerprint
+    state.quarantined_lots += sum(rejected.values())
     offset += len(selected)
     next_cursor: str | None = f"r:{index}:{offset}"
     if offset == len(rows):
@@ -292,6 +314,7 @@ def search_batch(
         checkpoint = {"version": CHECKPOINT_VERSION, "scope": state.scope, "regions_digest": _digest(state.regions),
                       "next_cursor": next_cursor, "manifest_digest": state.manifest_digest if next_offset else None,
                       "witnesses": sorted(state.witnesses), "completed_procedures": state.completed_procedures,
+                      "quarantined_lots": state.quarantined_lots,
                       "region_counts": dict(state.region_counts),
                       "seen_procedures": dict(state.seen_procedures)}
     state.expected_cursor = next_cursor
@@ -299,7 +322,9 @@ def search_batch(
         "current_category": f"region:{code}" if code else "nationwide",
         "progress_current": state.completed_procedures + (offset if state.rows is not None else 0),
         "progress_total": len(rows) if state.scope == "nationwide_uncapped" else None,
-        "catalogue_lots": len(items), "detail_attempts": detail_attempts,
+        "catalogue_lots": catalogue_lots, "detail_attempts": detail_attempts,
+        "quarantined_records": sum(rejected.values()), "quarantine_reasons": dict(rejected),
+        "quarantine_samples": samples, "cycle_quarantined_lots": state.quarantined_lots,
         "verified_property_lots": sum(is_sale_real_estate_lot(lot) for lot in items),
         "has_more": next_cursor is not None, "next_cursor": next_cursor,
         "complete_source_inventory": False, "archival_enabled": False,

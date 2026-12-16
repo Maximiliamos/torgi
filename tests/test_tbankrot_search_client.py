@@ -276,6 +276,7 @@ def test_tbankrot_enrichment_repairs_missing_detail_fields(monkeypatch) -> None:
     connector = TBankrotConnector()
     monkeypatch.setattr(connector.client, "fetch_detail_fields", lambda _url: {
         "detail_identity_verified": True,
+        "detail_external_id": "tbankrot:7896849",
         "start_price": 3_500_000,
         "current_price": 3_342_780,
         "application_deadline": datetime(2026, 10, 20, 18, 0),
@@ -324,6 +325,7 @@ def test_tbankrot_enrichment_fetches_detail_when_only_auction_date_is_missing(mo
     monkeypatch.setattr(connector.client, "fetch_detail_fields", lambda url: (
         calls.append(url) or {
             "detail_identity_verified": True,
+            "detail_external_id": "tbankrot:7896849",
             "start_price": 3_500_000,
             "current_price": 3_342_780,
             "application_deadline": datetime(2026, 10, 20, 18, 0),
@@ -362,7 +364,7 @@ def test_tbankrot_enrichment_fetches_detail_when_only_auction_date_is_missing(mo
     assert calls == ["https://tbankrot.ru/item?id=7896849"]
     assert enriched.auction_at == datetime(2026, 10, 23, 10, 0)
     assert enriched.start_price == 3_500_000
-    assert enriched.raw_data["detail_enrichment_version"] == 6
+    assert enriched.raw_data["detail_enrichment_version"] == 7
 
 
 def test_tbankrot_address_stops_before_encumbrance_metadata() -> None:

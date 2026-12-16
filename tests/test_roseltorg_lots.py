@@ -50,6 +50,25 @@ def test_bad_proof_rejected(monkeypatch, old, new):
         fetch(monkeypatch, card().replace(old, new))
 
 
+def test_excludes_deadlines_from_recommendations(monkeypatch):
+    recommendation = (
+        '<div class="card-lot"><div><div><span class="data-table__title">'
+        'Дата и время окончания приёма заявок</span></div>'
+        '<div class="data-table__info">22.01.27 17:00 (МСК)</div></div></div>'
+    )
+    assert fetch(monkeypatch, card() + recommendation).application_deadline.isoformat() == "2027-01-25T15:00:00"
+    without_own_deadline = card().replace("Дата и время окончания приёма заявок", "Другая дата")
+    with pytest.raises(SourceSchemaError, match="timeline"):
+        fetch(monkeypatch, without_own_deadline + recommendation)
+
+
+def test_multi_asset_card_does_not_nominate_first_cadastre(monkeypatch):
+    html = card().replace("77:02:0020008:2010", "77:02:0020008:2010; 77:02:0020008:2011")
+    item = fetch(monkeypatch, html)
+    assert item.cadastral_number is None
+    assert item.raw_data["cadastral_numbers"] == ["77:02:0020008:2010", "77:02:0020008:2011"]
+
+
 def test_button_cursor_is_zero_based_and_bound_to_current_page():
     html = """<div class="search-category__pagination"><nav class="pagination">
     <button class="pagination__link--active">Текущая страница 1</button>

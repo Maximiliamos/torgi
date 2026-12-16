@@ -61,6 +61,7 @@ def test_live_shape_followup_is_automatic_and_date_labels_do_not_match_initial_p
     client=LotOnlineClient(session=Session())
     fields=client.fetch_detail_fields('https://catalog.lot-online.ru/lot/111',expected_external_id='lot-online:111')
     assert fields['auction_at']==datetime(2027,1,28,10)
+    assert fields['start_price'] == 1_000_000 and fields['current_price'] is None
     assert fields['application_deadline']==datetime(2027,1,25,17)
     assert calls[1][0]==URL and calls[1][1]['allow_redirects'] is False
 
