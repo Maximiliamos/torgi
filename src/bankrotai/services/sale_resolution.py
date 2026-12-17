@@ -1,6 +1,7 @@
 """Bounded, resumable shadow jobs. Never change a production coordinate or active tile."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import hashlib
 from pathlib import Path
@@ -16,6 +17,7 @@ from bankrotai.geo import resolve_lot_geo, validate_geocoding_result
 from bankrotai.services.geo_feature_precision import address_precision_rejection, property_street
 from bankrotai.services.geo_geometry import centroid_from_geometry
 from bankrotai.services.lot_location_documents import _tool, read_attachment, attachment_bytes, lot_section, asset_address, BAD
+from bankrotai.services.source_resilience import classify_source_error
 from bankrotai.services.sale_evidence import facts_for, digest, resolution_inputs
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 from bankrotai.services.map_auction_dates import fetch_dates, source_access_error
@@ -77,6 +79,10 @@ def locate(asset, facts, resolver=resolve_lot_geo):
     inputs = dict(cadastral_number=cad, address=address, region_name=facts.get("region"),
                   region_code=facts.get("region_code"))
     answer = resolver(**inputs, bulk=True)
+    if answer and answer.status == "GEOCODING_DEGRADED":
+        raise ConnectionError("geocoding_degraded")
+    if answer and answer.error and any(a.get("operational") for a in answer.attempts):
+        raise ConnectionError("geocoding_degraded")
     if not answer or answer.error:
         return {"state": "no_match"}
     ok, reason = validate_geocoding_result(answer, **inputs)
@@ -102,7 +108,8 @@ def proposed_changes(old, new):
         before, after = (old.get(name), new.get(name)) if name in {"address", "objects"} else (
             old["events"].get(name), new["events"].get(name))
         if after and after != before and (name != "objects" or any(v["cadastre"] for v in after)):
-            yield {"field": name, "before": before, "after": after, "reason": "conflict" if before else "missing",
+            present = any(v["cadastre"] for v in before) if name == "objects" else bool(before)
+            yield {"field": name, "before": before, "after": after, "reason": "conflict" if present else "missing",
                    "source_url": new["url"], "evidence_sha256": digest(new)}
 
 
@@ -118,13 +125,85 @@ def eligible_query():
                    SaleObjectWork.updated_at <= utc_now()))
 
 
+def next_step(facts, outcome):
+    if facts["unresolved"] and "changes" not in outcome:
+        return "detail"
+    if facts["documents"] and not outcome.get("documents_done"):
+        return "document"
+    return "object"
+
+
+def finish_objects(facts, outcome):
+    assets = outcome["objects"]
+    if len(assets) < len(facts["objects"]):
+        return "continue"
+    if (all(a["state"] == "matched_number" for a in assets)
+            and not any(outcome.get(k) for k in ("changes", "pages", "failures"))):
+        return "matched"
+    return "review"
+
+
+def failed_step(stage, facts, outcome, exc):
+    """Exhaust retries for this step only. Preserve the index of each object."""
+    outcome["last_error"] = type(exc).__name__
+    outcome["attempts"] = outcome.get("attempts", 0) + 1
+    if outcome["attempts"] < 3:
+        return "retry"
+    failure = {"stage": stage, "error": outcome["last_error"], "attempts": outcome["attempts"]}
+    outcome.setdefault("failures", []).append(failure)
+    if stage == "detail":
+        # An identity error may mean that the original card no longer applies.
+        if not isinstance(exc, (TimeoutError, ConnectionError)) and not classify_source_error(exc).retryable:
+            return "review"
+        outcome["changes"] = []
+    elif stage == "document":
+        cursor = outcome.setdefault("cursor", {"file": 0, "page": 1})
+        failure.update(file=cursor["file"], page=cursor["page"])
+        index = cursor["file"] + 1
+        outcome["cursor"] = {"file": index, "page": 1}
+        outcome["documents_done"] = index >= len(facts["documents"])
+    else:
+        assets = outcome.setdefault("objects", [])
+        failure["object"] = len(assets)
+        assets.append({"state": "unavailable", "reason": outcome["last_error"]})
+        return finish_objects(facts, outcome)
+    return "continue"
+
+
+async def advance(connector, card, facts, outcome):
+    stage = next_step(facts, outcome)
+    state = "continue"
+    try:
+        if stage == "detail":
+            fresh = await fetch_dates(connector, card)
+            if not is_sale_real_estate_lot(fresh):
+                state = "review"
+                outcome["blocked"] = "fresh_eligibility_unconfirmed"
+            else:
+                exact = facts_for(fresh)
+                outcome["changes"] = list(proposed_changes(facts, exact))
+                outcome["fresh"] = exact
+        elif stage == "document":
+            outcome["documents_done"] = not await asyncio.to_thread(document_step, facts, outcome)
+        else:
+            assets = outcome.setdefault("objects", [])
+            asset = facts["objects"][len(assets)]
+            assets.append(await asyncio.to_thread(locate, asset, facts))
+            state = finish_objects(facts, outcome)
+    except Exception as exc:
+        state = failed_step(stage, facts, outcome, exc)
+    if state != "retry":
+        outcome.pop("last_error", None)
+        outcome.pop("attempts", None)
+    return state
+
+
 async def run_shadow(factory, source: str, limit: int):
     """At most one card, document page or object per work item per invocation."""
     from bankrotai.connectors.registry import connector_registry
     from bankrotai.services.map_property_eligibility import map_property_eligible
     from bankrotai.services.source_lot_exclusions import excluded_ids
     from copy import deepcopy
-    import asyncio
     if not 1 <= limit <= 100:
         raise ValueError("batch limit must be 1..100")
     connector = connector_registry.create(source)
@@ -146,7 +225,8 @@ async def run_shadow(factory, source: str, limit: int):
             allowed = map_property_eligible(dict(identity_source_system=source, identity_external_id=card.external_id,
                 title=card.title, description=card.description, category=card.category, address=card.address,
                 source_sale_eligible=raw.get("source_sale_eligibility"), source_transaction=raw.get("typeTransaction"),
-                auction_type=card.auction_type))
+                official_transaction=(raw.get("raw") or {}).get("typeTransaction")
+                if isinstance(raw.get("raw"), dict) else None, auction_type=card.auction_type))
             if not allowed or excluded_ids(session, source, [card.external_id]) or lot.current_geo_source == "manual":
                 session.execute(update(SaleObjectWork).where(SaleObjectWork.id == key,
                     SaleObjectWork.version == work.version).values(state="excluded"))
@@ -157,32 +237,7 @@ async def run_shadow(factory, source: str, limit: int):
             facts = resolution_inputs(facts, outcome)
             card_stamp = card.last_seen_at
             session.expunge(card)
-        state = "continue"
-        stop = False
-        try:
-            if facts["unresolved"] and "changes" not in outcome:
-                fresh = await fetch_dates(connector, card)
-                if not is_sale_real_estate_lot(fresh):
-                    state = "review"
-                    outcome["blocked"] = "fresh_eligibility_unconfirmed"
-                else:
-                    exact = facts_for(fresh)
-                    outcome["changes"] = list(proposed_changes(facts, exact))
-                    outcome["fresh"] = exact
-            elif facts["documents"] and not outcome.get("documents_done"):
-                outcome["documents_done"] = not await asyncio.to_thread(document_step, facts, outcome)
-            else:
-                assets = outcome.setdefault("objects", [])
-                asset = facts["objects"][len(assets)]
-                assets.append(await asyncio.to_thread(locate, asset, facts))
-                if len(assets) == len(facts["objects"]):
-                    state = ("matched" if all(a["state"] == "matched_number" for a in assets)
-                             and not outcome.get("changes") and not outcome.get("pages") else "review")
-        except Exception as exc:
-            outcome["last_error"] = type(exc).__name__
-            outcome["attempts"] = outcome.get("attempts", 0) + 1
-            state = "retry" if outcome["attempts"] < 3 else "review"
-            stop = True
+        state = await advance(connector, card, facts, outcome)
         with factory() as session:
             current = session.execute(eligible_query().where(SaleObjectWork.id == key)
                                       .with_for_update()).first()
@@ -196,6 +251,6 @@ async def run_shadow(factory, source: str, limit: int):
             current[0].updated_at = utc_now() + (timedelta(minutes=30) if state == "retry" else timedelta())
             session.commit()
             counts[state] = counts.get(state, 0) + 1
-        if stop:
+        if state == "retry":
             break
     return counts

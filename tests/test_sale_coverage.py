@@ -424,3 +424,108 @@ def test_report_requires_three_independent_inventories_and_ignores_fast_refresh(
         assert survey(db, refs)["sources"][source]["three_verified"]
         refs[source]["one"].append("b")
         assert not survey(db, refs)["sources"][source]["three_verified"]
+
+
+def test_separate_addresses_follow_number_not_position():
+    from bankrotai.services.sale_evidence import facts_for
+    first = f"Здание {B}, расположенное по адресу: г. Ярославль, ул. Мира, д. 77-А"
+    second = f"Земельный участок {A}, расположенный по адресу: г. Ярославль, ул. Мира, д. 79"
+    card = listing("torgi.gov.ru", "x", description=f"{first}; {second}",
+                   raw_data={"cadastral_numbers": [A, B]})
+    objects = facts_for(card)["objects"]
+    assert objects == [{"cadastre": A, "address": "г. Ярославль, ул. Мира, д. 79"},
+                       {"cadastre": B, "address": "г. Ярославль, ул. Мира, д. 77-А"}]
+    bad = first.replace(B, A)
+    assert facts_for(replace(card, description=f"{bad}; {second}"))["objects"][0]["address"] is None
+    for text in (f"Организатор {first}", f"{A}, {first}"):
+        assert all(o["address"] is None for o in facts_for(replace(card, description=text))["objects"])
+
+
+def test_provider_outage_is_retryable_but_unknown_number_is_not():
+    from bankrotai.services.sale_resolution import locate
+    from bankrotai.geo import CadastralObjectResult
+    asset = dict(cadastre=A, address=None)
+    def provider(**kw):
+        return CadastralObjectResult(A, status="GEOCODING_DEGRADED", error="timeout")
+    with pytest.raises(ConnectionError):
+        locate(asset, {}, provider)
+    assert locate(asset, {}, lambda **kw: None)["state"] == "no_match"
+
+
+def test_worker_preserves_sibling_objects_and_resets_each_retry_budget(monkeypatch):
+    from bankrotai.services import sale_resolution as worker
+    async def timeout(*args):
+        raise TimeoutError()
+    def geo(asset, facts):
+        if asset["cadastre"] == A:
+            raise ConnectionError()
+        return {"state": "matched_number", "cadastre": B}
+    monkeypatch.setattr(worker, "fetch_dates", timeout)
+    monkeypatch.setattr(worker, "locate", geo)
+    facts = {"unresolved": ["auction_at"], "objects": [{"cadastre": A}, {"cadastre": B}],
+             "documents": [{"fileId": None}, {"fileId": None}]}
+    outcome = {}
+    for stage in ("detail", "document", "document", "object"):
+        assert [asyncio.run(worker.advance(None, None, facts, outcome)) for _ in range(3)] == [
+            "retry", "retry", "continue"]
+        assert outcome["failures"][-1]["stage"] == stage
+        assert "attempts" not in outcome
+    assert asyncio.run(worker.advance(None, None, facts, outcome)) == "review"
+    assert [obj["state"] for obj in outcome["objects"]] == ["unavailable", "matched_number"]
+    assert outcome["objects"][1]["cadastre"] == B
+
+
+def test_identity_mismatch_prevents_geocoding(monkeypatch):
+    from bankrotai.services import sale_resolution as worker
+    async def mismatch(*args):
+        raise ValueError("identity mismatch")
+    monkeypatch.setattr(worker, "fetch_dates", mismatch)
+    outcome = {"attempts": 2}
+    assert asyncio.run(worker.advance(None, None, {"unresolved": ["detail"]}, outcome)) == "review"
+    assert "objects" not in outcome
+
+
+def test_historical_seeding_requires_source_evidence_and_preserves_live_data(monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from bankrotai.db import CanonicalLot, SourceLot, SaleObjectWork
+    from bankrotai.services.sale_audit import seed_history, survey, snapshot_pairs
+    from bankrotai.services import sale_resolution as worker
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    source = "bidexpert.ru"
+    unrelated = "76:23:050309:9999"
+    with factory() as db:
+        title = "Здание и участок"
+        description = f"Здание {A}; земельный участок {B}; смежный участок {unrelated}"
+        lot = ProcessedLot(external_id="id", source=source, source_system=source, title=title,
+            category="commercial", description=description, auction_status="active",
+            cadastral_numbers=[A, B, unrelated], current_geo_lat=57.6, current_geo_lon=39.8)
+        canonical = CanonicalLot(canonical_key="test", title=title)
+        db.add_all([lot, canonical])
+        db.flush()
+        date = datetime(2027, 1, 15)
+        db.add(SourceLot(processed_lot_id=lot.id, canonical_lot_id=canonical.id,
+            source_system=source, external_id="id", title=title, description=description,
+            category="commercial", region_code="76", application_start_at=date,
+            application_deadline=date, auction_at=date, address="Ярославль", raw_data={}))
+        db.commit()
+        assert seed_history(db, source, 10) == 1
+        db.commit()
+        assert seed_history(db, source, 10) == 0
+        work = db.query(SaleObjectWork).one()
+        assert work.facts["restored_from_description"] == [A, B]
+        assert work.facts["region_code"] == "76"
+    monkeypatch.setattr(worker, "source_access_error", lambda *args: None)
+    monkeypatch.setattr(worker, "locate", lambda asset, facts: {
+        "state": "matched_number", "cadastre": asset["cadastre"], "point": [57.7, 39.9]})
+    assert asyncio.run(worker.run_shadow(factory, source, 10)) == {"continue": 1}
+    assert asyncio.run(worker.run_shadow(factory, source, 10)) == {"matched": 1}
+    with factory() as db:
+        assert survey(db)["sources"][source]["counters"]["matched_numbers"] == 2
+        pairs = list(snapshot_pairs(db, source))
+        assert [new["object_id"] for _, new in pairs] == ["unassigned_baseline", A, B]
+        assert pairs[0][0]["lat"] == 57.6 and "lat" not in pairs[0][1]
+        assert all("lat" not in old and new["lat"] == 57.7 for old, new in pairs[1:])
+        assert db.query(ProcessedLot).one().current_geo_lat == 57.6
+        assert db.query(SourceLot).one().cadastral_number is None

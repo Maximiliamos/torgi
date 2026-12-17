@@ -137,8 +137,12 @@ def survey(session, references=None):
             continue
         stat["work_" + work.state] += 1
         stat["objects"] += len(resolution_inputs(work.facts, work.resolution)["objects"])
-        stat["matched_numbers"] += sum(item["state"] == "matched_number"
-                                       for item in work.resolution.get("objects", []))
+        resolved = work.resolution.get("objects", [])
+        stat["matched_numbers"] += sum(item["state"] == "matched_number" for item in resolved)
+        for item in resolved:
+            stat["object_" + item["state"]] += 1
+        for failure in work.resolution.get("failures", []):
+            stat["exhausted_" + failure["stage"]] += 1
     report = {}
     for source, stat in sorted(counters.items()):
         runs = session.scalars(select(LotSyncSourceRun).where(
@@ -171,9 +175,16 @@ def historical_candidates(session, source):
     for lot, card, work in active_sales(session, source):
         if not card or card.processed_lot_id != lot.id:
             yield {"id": lot.external_id, "reason": "unverified_source_link", "processed_id": lot.id}
-        elif work and work.resolution.get("changes"):
-            yield {"id": lot.external_id, "reason": "review_detail", "version": work.version,
-                   "changes": work.resolution["changes"]}
+        elif work and (work.resolution.get("changes") or work.state in {"retry", "review"}
+                       or work.resolution.get("failures")):
+            outcome = work.resolution
+            yield {"id": lot.external_id, "version": work.version, "state": work.state,
+                   "reason": "review_detail" if outcome.get("changes") else "review_resolution",
+                   "changes": outcome.get("changes", []), "failures": outcome.get("failures", []),
+                   "last_error": outcome.get("last_error"), "blocked": outcome.get("blocked"),
+                   "documents": outcome.get("pages", []),
+                   "objects": [{k: obj[k] for k in ("state", "reason", "provider", "cadastre") if k in obj}
+                               for obj in outcome.get("objects", [])]}
         elif not work:
             yield {"id": lot.external_id, "reason": "missing_inventory", "source_id": card.id}
 
@@ -190,7 +201,7 @@ def seed_history(session, source, limit):
             continue
         if not card.title or not is_sale_real_estate_lot(card) or excluded_ids(session, source, [card.external_id]):
             continue
-        facts = facts_for(card)
+        facts = facts_for(card, historical_numbers=lot.cadastral_numbers)
         session.add(SaleObjectWork(source=source, external_id=card.external_id, state="pending",
                                    version=digest(facts), facts=facts))
         count += 1
@@ -203,14 +214,23 @@ def snapshot_pairs(session, source):
     for lot, card, work in active_sales(session, source):
         objects = resolution_inputs(work.facts, work.resolution)["objects"] if work else [{"cadastre": lot.cadastral_number}]
         results = work.resolution.get("objects", []) if work else []
+        # Keep the original point visible even when it cannot be assigned to
+        # one of several newly recovered assets. Never clone it onto siblings.
+        has_old = lot.current_geo_lat is not None and lot.current_geo_lon is not None
+        old_key = lot.cadastral_number
+        if not old_key and len(objects) == 1:
+            old_key = objects[0].get("cadastre") or "address"
+        if has_old and not any((obj.get("cadastre") or "address") == old_key for obj in objects):
+            unbound = {"source_system": source, "external_id": lot.external_id,
+                       "object_id": "unassigned_baseline", "input_hash": None, "identity_hash": None}
+            yield dict(unbound, lat=lot.current_geo_lat, lon=lot.current_geo_lon, evidence="ambiguous"), unbound
         for index, asset in enumerate(objects):
             identity = asset.get("cadastre") or "address"
             base = {"source_system": source, "external_id": lot.external_id, "object_id": identity,
                     "input_hash": work.version if work else None, "identity_hash": None}
             old = dict(base)
-            if len(objects) == 1 or (lot.cadastral_number and identity == lot.cadastral_number):
-                if lot.current_geo_lat is not None and lot.current_geo_lon is not None:
-                    old.update(lat=lot.current_geo_lat, lon=lot.current_geo_lon, evidence="ambiguous")
+            if has_old and identity == old_key:
+                old.update(lat=lot.current_geo_lat, lon=lot.current_geo_lon, evidence="ambiguous")
             new = dict(base)
             if work:
                 new["input_hash"] = digest(resolution_inputs(work.facts, work.resolution))
