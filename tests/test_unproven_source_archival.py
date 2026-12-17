@@ -76,7 +76,7 @@ def test_two_apparent_terminal_pages_do_not_age_out_missing_lot(
             run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
             output = asyncio.run(service.run(run_id, source_full_specs(source_id)))
             source, = output["sources"]
-            assert source["status"] == "success"
+            assert source["status"] == "partial"
             assert source["complete_source_run"] is False
             assert source["items_archived"] == 0
         with sessions() as session:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -49,6 +50,7 @@ class CataloguePage:
     items: list[NormalizedLot]
     next_page: int | None
     response_url: str
+    pagination: str = "unknown"
 
 
 def clean(value: str) -> str:
@@ -632,6 +634,7 @@ class ZakazRfReadonlyClient:
             items=items,
             next_page=next_page,
             response_url=response.url or CATALOGUE_URL,
+            pagination=page_evidence(SOURCE_ID, response.content, page, str(next_page) if next_page else None, None, len(items)),
         )
 
     def fetch_lot(self, external_id: str) -> NormalizedLot:
@@ -679,6 +682,7 @@ class ZakazRfConnector(AuctionConnector):
                 "reconcile_missing": False,
                 "maturity": "pilot",
                 "response_url": result.response_url,
+                "catalogue_pagination": getattr(result, "pagination", "unknown"),
             },
         )
 

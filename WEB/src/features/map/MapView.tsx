@@ -217,6 +217,11 @@ function OperationProgressCard({
   value: OperationsProgress; isAdmin: boolean; controlBusy: boolean;
   onPause: () => void; onResume: () => void;
 }) {
+  const geoTotal = value.geocoding.all_sales_total ?? value.geocoding.total;
+  const geoFound = value.geocoding.all_sales_with_coordinates ?? value.geocoding.geocoded;
+  const geoRemaining = Math.max(0, geoTotal - geoFound);
+  const geoPercent = value.geocoding.all_sales_total === undefined ? value.geocoding.percent : value.geocoding.all_sales_percent;
+  const geoLabel = geoTotal && geoPercent != null ? geoPercent.toFixed(1) + "%" : "нет данных";
   const activeSync = value.sync && ["queued", "running"].includes(value.sync.status);
   const activeSources = value.sync?.sources.filter((source) => ["queued", "running"].includes(source.status)) ?? [];
   const completedSources = value.sync?.sources.filter((source) => source.status === "success").length ?? 0;
@@ -266,8 +271,8 @@ function OperationProgressCard({
             </div>
             <div>
               <small>Координаты</small>
-              <b>{value.geocoding.percent.toFixed(1)}%</b>
-              <span>{value.geocoding.remaining} без координат</span>
+              <b>{geoLabel}</b>
+              <span>{geoRemaining} без координат</span>
             </div>
             <div>
               <small>Карта</small>
@@ -306,9 +311,9 @@ function OperationProgressCard({
         </div>
       )}
       <div>
-        <strong>Координаты найдены — {value.geocoding.percent.toFixed(1)}%</strong>
-        <progress max={100} value={value.geocoding.percent} />
-        <span>{value.geocoding.geocoded} из {value.geocoding.total} с координатами · без координат {value.geocoding.remaining}</span>
+        <strong>Координаты найдены — {geoLabel}</strong>
+        <progress max={100} value={geoPercent ?? 0} />
+        <span>{geoFound} из {geoTotal} с координатами · без координат {geoRemaining}</span>
         <small>
           Доступно сейчас: {eligibleNow} · ждут обычного retry: {waitingForRetry} · P7 очередь: {p7Held}
         </small>

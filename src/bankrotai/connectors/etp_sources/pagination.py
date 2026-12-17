@@ -73,7 +73,7 @@ def page_url(profile: EtpSourceProfile, page: int) -> str:
     return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
 
 
-def page_evidence(profile: EtpSourceProfile, content: bytes, page: int,
+def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: int,
                   next_cursor: str | None, total: int | None, count: int) -> str:
     """No navigation is not evidence that a catalogue is finished."""
     from bankrotai.connectors.etp_sources.common import _parse_soup
@@ -83,13 +83,11 @@ def page_evidence(profile: EtpSourceProfile, content: bytes, page: int,
         if count != min(21, max(0, total - (page - 1) * 21)):
             return "unknown"
         return "next" if next_cursor else "end"
+    source = profile if isinstance(profile, str) else profile.source_id
     soup = _parse_soup(content)
-    if profile.source_id == "roseltorg.ru" and soup.select_one(".search-category__pagination"):
+    if source == "roseltorg.ru" and soup.select_one(".search-category__pagination"):
         return "next" if next_cursor else "end"
-    if profile.source_id == "utpl.ru":
-        from bankrotai.connectors.etp_sources.utpl_contract import is_terminal_page
-        return "end" if is_terminal_page(content, page) else "next"
-    pagers = soup.select('.pagination, .pager, .pages, .paginator, .paging, .page-numbers, [role=navigation]')
+    pagers = soup.select('.pagination, .pager, .pages, .paginator, .paging, .page-numbers, [role=navigation], .Pager, [id$=Pager], .pagination-block, #paginator')
     current = set()
     for nav in pagers:
         for el in nav.select('.active, .current, [aria-current="page"], .selected'):
@@ -97,16 +95,24 @@ def page_evidence(profile: EtpSourceProfile, content: bytes, page: int,
             if value.isdecimal():
                 current.add(int(value))
     if current and current != {page}:
-        raise SourceSchemaError(f"{profile.source_id}: wrong current page {current}, requested {page}")
+        raise SourceSchemaError(f"{source}: wrong current page {current}, requested {page}")
+    counts = {(int(a), int(b)) for a, b in re.findall(
+        r"страница\s+(\d+)\s+из\s+(\d+)", soup.get_text(" ", strip=True), re.I)}
+    if any(a != page or b < page or bool(next_cursor) != (b > page) for a, b in counts):
+        return "unknown"
     if next_cursor:
-        return "next"
+        return "more"
     for nav in pagers:
         if any(int(t) > page for t in nav.stripped_strings if t.isdecimal()):
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
-    counts = {(int(a), int(b)) for a, b in re.findall(
-        r"страница\s+(\d+)\s+из\s+(\d+)", soup.get_text(" ", strip=True), re.I)}
+    if current == {page} and page > 1 and any(
+        any(anchor.get_text(strip=True) == str(page - 1) for anchor in nav.select("a[href]"))
+        and not any(t in {">>", "»", ">", "…", "...", "Далее"} for t in nav.stripped_strings)
+        for nav in pagers
+    ):
+        return "terminal"
     if counts == {(page, page)} or (current == {page} and any(
         nav.select_one(".next.disabled, .disabled [rel=next], .next[aria-disabled=true]") for nav in pagers
     )):

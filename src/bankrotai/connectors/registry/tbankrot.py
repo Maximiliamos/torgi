@@ -77,6 +77,9 @@ class TBankrotConnector(AuctionConnector):
             lot.start_price = fields["start_price"]
         if fields.get("current_price") is not None:
             lot.current_price = fields["current_price"]
+        for name in ("application_start_at", "deposit_deadline", "published_at"):
+            if fields.get(name) is not None:
+                setattr(lot, name, fields[name])
         if fields.get("application_deadline") is not None:
             lot.application_deadline = fields["application_deadline"]
         if fields.get("auction_at") is not None:

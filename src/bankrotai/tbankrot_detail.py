@@ -149,6 +149,12 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
             ".price_info .min_price .semibold",
             "минимальная цена",
         ),
+        "application_start_at": labelled_datetime(
+            "дата начала приема заявок", "дата начала приёма заявок", "начало приема заявок",
+            "начало приёма заявок", "начало подачи заявок",
+        ),
+        "deposit_deadline": labelled_datetime("срок внесения задатка", "окончание внесения задатка"),
+        "published_at": labelled_datetime("дата публикации", "дата размещения извещения"),
         "application_deadline": labelled_datetime(
             "дата окончания заявок",
             "дата окончания приема заявок",

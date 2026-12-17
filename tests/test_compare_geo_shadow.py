@@ -171,3 +171,8 @@ def test_missing_comparable_evidence_does_not_fabricate_distance(tmp_path):
     assert report["comparable_coordinates"] == 0
     assert report["largest_comparable_distance_m"] is None
     assert report["buckets"]["coordinate_comparison_unverified"] == 1
+
+
+def test_multiple_objects_on_same_publication_have_separate_keys(tmp_path):
+    sample = write_snapshot(tmp_path / "old", item("lot", object_id="land"), item("lot", object_id="building"))
+    assert cli(sample, sample).returncode == 0

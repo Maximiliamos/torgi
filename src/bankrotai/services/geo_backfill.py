@@ -1084,7 +1084,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
     return {
         "all_sales_total": all_total,
         "all_sales_with_coordinates": all_mapped,
-        "all_sales_percent": round(100 * all_mapped / all_total, 1) if all_total else None,
+        "all_sales_percent": (100.0 if all_mapped == all_total else min(99.9, round(100 * all_mapped / all_total, 1))) if all_total else None,
         "total": total,
         "geocoded": geocoded,
         "remaining": max(0, total - geocoded),

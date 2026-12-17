@@ -465,7 +465,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "evidence_kind": "parsed_exact_source_dates",
         }
     if (row.source_system == "torgi-russia.ru"
-            and detail_raw.get("detail_enrichment_version") == 7
+            and detail_raw.get("detail_enrichment_version") in (7, 8)
             and detail_raw.get("detail_identity_verified") is True
             and detail_raw.get("detail_external_id") == row.external_id
             and _torgi_russia_url_matches(detail_raw.get("torgi_russia_url"), row.external_id)):

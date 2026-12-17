@@ -37,12 +37,12 @@ DEFAULT_MOVEMENT_M = 100.0
 _SOURCE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 _HASH = re.compile(r"[a-fA-F0-9]{64}")
 _FIELDS = frozenset({
-    "source_system", "external_id", "input_hash", "identity_hash",
+    "source_system", "external_id", "object_id", "input_hash", "identity_hash",
     "evidence", "precision", "lat", "lon",
 })
 _RANK = {"building": 4, "parcel": 4, "street": 3, "settlement": 2, "region": 1}
 _EVIDENCE = frozenset({"verified", "ambiguous", "missing"})
-_Key = tuple[str, str]
+_Key = tuple[str, str, str]
 
 
 class ShadowInputError(ValueError):
@@ -116,7 +116,10 @@ def _parse_row(item: object) -> tuple[_Key, Observation]:
     if (lat is None) != (lon is None):
         raise ShadowInputError("coordinates must be provided as a pair")
     point = (_coordinate(lat, 90), _coordinate(lon, 180)) if lat is not None else None
-    return (source, external_id), Observation(
+    object_id = item.get("object_id", "")
+    if not isinstance(object_id, str) or len(object_id) > 120 or (object_id and not object_id.isprintable()):
+        raise ShadowInputError("invalid object_id")
+    return (source, external_id, object_id), Observation(
         _parse_hash(item.get("input_hash"), "input_hash"),
         _parse_hash(item.get("identity_hash"), "identity_hash"),
         evidence,

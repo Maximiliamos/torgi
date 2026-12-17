@@ -1895,8 +1895,11 @@ def import_manual_html(
         existing_review = existing_map.get(ext_id)
         
         normalized = _normalize_manual_lot(city_slug, p)
+        if not is_sale_real_estate_lot(normalized):
+            skip_cnt += 1
+            continue
         processed = persist_lot(session, normalized)
-        
+
         if not skip_geo:
             upsert_lot_events_from_raw(session, processed, normalized.raw_data)
         else:
@@ -2534,6 +2537,16 @@ class TBankrotClient:
             if isinstance(lot.raw_data, dict):
                 lot.raw_data["passes_investment_real_estate_filter"] = passes_screen
         pagination = self._extract_pagination_meta(resp.text)
+        from bankrotai.connectors.etp_sources.pagination import page_evidence
+        more = bool(pagination.get("total_pages") and filters.page < pagination["total_pages"])
+        if site_total is not None and filters.page * filters.page_size < site_total:
+            more = True
+        if not more and not pagination.get("total_pages") and site_total is None:
+            more = raw_count >= filters.page_size
+        proof = page_evidence("tbankrot.ru", resp.text, filters.page,
+                              str(filters.page + 1) if more else None, None, raw_count)
+        if not more and site_total and raw_count and (filters.page - 1) * filters.page_size + raw_count == site_total:
+            proof = "terminal"
         meta = {
             "source": "tbankrot.ru",
             "mode": "page",
@@ -2541,7 +2554,7 @@ class TBankrotClient:
             "loaded": len(lots),
             "raw_endpoint": resp.url or endpoint,
             "raw_params": params,
-            "has_more": bool(pagination.get("total_pages") and filters.page < pagination["total_pages"]) or raw_count >= filters.page_size,
+            "has_more": more, "catalogue_pagination": proof,
             "total_pages": pagination.get("total_pages"),
             "total": site_total,
             "page_size": filters.page_size,
@@ -2882,6 +2895,7 @@ class TBankrotClient:
         region_name = self.REGION_LABELS.get(str(region_code)) if region_code else None
         cadastral_hint = item.cadastral_number or (item.cadastral_numbers[0] if len(item.cadastral_numbers or []) == 1 else None)
         official_region_code = self._official_region_code(region_name, cadastral_hint)
+        raw_payload["cadastral_numbers"] = item.cadastral_numbers
         raw_payload["region_code"] = official_region_code
         raw_payload["region_name"] = region_name
         description = item.description or ""

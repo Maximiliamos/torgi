@@ -33,10 +33,11 @@ RENTAL_TERMS = tuple(term.lower() for term in (
     "право заключения договора аренды", "договор найма", "право пользования",
 ))
 
-_DISALLOWED_SHARE_RE = re.compile(r"\bдол(?:я|и|ю|ей|е)\b", re.IGNORECASE)
+_DISALLOWED_SHARE_RE = re.compile(r"\b(?:дол(?:я|и|ю|ей|е|ями|ях)|долев\w*\s+собственност\w*|"
+    r"\d+\s*/\s*\d+\s+(?:част[ьи]\s+)?(?:в\s+праве|квартир\w*|здания|дома|земельного участка))\b", re.IGNORECASE)
 _DISALLOWED_HERITAGE_RE = re.compile(
     r"\b(?:объект(?:ом|а|ы)?\s+культурного\s+наследия|культурного\s+наследия|"
-    r"выявленн(?:ый|ого|ому)\s+объект|ансамбл(?:ь|я|ем|и)|"
+    r"культурное\s+наследие|выявленн(?:ый|ого|ому)\s+объект|ансамбл(?:ь|я|ем|и)|"
     r"памятник(?:ом|а|и)?\s+(?:архитектуры|истории)|ОКН)\b",
     re.IGNORECASE,
 )
@@ -147,7 +148,10 @@ def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:
         r"(?:\d+\s*/\s*\d+\s*)?(?:в\s+)?прав[оеа]\s+аренды\b",
         primary_title, re.IGNORECASE,
     )
-    ownership_allowed = not has_disallowed_real_estate_terms(text)
+    ownership_allowed = not has_disallowed_real_estate_terms(text) and not any(
+        value is True for data in (raw, original)
+        for value in (data.get("is_cultural_heritage"), data.get("isCulturalHeritage"), data.get("is_share"))
+    )
     return (
         not lease_transaction and not title_is_lease and not share_is_lease
         and not (rent_price and not (explicit_sale or sale_title or lease_encumbrance)) and ownership_allowed

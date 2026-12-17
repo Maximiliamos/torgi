@@ -293,3 +293,71 @@ def test_work_cache_key_changes_with_nspdmps_policy(monkeypatch):
     first = _work_key(item)
     monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "true")
     assert first != _work_key(item)
+
+
+def test_manifest_detects_identity_replay_and_cursor_loop():
+    from bankrotai.services.sale_evidence import Walk
+    from bankrotai.connectors.base import ConnectorPage
+
+    walk = Walk("etp-profit.ru")
+    page = ConnectorPage([listing("etp-profit.ru", "same")], "2", {"body_sha256": "abc"})
+    walk.page(None, page)
+    with pytest.raises(RuntimeError, match="cycle"):
+        walk.page("2", page)
+    with pytest.raises(RuntimeError, match="repeated"):
+        walk.page("2", ConnectorPage(page.items, "3", {"body_sha256": "other"}))
+
+
+def test_evidence_subtracts_holes_and_does_not_connect_polygons():
+    from bankrotai.services.geo_geometry import centroid_from_geometry
+    outer = [[38, 56], [42, 56], [42, 60], [38, 60]]
+    hole = [[39, 57], [41, 57], [41, 59], [39, 59]]
+    second = [[45, 52], [46, 52], [46, 53], [45, 53]]
+    lat, lon = centroid_from_geometry({"type": "MultiPolygon", "coordinates": [[outer, hole], [second]]})
+    assert 38 < lon < 42 and 56 < lat < 60
+    assert not (39 <= lon <= 41 and 57 <= lat <= 59)
+
+
+def test_independent_reference_and_chain_required():
+    from bankrotai.services.sale_audit import compare_reference
+    page = {"cursor": None, "next": None, "pagination": "terminal",
+            "rows": [{"id": "a", "outcome": "accepted"}, {"id": "b", "outcome": "excluded_share_or_heritage"}]}
+    assert compare_reference([page], ["a"])["verified"]
+    assert not compare_reference([page], ["a", "b"])["verified"]
+    assert not compare_reference([{**page, "cursor": "3"}], ["a"])["verified"]
+    assert not compare_reference([{**page, "pagination": "unknown"}], ["a"])["verified"]
+    assert not compare_reference([], [])["verified"]
+
+
+def test_two_attachment_pages_keep_lot_boundary_and_detect_changed_file(monkeypatch):
+    from bankrotai.services import sale_resolution as worker
+    monkeypatch.setattr(worker, "inspect_page", lambda blob, page: (f"Лот №1 Участок {A}\nЛот №2 Здание {B}", "ocr", 2))
+    facts = {"documents": [{"scope": "noticeAttachments", "lot": 2, "fileId": "abc"}]}
+    output = {}
+    assert worker.document_step(facts, output, lambda _: b"original")
+    with pytest.raises(ValueError, match="document_changed"):
+        worker.document_step(facts, output, lambda _: b"replacement")
+    assert not worker.document_step(facts, output, lambda _: b"original")
+    assert [p["numbers"] for p in output["pages"]] == [[B], [B]]
+    assert all(p["state"] == "review" for p in output["pages"])
+
+
+def test_two_assets_observed_separately():
+    from bankrotai.services.sale_evidence import facts_for
+    from bankrotai.services.sale_resolution import locate
+    from bankrotai.geo import CadastralObjectResult
+    sample = listing("torgi.gov.ru", "id", address="г. Ярославль, д. 77-А",
+                     raw_data={"cadastral_numbers": [A, B]})
+    facts = facts_for(sample)
+    assert all(v["address"] is None for v in facts["objects"])
+    def exact(**kw):
+        return CadastralObjectResult(kw["cadastral_number"], cadastral_number=A,
+            lat=57.6, lon=39.8, source="nspd", confidence="high")
+    states = [locate(asset, facts, exact)["state"] for asset in facts["objects"]]
+    assert states == ["matched_number", "conflict"]
+
+
+@pytest.mark.parametrize("source", connector_registry.source_ids())
+def test_filtered_inventory_across_registry(source):
+    assert not is_sale_real_estate_lot(listing(source, "id", title="Доля 1/2 в квартире"))
+    assert not is_sale_real_estate_lot(listing(source, "id", title="Здание — объект культурного наследия"))

@@ -374,6 +374,8 @@ class NationwideIngestionService:
                     connector.search(spec.filters, cursor),
                 )
                 result.page_evidence = walk.page(cursor, page)
+                if spec.require_source_end and result.page_evidence["pagination"] == "unknown":
+                    catalogue_unproven = True
                 pages_fetched = max(1, int(page.metadata.get("pages_fetched") or 1))
                 result.pages_scanned += pages_fetched
                 result.current_category = page.metadata.get("current_category") or page.metadata.get(
@@ -638,6 +640,7 @@ class NationwideIngestionService:
         max_detail_attempts_per_page: int | None = None,
     ) -> None:
         batch_started = time.perf_counter()
+        previous_ids = {getattr(item, "external_id", None) for item in lots if getattr(item, "external_id", None) in result.seen_external_ids}
         if max_detail_attempts_per_page is not None and not (
             type(max_detail_attempts_per_page) is int
             and 1 <= max_detail_attempts_per_page <= 5
@@ -765,7 +768,7 @@ class NationwideIngestionService:
             if self.profile_timings:
                 event.listen(bind, "before_cursor_execute", count_statement)
             accepted = resolve_mets_alias_lots(session, accepted)
-            record_page(session, run_id, result, accepted, excluded, normalized_lots)
+            record_page(session, run_id, result, accepted, excluded, normalized_lots, previous_ids)
             if not self.use_gis_batch_persistence:
                 self._persist_page_legacy(session, run_id, result, accepted)
                 commit_started = time.perf_counter()

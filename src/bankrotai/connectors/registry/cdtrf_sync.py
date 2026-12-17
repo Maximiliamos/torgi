@@ -454,6 +454,7 @@ class CdtrfSourceCrawler:
             items=accepted,
             next_cursor=next_cursor,
             metadata={
+                "catalogue_pagination": "more" if next_cursor else "terminal",
                 "raw_ids": sorted(ids),
                 "pages_fetched": 1,
                 "total_pages": pages_total,

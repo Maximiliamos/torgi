@@ -58,7 +58,7 @@ def facts_for(lot: Any) -> dict:
                                       "fileId": doc.get("fileId"), "fileSize": doc.get("fileSize")})
     object_numbers: list[str | None] = list(numbers) or [None]
     facts = {
-        "parser": 1, "url": lot.lot_url or lot.source_url, "level": lot.detail_level,
+        "parser": 1, "url": lot.lot_url or lot.source_url, "level": getattr(lot, "detail_level", "historical"),
         "events": events, "timezone": getattr(lot, "auction_timezone", None),
         "address": lot.address, "region": lot.region_name, "region_code": raw.get("region_code"),
         "objects": [{"cadastre": c, "address": address} for c in object_numbers],
@@ -95,7 +95,9 @@ class Walk:
             raw = ["torgi-russia:" + str(v) for v in meta["catalogue_ids"]]
         signature = digest(sorted(set(raw or ids)))
         # Cross-category repeats are expected. Never compare different scopes.
-        if meta.get("body_sha256") and ids:
+        if ((meta.get("body_sha256") or (meta.get("page") and self.source not in {
+            "torgi.gov.ru", "torgi-russia.ru", "lot-online.ru", "bidexpert.ru", "fedresurs.ru"
+        })) and ids):
             if (scope, signature) in self.signatures:
                 raise RuntimeError(f"{self.source}: repeated catalogue identities")
             self.signatures.add((scope, signature))
@@ -103,17 +105,32 @@ class Walk:
                 if (scope, key) in self.seen:
                     meta["catalogue_pagination"] = "unknown"
                 self.seen.add((scope, key))
+        pagination = meta.get("catalogue_pagination")
+        if pagination in {"more", "next"} and nxt is None:
+            pagination = "unknown"
+        if pagination is None:
+            if nxt is not None:
+                pagination = "more"
+            elif (meta.get("terminal_verified") is True or meta.get("terminal_page_proven") is True
+                  or meta.get("complete_selected_filter_inventory") is True
+                  or (self.source == "torgi-russia.ru" and meta.get("has_more") is False
+                      and meta.get("region_index", -2) == meta.get("regions_total", 0) - 1)
+                  or (self.source == "fedresurs.ru" and meta.get("regions_total")
+                      and meta.get("regions_total") == meta.get("regions_completed"))):
+                pagination = "terminal"
+            else:
+                pagination = "unknown"
         return {"scope": scope, "cursor": cursor, "next": nxt, "rows": rows,
                 "raw_ids": raw, "signature": signature, "body_sha256": meta.get("body_sha256"),
                 "subpages": meta.get("page_manifest", []), "page": meta.get("page"),
                 "total": meta.get("total_items", meta.get("total")),
-                "pagination": meta.get("catalogue_pagination"),
+                "pagination": pagination,
                 "reused": meta.get("reused_existing_ids", []),
                 "rejected": meta.get("rejection_codes", {}),
                 "quarantine": meta.get("quarantine_reasons", {})}
 
 
-def record_page(session, run_id, result, accepted, excluded, candidates):
+def record_page(session, run_id, result, accepted, excluded, candidates, previous_ids):
     evidence = result.page_evidence
     if not evidence:
         return
@@ -127,7 +144,7 @@ def record_page(session, run_id, result, accepted, excluded, candidates):
             state = "quarantine"
         elif key in excluded:
             state = "user_excluded"
-        elif key in seen or key in result.seen_external_ids:
+        elif key in seen or key in previous_ids:
             state = "duplicate"
         elif lot and (lot.raw_data or {}).get("detail_enrichment_status") == "failed":
             state = "retry_detail"
@@ -141,7 +158,10 @@ def record_page(session, run_id, result, accepted, excluded, candidates):
         seen.add(key)
     evidence["counts"] = dict(Counter(row["outcome"] for row in evidence["rows"]))
     evidence["filter"] = result.filter_signature
-    evidence["checkpoint"] = result.connector_checkpoint
+    evidence["checkpoint_sha256"] = digest(result.connector_checkpoint)
+    # The resume manifest can contain every procedure in the country. Do not copy
+    # that growing structure to each page. The full manifest lives on the run.
+    evidence["resume_cursor"] = result.resume_cursor
     evidence["facts"] = facts = {lot.external_id: facts_for(lot) for lot in accepted}
     result.review_pending += sum(evidence["counts"].get(k, 0) for k in ("retry_detail", "review", "quarantine"))
     session.add(SalePage(run_id=run_id, source=result.source_system,

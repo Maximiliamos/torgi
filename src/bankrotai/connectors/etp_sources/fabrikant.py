@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Fabrikant-specific, fail-closed public HTML contract helpers."""
 
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from dataclasses import dataclass
 from datetime import datetime
 import asyncio
@@ -743,6 +744,7 @@ class FabrikantConnector(HtmlEtpConnector):
             items=lots,
             next_cursor=next_cursor,
             metadata={
+                "catalogue_pagination": page_evidence(self.source_id, response.content, page, next_cursor, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from bankrotai.connectors.etp_sources.interval_timing import application_window, sale_form
 
 import asyncio
@@ -569,6 +570,7 @@ class ArbbitlotConnector(HtmlEtpConnector):
             items=lots,
             next_cursor=next_cursor,
             metadata={
+                "catalogue_pagination": page_evidence(SOURCE_ID, response.content, page, next_cursor, None, len(lots)),
                 "source": SOURCE_ID,
                 "page": page,
                 "items_on_page": len(lots),

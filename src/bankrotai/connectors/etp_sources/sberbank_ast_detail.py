@@ -98,7 +98,7 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
         title=title[:500], description=description, category=category,
         region_name=normalize_text(region.get('Name')) or None,
         region_slug=None, address=address,
-        cadastral_number=cadastres[0] if cadastres else None,
+        cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
         vin=None, area=None,
         start_price=parse_decimal(price.get('Initial')),
         current_price=parse_decimal(price.get('Current')),

@@ -26,7 +26,7 @@ SAFE_RESUME_ERROR_CATEGORIES = frozenset({
 def filter_signature(spec: Any) -> str:
     """Stable crawl-contract signature used to reject stale/incompatible checkpoints."""
     payload = (
-        spec.source_id,
+        "whole-property-v2", spec.source_id,
         repr(spec.filters),
         spec.archive_region_code,
         spec.reconcile_missing,
