@@ -10,7 +10,7 @@ from bankrotai.db import LotSyncSourceRun, SaleObjectWork, SalePage, SourceLot, 
 from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.services.map_property_eligibility import map_property_eligible
 from bankrotai.services.scheduled_ingestion_modes import SCHEDULED_SOURCE_IDS
-from bankrotai.services.sale_evidence import digest, facts_for
+from bankrotai.services.sale_evidence import digest, facts_for, resolution_inputs
 
 
 def active_sales(session, source=None):
@@ -42,11 +42,15 @@ def compare_reference(pages, reference):
     observed = set()
     issues: Counter[str] = Counter()
     previous = None
+    cursors = set()
     for index, evidence in enumerate(pages):
         if evidence["cursor"] != previous:
             issues["cursor_gap"] += 1
         if index and previous is None:
             issues["after_end"] += 1
+        if evidence["cursor"] in cursors:
+            issues["cursor_cycle"] += 1
+        cursors.add(evidence["cursor"])
         previous = evidence["next"]
         if evidence.get("pagination") in (None, "unknown"):
             issues["unknown"] += 1
@@ -67,6 +71,53 @@ def compare_reference(pages, reference):
             "issues": dict(issues), "verified": bool(expected and observed == expected and not issues)}
 
 
+def recent_cycles(runs):
+    """Newest first. Never bridge a missing checkpoint or skip a failed full run."""
+    chain: list[LotSyncSourceRun] = []
+    count = 0
+    for run in runs:
+        if chain and chain[-1].checkpoint_json.get("resumed_from_run_id") != run.sync_run_id:
+            yield list(reversed(chain))
+            count += 1
+            if count == 3:
+                return
+            chain = []
+        chain.append(run)
+    if chain:
+        yield list(reversed(chain))
+
+
+def validate_chain(chain, batches):
+    if not chain or len(chain) != len(batches) or chain[0].checkpoint_json.get("resumed_from_run_id"):
+        return False
+    signature = chain[0].checkpoint_json.get("filter_signature")
+    for i, (run, pages) in enumerate(zip(chain, batches, strict=True)):
+        cp = run.checkpoint_json
+        if (not pages or not signature or signature != cp.get("filter_signature")
+                or any(p.get("filter") != signature for p in pages)
+                or run.items_failed or cp.get("review_pending") or cp.get("quarantined_records")):
+            return False
+        if i + 1 < len(chain):
+            cursor = cp.get("resume_cursor")
+            if (run.status not in {"partial", "failed"} or not cursor
+                    or chain[i + 1].checkpoint_json.get("resumed_from_run_id") != run.sync_run_id
+                    or not isinstance(cp.get("connector_checkpoint"), dict)
+                    or pages[-1].get("checkpoint_sha256") != digest(cp["connector_checkpoint"])
+                    or pages[-1].get("next") != cursor or not batches[i + 1]
+                    or batches[i + 1][0]["cursor"] != cursor):
+                return False
+    return bool(chain[-1].status == "success" and chain[-1].checkpoint_json.get("catalogue_end_reached"))
+
+
+def read_journal(session, source, run_id):
+    query = select(SalePage.evidence).where(SalePage.source == source,
+        SalePage.run_id == run_id).order_by(SalePage.ordinal).execution_options(yield_per=20)
+    for page in session.scalars(query):
+        # Retain the comparison keys only. Attachments and card facts can be large.
+        yield {key: page.get(key) for key in ("cursor", "next", "pagination", "quarantine",
+            "rows", "filter", "checkpoint_sha256")} | {"reused": page.get("reused", [])}
+
+
 def survey(session, references=None):
     from bankrotai.services.map_auction_dates import needs_date_refresh
     from bankrotai.services.geo_backfill import is_geocoding_paused
@@ -85,24 +136,28 @@ def survey(session, references=None):
             stat["without_object_inventory"] += 1
             continue
         stat["work_" + work.state] += 1
-        stat["objects"] += len(work.facts["objects"])
+        stat["objects"] += len(resolution_inputs(work.facts, work.resolution)["objects"])
         stat["matched_numbers"] += sum(item["state"] == "matched_number"
                                        for item in work.resolution.get("objects", []))
     report = {}
     for source, stat in sorted(counters.items()):
-        runs = session.scalars(select(LotSyncSourceRun).where(LotSyncSourceRun.source_system == source)
-            .order_by(LotSyncSourceRun.id.desc()).limit(3)).all()
+        runs = session.scalars(select(LotSyncSourceRun).where(
+            LotSyncSourceRun.source_system == source,
+            LotSyncSourceRun.checkpoint_json["full_walk_requested"].as_boolean().is_(True))
+            .order_by(LotSyncSourceRun.id.desc()).execution_options(yield_per=5))
         cycles = []
-        for run in runs:
-            pages = list(session.scalars(select(SalePage.evidence).where(
-                SalePage.source == source, SalePage.run_id == run.sync_run_id).order_by(SalePage.ordinal)))
+        for chain in recent_cycles(runs):
+            run = chain[-1]
+            batches = [list(read_journal(session, source, part.sync_run_id)) for part in chain]
+            pages = [p for batch in batches for p in batch]
             ref = (references or {}).get(source, {}).get(run.sync_run_id)
             if ref is not None and (not isinstance(ref, list) or not all(isinstance(v, str) and v for v in ref)):
                 raise ValueError("Invalid reference list")
             checkpoint = run.checkpoint_json or {}
             cycles.append({"run": run.sync_run_id, "status": run.status,
                 "finished": run.finished_at, "pages": run.pages_scanned, "journal_batches": len(pages),
-                "walk": checkpoint.get("catalogue_walk_complete", False),
+                "parts": [part.sync_run_id for part in chain],
+                "walk": validate_chain(chain, batches) and not compare_reference(pages, [])["issues"],
                 "review": checkpoint.get("review_pending"), "quarantine": checkpoint.get("quarantined_records"),
                 "comparison": compare_reference(pages, ref) if ref is not None else None})
         report[source] = {"scheduled": source in SCHEDULED_SOURCE_IDS, "counters": dict(stat),
@@ -146,17 +201,19 @@ def seed_history(session, source, limit):
 
 def snapshot_pairs(session, source):
     for lot, card, work in active_sales(session, source):
-        objects = work.facts["objects"] if work else [{"cadastre": lot.cadastral_number}]
+        objects = resolution_inputs(work.facts, work.resolution)["objects"] if work else [{"cadastre": lot.cadastral_number}]
         results = work.resolution.get("objects", []) if work else []
         for index, asset in enumerate(objects):
             identity = asset.get("cadastre") or "address"
             base = {"source_system": source, "external_id": lot.external_id, "object_id": identity,
-                    "input_hash": work.version if work else None, "identity_hash": digest([source, lot.external_id, identity])}
+                    "input_hash": work.version if work else None, "identity_hash": None}
             old = dict(base)
             if len(objects) == 1 or (lot.cadastral_number and identity == lot.cadastral_number):
                 if lot.current_geo_lat is not None and lot.current_geo_lon is not None:
                     old.update(lat=lot.current_geo_lat, lon=lot.current_geo_lon, evidence="ambiguous")
             new = dict(base)
+            if work:
+                new["input_hash"] = digest(resolution_inputs(work.facts, work.resolution))
             if index < len(results) and results[index].get("point"):
                 lat, lon = results[index]["point"]
                 new.update(lat=lat, lon=lon, evidence="ambiguous")

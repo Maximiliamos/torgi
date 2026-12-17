@@ -339,6 +339,11 @@ class NationwideIngestionService:
 
     async def _sync_source(self, run_id: str, spec: SourceSyncSpec) -> SourceSyncResult:
         result = SourceSyncResult(source_system=spec.source_id)
+        result.full_walk_requested = bool(
+            spec.require_source_end and not spec.archive_region_code
+            and spec.max_detail_attempts_per_page is None
+            and any(s.source_id == spec.source_id and s.filters == spec.filters for s in default_source_specs())
+        )
         started = utc_now()
         wall_started = time.perf_counter()
         active_baseline = self._active_source_count(spec.source_id, region_code=spec.archive_region_code)

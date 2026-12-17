@@ -236,6 +236,8 @@ def compare(
             and old.evidence == new.evidence == "verified"
         ):
             record(key, "coordinate_comparison_unverified", sample=True)
+            if distance_m(old.point, new.point) >= movement_m:
+                record(key, "unverified_movement", sample=True)
             continue
 
         record(key, "comparable_coordinates")

@@ -16,7 +16,7 @@ from bankrotai.geo import resolve_lot_geo, validate_geocoding_result
 from bankrotai.services.geo_feature_precision import address_precision_rejection, property_street
 from bankrotai.services.geo_geometry import centroid_from_geometry
 from bankrotai.services.lot_location_documents import _tool, read_attachment, attachment_bytes, lot_section, asset_address, BAD
-from bankrotai.services.sale_evidence import facts_for, digest
+from bankrotai.services.sale_evidence import facts_for, digest, resolution_inputs
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 from bankrotai.services.map_auction_dates import fetch_dates, source_access_error
 from bankrotai.services.geo_backfill import is_geocoding_paused
@@ -154,6 +154,7 @@ async def run_shadow(factory, source: str, limit: int):
                 continue
             version, stamp, facts = work.version, work.updated_at, work.facts
             outcome: dict[str, Any] = deepcopy(work.resolution)
+            facts = resolution_inputs(facts, outcome)
             card_stamp = card.last_seen_at
             session.expunge(card)
         state = "continue"

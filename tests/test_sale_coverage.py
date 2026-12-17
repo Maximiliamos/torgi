@@ -361,3 +361,66 @@ def test_two_assets_observed_separately():
 def test_filtered_inventory_across_registry(source):
     assert not is_sale_real_estate_lot(listing(source, "id", title="Доля 1/2 в квартире"))
     assert not is_sale_real_estate_lot(listing(source, "id", title="Здание — объект культурного наследия"))
+
+
+def test_only_requested_full_clean_walk_counts():
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_incremental import checkpoint_payload
+    result = SourceSyncResult("torgi.gov.ru", status="success", catalogue_end_reached=True)
+    assert not checkpoint_payload(result)["catalogue_walk_complete"]
+    result.full_walk_requested = True
+    assert checkpoint_payload(result)["catalogue_walk_complete"]
+    result.resumed_from_run_id = "partial"
+    assert not checkpoint_payload(result)["catalogue_walk_complete"]
+
+
+def test_only_verified_nonconflicting_detail_can_supplement_geo():
+    from bankrotai.services.sale_evidence import facts_for, resolution_inputs
+    original = facts_for(listing("torgi.gov.ru", "id", address=None, cadastral_number=None))
+    fresh = facts_for(listing("torgi.gov.ru", "id", address="ул. Мира, 1", cadastral_number=A))
+    assert resolution_inputs(original, {"fresh": fresh}) == original
+    fresh["identity_verified"] = True
+    merged = resolution_inputs(original, {"fresh": fresh})
+    assert merged["objects"] == [{"cadastre": A, "address": "ул. Мира, 1"}]
+    assert original["address"] is None
+    conflict = dict(fresh, objects=[{"cadastre": B, "address": None}])
+    assert resolution_inputs(merged, {"fresh": conflict}) == merged
+
+
+def test_resume_needs_contiguous_runs_and_exact_checkpoint():
+    from bankrotai.services.sale_audit import recent_cycles, validate_chain
+    from bankrotai.services.sale_evidence import digest
+    cp = {"filter_signature": "v", "resume_cursor": "b", "connector_checkpoint": {"at": "b"}}
+    first = SimpleNamespace(sync_run_id="a", items_failed=0, status="partial", checkpoint_json=cp)
+    last = SimpleNamespace(sync_run_id="b", items_failed=0, status="success", checkpoint_json={
+        "filter_signature": "v", "catalogue_end_reached": True, "resumed_from_run_id": "a"})
+    pages = [[dict(filter="v", next="b", checkpoint_sha256=digest({"at": "b"}))],
+             [dict(filter="v", cursor="b")]]
+    assert list(recent_cycles([last, first])) == [[first, last]]
+    assert validate_chain([first, last], pages)
+    assert not validate_chain([last], pages[1:])
+    cp["connector_checkpoint"]["at"] = "x"
+    assert not validate_chain([first, last], pages)
+
+
+def test_report_requires_three_independent_inventories_and_ignores_fast_refresh():
+    from bankrotai.db import LotSyncRun, LotSyncSourceRun, SalePage
+    from bankrotai.services.sale_audit import survey
+    source = "bidexpert.ru"
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        for key in ("one", "two", "three", "fast"):
+            db.add(LotSyncRun(id=key, trigger_type="test", status="success"))
+            db.add(LotSyncSourceRun(sync_run_id=key, source_system=source, status="success",
+                checkpoint_json={"full_walk_requested": key != "fast", "filter_signature": "v",
+                                 "catalogue_end_reached": True}))
+            if key != "fast":
+                db.add(SalePage(run_id=key, source=source, ordinal=1,
+                    evidence={"cursor": None, "next": None, "pagination": "terminal", "filter": "v",
+                              "rows": [{"id": "a", "outcome": "accepted"}]}))
+        db.commit()
+        refs = {source: {key: ["a"] for key in ("one", "two", "three")}}
+        assert survey(db, refs)["sources"][source]["three_verified"]
+        refs[source]["one"].append("b")
+        assert not survey(db, refs)["sources"][source]["three_verified"]

@@ -32,6 +32,25 @@ def candidate_for_detail(lot: Any) -> bool:
             and lot.detail_level != "detail")
 
 
+def resolution_inputs(facts: dict, outcome: dict) -> dict:
+    """Supplement shadow inputs only with non-conflicting, identity-checked detail."""
+    fresh = outcome.get("fresh") or {}
+    if not fresh.get("identity_verified"):
+        return facts
+    old = [o["cadastre"] for o in facts["objects"] if o["cadastre"]]
+    new = [o["cadastre"] for o in fresh["objects"] if o["cadastre"]]
+    if old and new and set(old) != set(new):
+        return facts
+    if facts["address"] and fresh["address"] and facts["address"] != fresh["address"]:
+        return facts
+    address = facts["address"] or fresh["address"]
+    objects = facts["objects"] if old else fresh["objects"]
+    if len(objects) == 1:
+        objects = [dict(objects[0], address=address)]
+    return dict(facts, objects=objects, address=address,
+                documents=facts["documents"] or fresh["documents"])
+
+
 def facts_for(lot: Any) -> dict:
     raw = lot.raw_data or {}
     values = raw.get("cadastral_numbers") or []

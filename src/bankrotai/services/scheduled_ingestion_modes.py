@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from sqlalchemy import or_
+
 from bankrotai.db import LotSyncSourceRun, session_scope
 from bankrotai.services.ingestion import default_source_specs, fast_source_specs, source_full_specs
 from bankrotai.services.ingestion_incremental import incremental_specs, retry_specs
@@ -56,8 +58,12 @@ def fast_nationwide_source_specs(
             .filter_by(
                 source_system="torgi.gov.ru",
                 status="success",
-                complete_source_run=True,
             )
+            .filter(or_(
+                LotSyncSourceRun.complete_source_run.is_(True),
+                (LotSyncSourceRun.checkpoint_json["full_walk_requested"].as_boolean().is_(True)
+                 & LotSyncSourceRun.checkpoint_json["catalogue_walk_complete"].as_boolean().is_(True)),
+            ))
             .order_by(LotSyncSourceRun.finished_at.desc())
             .first()
         )
