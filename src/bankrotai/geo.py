@@ -34,9 +34,9 @@ from bankrotai.services.geo_address_candidates import (
     is_incomplete_address,
     is_region_only_address,
 )
+from bankrotai.services.geo_transport import cadastral_get
 from bankrotai.services.geo_resilience import (
-    GeoProviderUnavailable,
-    classify_transport_exception,
+    GeoProviderUnavailable, classify_transport_exception,
     record_provider_failure,
     record_provider_success,
     require_provider,
@@ -1012,8 +1012,8 @@ class CadastralGeocoder:
                     else:
                         request_timeout = CADASTRAL_REQUEST_TIMEOUT
 
-                    resp = requests.get(
-                        self.nspd_search_url,
+                    resp = cadastral_get(
+                        self.nspd_search_url, retry_dns=not interactive,
                         params=params,
                         headers=headers,
                         timeout=request_timeout,
@@ -1084,7 +1084,7 @@ class CadastralGeocoder:
                         time.sleep(min(0.08, max(0.0, remaining - 1.1)))
                         continue
                     # A single slow parcel should not suppress the next five minutes of bulk work.
-                    if interactive or category != "read_timeout" or failure_state.circuit_open_until:
+                    if category != "dns_error" and (interactive or category != "read_timeout" or failure_state.circuit_open_until):
                         self._open_circuit("nspd")
                     logger.warning(
                         "NSPD request failed for %s; category=%s remaining=%.3fs: %s",
@@ -1672,7 +1672,6 @@ def resolve_lot_geo(
         cadastral_number=cadastral_candidates[0] if cadastral_candidates else None,
     )
     provider_address_fallbacks: list[str] = []
-
     def remember_provider_address(
         result: CadastralObjectResult | None,
         expected_cadastral_number: str | None,
@@ -1887,8 +1886,7 @@ def resolve_lot_geo(
 
     # Only send an object identifier or a structured property address to the reserve.
     if bulk and os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"}:
-        from bankrotai.services.nspdmps import lookup
-
+        from bankrotai.services.nspdmps import address_skip_reason, lookup
         number = cadastral_candidates[0] if cadastral_candidates else None
         query = address_candidates[0] if address_candidates else address
         try:
@@ -1899,6 +1897,8 @@ def resolve_lot_geo(
             accepted = accept(reserve, "nspdmps",
                               expected_cadastral_number=number or (reserve.cadastral_number if reserve else None),
                               validation_address=address if number else query)
+            if reserve is None and not number:
+                attempts[-1]["reason"] = address_skip_reason(query, title) or "no_coordinates"
             if accepted:
                 return accepted
 

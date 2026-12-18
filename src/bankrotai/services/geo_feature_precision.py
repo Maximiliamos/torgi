@@ -18,6 +18,8 @@ def normalize_house(value: str) -> str:
 
 def property_number(address: str | None) -> str:
     value = address or ''
+    # A separated uppercase suffix at a field boundary belongs to the house.
+    value = re.sub(r'(?<=\d)\s+([А-ЯЁA-Z])(?=\s*(?:[,;]|$))', r'\1', value)
     number = r'[0-9]{1,5}(?:(?:\s*[-–‑]\s*)?[а-яёa-z])?(?:\s*[/\-]\s*[0-9]{1,5}[а-яa-z]?)?'
     unit = r'(?:\s*,?\s*(?:корпус|корп\.?|[кk]\.?|строение|стр\.?|[сc]\.?)\s*[0-9]{1,4}[а-яa-z]?)*'
     token = number+unit

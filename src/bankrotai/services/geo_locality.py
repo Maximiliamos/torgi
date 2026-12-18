@@ -23,7 +23,7 @@ _DETAIL = re.compile(
     r"\b(?:дом|д|стр|вл|здание|участок|уч|кв|квартира|корпус)\.?\s*№?\s*\d|"
     r"\b(?:ул\.|улица\b|переулок\b|проспект\b|шоссе\b|проезд\b|набережная\b)|"
     r"\b(?:снт|днт|днп|гск|территория)\b|(?:\d+\s*(?:метр\w*|км|м)\s+от\b)", re.I)
-_DISTRICT = re.compile(r"\b(?:муниципальный|городской|округ|район|р-н|м\.о|г\.о)\b", re.I)
+_DISTRICT = re.compile(r"\b(?:муниципальный|городской|округ|район|м\.\s*р-н|р-н|м\.о|г\.о)\b", re.I)
 
 
 def _normal(value):
@@ -35,17 +35,38 @@ def _districts(value):
             if _DISTRICT.search(part)} - {""}
 
 
+def _coarse_address(address):
+    """A street without a building or parcel is still only a settlement hint."""
+    if not address or re.search(r"\b(?:вблизи|ориентир\w*|около|относительно|напротив|почтовый|осмотр|организатор)\b|а/я", address, re.I):
+        return ""
+    coarse = re.sub(r"(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address)
+    if property_number(coarse) or re.search(r"\d", coarse):
+        return ""
+    street = property_street(coarse)
+    if street:
+        if not re.fullmatch(r"[а-яё -]{2,65}", street[1]):
+            return ""
+        # Remove only the single confirmed unnumbered field. All other
+        # structured and free-text hints keep their original strict checks.
+        parts = coarse.split(",")
+        fields = [i for i, value in enumerate(parts) if property_street(value)]
+        if len(fields) != 1:
+            return ""
+        parts.pop(fields[0])
+        coarse = ",".join(parts)
+    coarse = re.sub(r"(?i)(^|,\s*)р\.\s*п\.\s*", r"\1поселок ", coarse)
+    return re.sub(r"(?i)(?<=[а-яё])с разрешенным использованием\b.*$", "", coarse)
+
+
 def locator(item):
     address = item.address or ""
     if not address or item.cadastral_number or item.cadastral_numbers:
         return None
     # A cadastral quarter identifies an area, not an individual parcel.
-    coarse = re.sub(r"(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address)
-    if property_number(coarse) or property_street(coarse) or re.search(r"\d", coarse):
+    coarse = _coarse_address(address)
+    if not coarse or any(_DETAIL.search(s or "") for s in (coarse, item.title, item.description)):
         return None
-    if any(_DETAIL.search(s or "") for s in (address, item.title, item.description)):
-        return None
-    name = _normal(expected_locality_name(address))
+    name = _normal(expected_locality_name(coarse))
     code = normalize_region_code(item.region_code) or region_code_from_text(item.region_name)
     if not code or code in {"77", "78", "92"} or not re.fullmatch("[а-я -]{2,65}", name):
         return None
@@ -142,7 +163,7 @@ def can_save_center(session, lot, result):
         if any(card.get(k) for k in ("cadastral_numbers", "cadastral_number", "cadastralNumber", "cadNumber")):
             return False
         numbers, address = card_inputs(card)
-        if numbers or (address and (property_street(address) or property_number(address))):
+        if numbers or (address and (property_number(address) or (property_street(address) and address != lot.address))):
             return False
     return not any(_DETAIL.search(s or "") for s in (source.title, source.description))
 
@@ -152,9 +173,10 @@ def requeue_localities_once(session):
     from bankrotai.db import AppSetting, GeoFailure, ProcessedLot as Lot
     from bankrotai.services.map_lifecycle import active_map_condition
 
-    key = "geo_locality_center_v1"
+    key = "geo_locality_center_v2"
     if session.scalar(select(AppSetting.id).where(AppSetting.key == key)):
         return 0
+    prior_version = session.scalar(select(AppSetting.id).where(AppSetting.key == "geo_locality_center_v1"))
     query = (select(GeoFailure, Lot.address, Lot.cadastral_number, Lot.cadastral_numbers,
                     Lot.title, Lot.description, Lot.region_name, Lot.region_code)
              .join(Lot, Lot.id == GeoFailure.lot_id)
@@ -164,7 +186,8 @@ def requeue_localities_once(session):
                     Lot.address.is_not(None), active_map_condition()))
     count = 0
     for row in session.execute(query):
-        if locator(row):
+        if (locator(row) and (not prior_version or property_street(row.address)
+                or re.search(r"м\.\s*р-н|р\.\s*п\.|[а-яё]с разрешенным использованием", row.address, re.I))):
             failure = row[0]
             failure.status = "queued"
             failure.next_retry_at = utc_now()

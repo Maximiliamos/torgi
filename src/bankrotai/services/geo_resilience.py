@@ -187,6 +187,8 @@ def record_provider_failure(
     if failures >= _PROVIDER_FAILURE_THRESHOLD:
         # A slow local address query should not disable Photon for a whole batch.
         cooldown = 15 if provider == "photon" and category == "read_timeout" else _PROVIDER_CIRCUIT_SECONDS
+        if category == "dns_error" and provider in {"nspd", "nspdmps"}:
+            cooldown = min(300, 30 * 2 ** min(failures - _PROVIDER_FAILURE_THRESHOLD, 4))
         open_until = max(float(open_until or 0), now + cooldown)
     state = ProviderHealth(
         provider=provider,
@@ -222,6 +224,7 @@ def _dependency_health(dependency: str) -> tuple[float | None, float | None, str
 def _refresh_global_circuit(now: float | None = None) -> dict[str, Any]:
     now = now or time.time()
     degraded: list[str] = []
+    latest_failure = 0.0
     healthy_recent = 0
     for dependency in sorted(_EXTERNAL_DEPENDENCIES):
         last_failure_at, last_success_at, last_category = _dependency_health(dependency)
@@ -232,6 +235,7 @@ def _refresh_global_circuit(now: float | None = None) -> dict[str, Any]:
             and (not last_success_at or last_success_at < last_failure_at)
         ):
             degraded.append(dependency)
+            latest_failure = max(latest_failure, last_failure_at)
         elif (
             last_success_at
             and now - last_success_at <= _GLOBAL_FAILURE_WINDOW_SECONDS
@@ -241,7 +245,8 @@ def _refresh_global_circuit(now: float | None = None) -> dict[str, Any]:
     current = _load_json(_GLOBAL_KEY)
     open_until = float(current.get("circuit_open_until") or 0)
     if len(degraded) >= 2:
-        open_until = max(open_until, now + _GLOBAL_CIRCUIT_SECONDS)
+        # A status read is not a new outage. Anchor the hold to actual failures.
+        open_until = max(open_until, latest_failure + _GLOBAL_CIRCUIT_SECONDS)
     elif healthy_recent >= 2:
         open_until = 0
     elif open_until <= now:
