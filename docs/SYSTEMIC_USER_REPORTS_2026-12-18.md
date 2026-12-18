@@ -206,3 +206,23 @@ previews above; approve a small explicit batch and its preimage/rollback;
 check the drawer dates and status, keeping the current tile version while
 possible. Rebuild tiles only when an approved change actually affects
 membership or point placement. The read-only checks do not apply any fixes.
+
+### Torgi Russia: explicit HTTP access refusal
+
+A first-party HTTP 401, 403 or 451 stops the page instead of quarantining
+individual rows or interpreting the catalogue as empty. The rejected page
+cannot publish tentative statuses, archive lots, or update source facts.
+Preflight preserves the exact status without retaining response bodies or
+query secrets. The durable source hold excludes this source from scheduled
+walks, recovery probes, retries, and date refresh; it does not affect other
+providers or turn into a network-wide outage through the circuit. A refusal
+from a different linked provider does not set the Torgi Russia hold.
+
+Do not change the client identity, network, or the existing operator pause
+to get around the refusal. Once the provider confirms permission and request
+budget, the operator can record an ISO-8601 UTC approval in
+`TORGI_RUSSIA_AUTOMATIC_ACCESS_APPROVED_AT`, with a timestamp strictly after
+the stored refusal. The ordinary access checks still apply. The date lane
+remains blocked until a verified, authorized probe has succeeded. A later
+explicit refusal reinstates the hold. Local snapshot replay does not make
+a request and cannot clear the hold or prove provider recovery.

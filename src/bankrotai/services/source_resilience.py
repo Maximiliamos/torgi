@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import SourceHealthState, utc_now
+from bankrotai.services.torgi_russia_access import HOLD, REFUSAL_KEY, SOURCE as TORGI_RUSSIA, access_hold, refusal_status, refused_at
 
 
 SOURCE_CIRCUIT_FAILURE_THRESHOLD = 3
@@ -347,6 +348,7 @@ def source_resilience_status(
         circuit_state = "half_open"
     return {
         "source_system": source_system,
+        "provider_access_hold": access_hold(state, now=current),
         "circuit_state": circuit_state,
         "circuit_open_until": open_until,
         "next_retry_at": _parse_timestamp(metadata.get("next_retry_at")),
@@ -370,7 +372,8 @@ def source_circuit_blocks(
     *,
     now: datetime | None = None,
 ) -> bool:
-    return source_resilience_status(session, source_system, now=now)["circuit_state"] in {"open", "half_open"}
+    state = source_resilience_status(session, source_system, now=now)
+    return state["provider_access_hold"] or state["circuit_state"] in {"open", "half_open"}
 
 
 def _retry_delay(classification: SourceFailureClassification, consecutive_failures: int) -> int | None:
@@ -412,6 +415,8 @@ def record_source_outcome(
     now = utc_now().replace(tzinfo=None)
     state = _state(session, source_system)
     metadata = dict(state.metadata_json or {})
+    if (historic_refusal := refused_at(state)) is not None:
+        metadata.setdefault(REFUSAL_KEY, historic_refusal.isoformat())
 
     if success:
         for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
@@ -439,6 +444,8 @@ def record_source_outcome(
         return source_resilience_status(session, source_system, now=now)
 
     classification = classify_source_error(error)
+    if source_system == TORGI_RUSSIA and refusal_status(error) is not None:
+        metadata[REFUSAL_KEY] = now.isoformat()
     if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
         metadata["fedresurs_access_refused_at"] = now.isoformat()
 
@@ -527,6 +534,8 @@ def source_retry_decision(
 ) -> dict[str, Any]:
     current = (now or utc_now()).replace(tzinfo=None)
     status = source_resilience_status(session, source_system, now=current)
+    if status["provider_access_hold"]:
+        return {"schedule": False, "reason": "access_gate_blocked", "countdown_seconds": None, **status}
     if status["circuit_state"] == "open":
         open_until = status["circuit_open_until"]
         seconds = max(1, int((open_until - current).total_seconds())) if open_until else SOURCE_CIRCUIT_COOLDOWN_SECONDS
@@ -642,7 +651,9 @@ def sources_due_for_probe(session: Session, *, now: datetime | None = None) -> l
         if state.source_system == "tbankrot.ru":
             continue
         status = source_resilience_status(session, state.source_system, now=current)
-        if status["circuit_state"] == "half_open" or state.source_system in globally_degraded:
+        if not status["provider_access_hold"] and (
+            status["circuit_state"] == "half_open" or state.source_system in globally_degraded
+        ):
             values.add(state.source_system)
     return sorted(values)
 
@@ -674,7 +685,12 @@ def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -
         from bankrotai.services.sberbank_ast_health import probe_sberbank_ast_catalogue
 
         return probe_sberbank_ast_catalogue(timeout_seconds=timeout_seconds)
-    if source_system == "torgi-russia.ru":
+    if source_system == TORGI_RUSSIA:
+        from bankrotai.db import read_session_scope
+
+        with read_session_scope() as session:
+            if source_resilience_status(session, source_system)["provider_access_hold"]:
+                return {"success": False, "source_system": source_system, "error": HOLD}
         # A simple HEAD check on the former alias (or HTTP 200 interstitial)
         # previously prevented automatic recovery for weeks. Verify actual
         # normalized lots at the real, validated SSR catalogue instead.
@@ -717,6 +733,8 @@ def record_source_probe(
     now = utc_now().replace(tzinfo=None)
     state = _state(session, source_system)
     metadata = dict(state.metadata_json or {})
+    if (historic_refusal := refused_at(state)) is not None:
+        metadata.setdefault(REFUSAL_KEY, historic_refusal.isoformat())
 
     classification = classify_source_error(error) if not success else None
     if classification is not None and _is_gate_block(classification, error):
@@ -747,8 +765,12 @@ def record_source_probe(
                 "operational_failure": False,
             }
         )
+        if source_system == TORGI_RUSSIA and not access_hold(state, now=now):
+            metadata["last_error_category"] = None
     else:
         assert classification is not None
+        if source_system == TORGI_RUSSIA and refusal_status(error) is not None:
+            metadata[REFUSAL_KEY] = now.isoformat()
         if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
             metadata["fedresurs_access_refused_at"] = now.isoformat()
         metadata.update(

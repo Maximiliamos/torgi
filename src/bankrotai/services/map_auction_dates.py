@@ -242,6 +242,9 @@ def source_access_error(session, source: str) -> str | None:
     if source == "fedresurs.ru":
         return automatic_access_error(session)
     status = source_resilience_status(session, source)
+    if status.get("provider_access_hold"):
+        from bankrotai.services.torgi_russia_access import HOLD
+        return HOLD
     if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)

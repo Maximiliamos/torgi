@@ -2258,3 +2258,50 @@ def test_journal_commit_exclusions_and_shadow_queue(sessions, batch, monkeypatch
     with sessions() as session:
         assert session.scalar(select(ProcessedLot)).current_geo_lat is None
         assert session.scalar(select(SaleObjectWork)).state == "matched"
+
+
+def test_exact_torgi_russia_refusal_does_not_persist_tentative_page_or_stop_other_source(sessions, monkeypatch):
+    from dataclasses import replace
+    import requests
+    from bankrotai.services.source_resilience import source_circuit_blocks
+    from bankrotai.services.torgi_russia_access import APPROVAL_ENV, SOURCE, TorgiRussiaAccessRefused
+
+    monkeypatch.delenv(APPROVAL_ENV, raising=False)
+    original = replace(lot("torgi-russia:1"), source_system=SOURCE, source="torgi-russia")
+    with sessions() as session:
+        persist_lot(session, original)
+        session.commit()
+    calls = []
+
+    class Refusing(FakeConnector):
+        source_id = SOURCE
+        capabilities = frozenset({"search", "detail_enrichment"})
+        detail_enrichment_version = 1
+
+        async def search(self, filters, cursor=None):
+            calls.append("catalogue")
+            return await super().search(filters, cursor)
+
+        async def enrich_lot(self, item):
+            calls.append("detail")
+            answer = requests.Response()
+            answer.status_code = 403
+            raise TorgiRussiaAccessRefused(answer)
+
+    refuser = Refusing([[replace(original, auction_status="closed", start_price=333_000)]])
+    peer = FakeConnector([[lot("peer")]])
+    service = NationwideIngestionService(sessions, connector_factory=lambda source: refuser if source == SOURCE else peer)
+    russia = SourceSyncSpec(SOURCE, {}, reconcile_missing=False)
+    other = SourceSyncSpec("test-source", {}, reconcile_missing=False)
+    first_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=2)
+    first = asyncio.run(service.run(first_id, (russia, other)))
+    outcomes = {entry["source_system"]: entry for entry in first["sources"]}
+    assert outcomes[SOURCE]["status"] == "failed" and outcomes["test-source"]["status"] == "success"
+    with sessions() as session:
+        still = session.scalar(select(ProcessedLot).where(ProcessedLot.external_id == original.external_id))
+        assert still.auction_status == "active" and not still.is_archived
+        assert still.start_price == original.start_price
+        assert source_circuit_blocks(session, SOURCE)
+    second_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+    asyncio.run(service.run(second_id, (russia,)))
+    assert calls == ["catalogue", "detail"]

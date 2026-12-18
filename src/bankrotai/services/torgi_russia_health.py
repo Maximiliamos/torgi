@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from bankrotai.services.torgi_russia_access import TorgiRussiaAccessRefused, refusal_status
+
 
 def probe_torgi_russia_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, Any]:
     from bankrotai.scraper_contracts import TorgiRussiaSearchFilters
@@ -58,6 +60,9 @@ def probe_torgi_russia_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, A
             "catalogue_total": int(total),
             "details_or_archive_verified": False,
         }
+    except TorgiRussiaAccessRefused as exc:
+        return {"success": False, "source_system": "torgi-russia.ru", "url": url,
+                "http_status": refusal_status(exc), "error_type": type(exc).__name__, "error": str(exc)}
     except Exception as exc:
         # Operator diagnostics can retain the error class and bounded reason,
         # never arbitrary page content, cookies or user/session tokens.

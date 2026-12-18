@@ -335,6 +335,12 @@ class NationwideIngestionService:
         try:
             committed = prior_checkpoint(self.session_factory, run_id, spec, result)
             ensure_automatic_access(self.session_factory, run_id, spec.source_id)
+            if spec.source_id == "torgi-russia.ru":
+                from bankrotai.services.source_resilience import source_resilience_status
+                from bankrotai.services.torgi_russia_access import HOLD
+                with self.session_factory() as session:
+                    if source_resilience_status(session, spec.source_id)["provider_access_hold"]:
+                        raise RuntimeError(HOLD)
             discovery_started = time.perf_counter()
             prepared = await self._await_with_lease_heartbeat(
                 run_id, connector.prepare_catalogue(spec.filters),
@@ -645,7 +651,8 @@ class NationwideIngestionService:
             normalized_lots = ([lot for lot in normalized_lots if lot.external_id in excluded]
                 + resolve_mets_alias_lots(lookup_session, [lot for lot in normalized_lots if lot.external_id not in excluded]))
         evidence_lots = [lot for lot in normalized_lots if lot.external_id not in excluded]
-        persist_exclusions(self.session_factory, result.source_system, evidence_lots, run_id)
+        if result.source_system != "torgi-russia.ru":
+            persist_exclusions(self.session_factory, result.source_system, evidence_lots, run_id)
         for lot in normalized_lots:
             if lot.external_id in excluded:
                 if lot.external_id not in result.seen_external_ids:
@@ -678,8 +685,11 @@ class NationwideIngestionService:
                 }
             enrichment_limit = asyncio.Semaphore(4)
             provider_refused = asyncio.Event()
+            torgi_russia_refusal: Exception | None = None
+            from bankrotai.services.torgi_russia_access import TorgiRussiaAccessRefused
 
             async def enrich_if_needed(lot: Any) -> None:
+                nonlocal torgi_russia_refusal
                 existing = existing_lot_online.get(lot.external_id)
                 previous_raw = existing.raw_data if existing and isinstance(existing.raw_data, dict) else {}
                 current_raw = lot.raw_data if isinstance(lot.raw_data, dict) else {}
@@ -706,6 +716,9 @@ class NationwideIngestionService:
                     try:
                         await refresh_detail_evidence(lot, connector, enrichment_limit, provider_refused)
                     except Exception as exc:
+                        if isinstance(exc, TorgiRussiaAccessRefused):
+                            provider_refused.set()
+                            torgi_russia_refusal = torgi_russia_refusal or exc
                         logger.warning(
                             "%s detail enrichment failed for %s: %s", result.source_system, lot.external_id, exc
                         )
@@ -730,6 +743,10 @@ class NationwideIngestionService:
                 run_id,
                 asyncio.gather(*(enrich_if_needed(lot) for lot in accepted)),
             )
+            if torgi_russia_refusal is not None:
+                # The current page has only tentative facts once exact detail
+                # is forbidden; leave its prior status and facts untouched.
+                raise torgi_russia_refusal
             if result.source_system == "torgi-russia.ru":
                 from bankrotai.torgi_russia_status import keep_verified_closure
 
