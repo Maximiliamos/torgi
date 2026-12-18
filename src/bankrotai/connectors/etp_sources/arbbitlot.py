@@ -23,6 +23,8 @@ from bankrotai.connectors.etp_sources.common import (
 )
 from bankrotai.connectors.etp_sources.source_specific import apply_detail
 from bankrotai.domain import NormalizedLot
+from bankrotai.extractors import extract_cadastral_numbers
+from bankrotai.torgi_russia_address import property_location
 
 
 SOURCE_ID = "arbbitlot.ru"
@@ -222,15 +224,68 @@ def classify_property(classifier: str | None, fallback: str) -> str:
     return fallback
 
 
-def _address(value: str) -> str | None:
-    match = re.search(
-        r"(?:адрес(?:\s*\(местонахождение\))?|местоположение)\s*[:\-]?\s*"
-        r"(.{5,300}?)(?=\s+(?:кадастров|площад|начальн|текущ|статус|шаг|"
-        r"размер\s+обеспеч)\b)",
-        value,
-        re.IGNORECASE,
-    )
-    return _clean(match.group(1)) if match else None
+def _lot_property_cells(soup: BeautifulSoup) -> dict[str, list[str]] | None:
+    """Read only direct label/value pairs inside the individual lot fieldset."""
+    lot_sections = [
+        legend for legend in soup.select("fieldset > legend")
+        if re.fullmatch(r"Информация о лоте\s*№\s*\d+", _clean(legend.get_text(" ", strip=True)), re.I)
+    ]
+    if not lot_sections:
+        return None
+    if len(lot_sections) != 1:
+        return {}
+    fieldset = lot_sections[0].parent
+    data: dict[str, list[str]] = {}
+    for table in fieldset.find_all("table", recursive=False):
+        for label in table.select("td.tdTitle"):
+            if label.find_parent("table") is not table:
+                continue
+            value = label.find_next_sibling()
+            if value is None or value.name != "td" or "tdContent" not in value.get("class", []):
+                continue
+            key = _clean(label.get_text(" ", strip=True)).casefold().rstrip(":")
+            text = _clean(value.get_text(" ", strip=True))
+            if text and text not in data.setdefault(key, []):
+                data[key].append(text)
+    # Some older pages put labelled text directly in the lot fieldset.
+    # Recover only those direct text nodes, never text in adjacent or nested
+    # procedures, recommendations, pause histories, or schedule tables.
+    own_text = _clean(" ".join(str(node) for node in fieldset.find_all(string=True, recursive=False)))
+    label = (r"наименование|описание лота|адрес\s*\(местонахождение\)|адрес объекта|"
+             r"местоположение|адрес|кадастровый номер|кадастровые номера|"
+             r"площадь|статус|дата[^:]{0,70}|начальная цена|текущая цена|шаг")
+    for match in re.finditer(rf"(?<!\w)({label})\s*:\s*(.*?)(?=\s+(?:{label})\s*:|$)", own_text, re.I):
+        key, value = match[1].casefold(), match[2].strip()
+        if key in {*_LOCATION_KEYS, *_ASSET_TEXT_KEYS} and value and value not in data.setdefault(key, []):
+            data[key].append(value)
+    return data
+
+
+_LOCATION_KEYS = ("адрес (местонахождение)", "адрес объекта", "местоположение", "адрес")
+_ASSET_TEXT_KEYS = ("наименование", "описание лота", "кадастровый номер", "кадастровые номера")
+
+
+def _address(cells: dict[str, list[str]] | None, flattened: str) -> str | None:
+    if cells is None:
+        # Older markup without a lot fieldset: require an explicit location
+        # label and stop before an adjacent known field label, even if empty.
+        match = re.search(
+            r"\b(?:адрес\s*\(местонахождение\)|адрес объекта|местоположение)\s*:\s*"
+            r"(.{5,300}?)(?=\s+(?:кадастров\w*\s+номер\w*|площадь|дата\s+[^:]{1,90}|"
+            r"начальная цена|текущая цена|статус|шаг)\s*:|$)",
+            flattened, re.I,
+        )
+        candidates = [property_location("адрес: " + match[1])] if match else []
+    else:
+        candidates = [
+            property_location("адрес: " + value)
+            for key in _LOCATION_KEYS for value in cells.get(key, ())
+        ] + [
+            property_location(value)
+            for key in ("наименование", "описание лота") for value in cells.get(key, ())
+        ]
+    addresses = {address for address in candidates if address}
+    return next(iter(addresses)) if len(addresses) == 1 else None
 
 
 def apply_listing_contract(lot: NormalizedLot, row: Tag, context: str) -> None:
@@ -287,6 +342,43 @@ def _external_id_from_detail_url(detail_url: str) -> str:
     return f"{SOURCE_ID}:{match.group(1)}-{match.group(2)}"
 
 
+def _exact_lot_status(soup: BeautifulSoup, lot_number: str) -> tuple[str, str | None]:
+    """Status belongs to the exact lot fieldset, not the pause/history blocks."""
+    from bankrotai.connectors.etp_sources.status_normalization import _status
+    from bankrotai.torgi_russia_status import public_auction_status
+
+    scopes = [
+        node.parent for node in soup.select("fieldset > legend")
+        if re.fullmatch(r"информация о лоте №\s*" + re.escape(lot_number),
+                        _clean(node.get_text(" ", strip=True)), re.I)
+    ]
+    if len(scopes) != 1:
+        return "unknown", None
+    scope = scopes[0]
+    observations: set[str] = set()
+    for label in scope.select("td.tdTitle"):
+        if label.find_parent("fieldset") is not scope or _clean(label.get_text(" ", strip=True)).rstrip(":").casefold() != "статус":
+            continue
+        value = label.find_next_sibling("td")
+        if value is None or "tdContent" not in value.get("class", ()):
+            continue
+        observed = _clean(value.get_text(" ", strip=True)).casefold().replace("ё", "е").rstrip(".")
+        if observed:
+            observations.add(observed)
+    if len(observations) != 1:
+        return "unknown", None
+    text = observations.pop()
+    if text in {"отменен организатором", "торги отменены организатором"}:
+        return "closed", text
+    canonical = public_auction_status(text)
+    if canonical != "unknown":
+        return canonical, text
+    # Only non-terminal secondary mappings are safe. The shared mapper is
+    # intended for larger text and uses substring matches for cancellation.
+    fallback = _status(text)
+    return (fallback if fallback in {"scheduled", "paused"} else "unknown"), text
+
+
 def apply_detail_contract(lot: NormalizedLot, value: str) -> None:
     fields = detail_fields(value)
     start_price = fields["start_price"]
@@ -303,7 +395,6 @@ def apply_detail_contract(lot: NormalizedLot, value: str) -> None:
     lot.start_price = float(start_price)
     current_price = fields["current_price"]
     lot.current_price = float(current_price) if current_price is not None else None
-    lot.address = _address(value) or lot.address
     lot.procedure_number = str(fields["trade_id"])
     lot.deposit_amount = (
         float(fields["deposit_amount"]) if fields["deposit_amount"] is not None else None
@@ -324,9 +415,6 @@ def apply_detail_contract(lot: NormalizedLot, value: str) -> None:
     lot.property_type = classifier
     lot.category = classify_property(classifier, lot.category)
 
-    lowered = _clean(value).lower()
-    if "отменён организатором" in lowered or "отменен организатором" in lowered:
-        lot.auction_status = "closed"
     raw = dict(lot.raw_data or {})
     raw.update({
         "procedure_id": fields["trade_id"],
@@ -356,7 +444,19 @@ def parse_detail(
         external_id=external_id or expected_external_id,
     )
     soup = _soup(html)
-    apply_detail_contract(lot, _clean(soup.get_text(" ", strip=True)))
+    flattened = _clean(soup.get_text(" ", strip=True))
+    apply_detail_contract(lot, flattened)
+    property_cells = _lot_property_cells(soup)
+    lot.address = _address(property_cells, flattened)
+    if property_cells is not None:
+        cadastres = extract_cadastral_numbers(" ".join(
+            value for key in _ASSET_TEXT_KEYS for value in property_cells.get(key, ())
+        ))
+        lot.cadastral_number = cadastres[0] if len(cadastres) == 1 else None
+        lot.raw_data["cadastral_numbers"] = cadastres
+        lot.raw_data["lot_property_scope_checked"] = True
+    lot.auction_status, source_status = _exact_lot_status(soup, str(lot.raw_data["lot_number"]))
+    lot.raw_data["source_status_text"] = source_status
     sale_type = expected_external_id.split(":")[1].rsplit("-", 1)[0]
     lot.auction_type = sale_form(sale_type)
     start, end = application_window(soup, sale_type)
@@ -416,6 +516,10 @@ def merge_verified_detail(
 
     raw = dict(result.raw_data or {})
     detail_raw = detail.raw_data or {}
+    if detail_raw.get("lot_property_scope_checked") is True:
+        result.address = detail.address
+        result.cadastral_number = detail.cadastral_number
+        raw["cadastral_numbers"] = detail_raw["cadastral_numbers"]
     raw.update({
         "procedure_id": detail_raw.get("procedure_id"),
         "lot_number": detail_raw.get("lot_number"),

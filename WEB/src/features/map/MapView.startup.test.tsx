@@ -508,6 +508,26 @@ describe("tile marker review updates", () => {
     }), "*"));
   });
 
+  it("warns about an unverified status without hiding the lot or changing its marker", async () => {
+    vi.mocked(fetchMapLotDetail).mockResolvedValue({
+      ...mapLot(1),
+      status_verification: { state: "source_access_error", checked_at_utc: null, reason: "elapsed_stored_clock" },
+    });
+    vi.mocked(fetchMapTile).mockResolvedValue({ features: [
+      { kind: "lot", id: 1, lat: 55.6, lon: 37.4, title: "Лот с неясным статусом" },
+    ] });
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    act(() => sendMapMessage(frame, "bankrotai-ready"));
+    act(() => sendViewport(frame, [37.4, 55.6, 37.41, 55.61], 10));
+    await waitFor(() => expect(fetchMapTile).toHaveBeenCalled());
+    const tileCalls = vi.mocked(fetchMapTile).mock.calls.length;
+    act(() => sendMapMessage(frame, "bankrotai-select", { lotId: 1 }));
+    expect(await screen.findByText("Не удалось проверить статус на площадке. Карточка может быть неактуальна.")).toBeVisible();
+    expect(screen.getByLabelText("Карточка выбранного лота")).toBeVisible();
+    expect(fetchMapTile).toHaveBeenCalledTimes(tileCalls);
+  });
+
   it("targets only the affected visible marker without refetching its tile", async () => {
     vi.mocked(fetchMapLotDetail).mockImplementation(async (id) => ({
       ...mapLot(id),

@@ -166,7 +166,12 @@ class LotOnlineClient:
                                         expected_external_id=expected_external_id, requested_url=url)
         reference = fields.pop("sales_reference", None)
         primary = fields.get("primary_auction_url")
+        from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
         form = str(fields.get("auction_type") or "").casefold()
+        minimum_price = rad_minimum_price_form(form)
+        date_fields = ("application_start_at", "application_deadline") if minimum_price else (
+            "application_start_at", "application_deadline", "auction_at",
+        )
         is_auction = form.startswith("аукцион")
         if (not primary and reference and ("публичн" in form or is_auction)
                 and (not fields.get("application_start_at") or not fields.get("application_deadline")
@@ -181,21 +186,29 @@ class LotOnlineClient:
                 "application_start_at", "application_deadline", "auction_at") if k in dates):
                 raise LotOnlineClientError("RAD sales dates conflict with catalogue")
             fields.update(dates)
-        if primary and any(fields.get(field) is None for field in (
-            "application_start_at", "application_deadline", "auction_at"
-        )):
+        if primary and any(fields.get(field) is None for field in date_fields):
             from bankrotai.connectors.lot_online_dates import parse_primary_dates
             linked = self.session.get(primary, timeout=self.timeout, allow_redirects=False)
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
             linked.raise_for_status()
             primary_dates = parse_primary_dates(linked.content, primary)
-            for key in ("application_start_at", "application_deadline", "auction_at"):
+            for key in date_fields:
                 if fields.get(key) and primary_dates.get(key) and fields[key] != primary_dates[key]:
                     raise LotOnlineClientError("RAD primary dates conflict with catalogue")
             for key, value in primary_dates.items():
-                if value is not None:
+                if value is not None and not (minimum_price and key == "auction_at"):
                     fields[key] = value
+        # Exchange / linked platform clocks can each be individually valid
+        # yet belong to different revisions. Validate the merged observation
+        # before either ingestion or the date-only worker can certify it.
+        start = fields.get("application_start_at")
+        end = fields.get("application_deadline")
+        auction = fields.get("auction_at")
+        if start and end and start > end:
+            raise LotOnlineClientError("RAD application interval is inverted")
+        if "аукцион" in form and auction and end and auction < end:
+            raise LotOnlineClientError("RAD auction precedes the application deadline")
         return fields
 
     def parse_detail_fields(self, content: bytes, page_url: str, *,
@@ -390,7 +403,7 @@ class LotOnlineClient:
         # Prefer the lot's own description and product title, both scoped to
         # the exact opened asset, before any generic labelled fallback.
         title_text = self._detail_text(title_node)
-        from bankrotai.connectors.lot_online_dates import primary_lot_url
+        from bankrotai.connectors.lot_online_dates import primary_lot_url, rad_minimum_price_form
         from bankrotai.connectors.rad_sales import sales_reference
         primary_url = primary_lot_url(soup)
         address = self._compact_property_address(
@@ -421,16 +434,17 @@ class LotOnlineClient:
         schema_fingerprint = hashlib.sha256(json.dumps(
             schema_shape, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")).hexdigest()
+        auction_type = labelled_value("вид процедуры")
         return {
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
             "description": description or None,
             "application_start_at": application_start,
             "application_deadline": application_deadline,
-            "auction_at": auction_at,
+            "auction_at": None if rad_minimum_price_form(auction_type) else auction_at,
             "primary_auction_url": primary_url,
             "sales_reference": sales_reference(soup),
-            "auction_type": labelled_value("вид процедуры"),
+            "auction_type": auction_type,
             "start_price": parse_money(labelled_value("начальная цена", "стартовая цена")),
             "current_price": parse_money(labelled_value("текущая цена")),
             "url": page_url,

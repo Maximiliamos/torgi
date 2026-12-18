@@ -10,6 +10,10 @@ from bs4 import BeautifulSoup
 PRIMARY_HOSTS = frozenset({"arrested.lot-online.ru", "privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
 
 
+def rad_minimum_price_form(value: object) -> bool:
+    return isinstance(value, str) and " ".join(value.casefold().split()) == "продажа по минимально допустимой цене"
+
+
 def checked_primary_url(url: str) -> tuple[str, str] | None:
     try:
         parsed = urlsplit(url)

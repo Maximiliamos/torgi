@@ -408,3 +408,33 @@ def test_lot_table_does_not_infer_a_deadline_from_a_broken_period():
     assert detail.application_start_at is detail.application_deadline is None
     with pytest.raises(ValueError, match="individual_lot_section_not_proven"):
         parse_detail(PROFILE, html + html, detail_url_value=detail_request_url(key), external_id=key)
+
+
+def test_explicit_pause_overrides_the_application_prefix():
+    key = "aukcioncenter.ru:103550099:5"
+    html = """
+    <table><thead><tr><th>Лот №5: Земельный участок с двумя строениями</th></tr></thead>
+      <tbody><tr><td>Статус торгов</td><td>идёт приём заявок (приостановлены)</td></tr></tbody>
+    </table>
+    """
+    detail = parse_detail(PROFILE, html, detail_url_value=detail_request_url(key), external_id=key)
+    assert detail.auction_status == "paused"
+    assert detail.raw_data["source_lifecycle"] == "paused"
+
+
+@pytest.mark.parametrize(("clock", "expected"), [("", None), (" 00:00", "2026-06-25T00:00:00")])
+def test_exact_auction_clock_required_not_results_or_proposals(clock, expected):
+    key = "aukcioncenter.ru:103550099:5"
+    html = f"""
+    <table><thead><tr><th>Лот №5: Земельный участок с двумя строениями</th></tr></thead>
+      <tbody>
+        <tr><td>Статус торгов</td><td>идёт приём заявок</td></tr>
+        <tr><td>Дата проведения торгов:</td><td>25.06.2026{clock}</td></tr>
+        <tr><td>Начало подачи предложений о цене имущества</td><td>25.06.2026 10:00</td></tr>
+        <tr><td>Дата и время подведения результатов торгов</td><td>24.06.2026 18:00</td></tr>
+      </tbody>
+    </table>
+    """
+    detail = parse_detail(PROFILE, html, detail_url_value=detail_request_url(key), external_id=key)
+    assert (detail.auction_at.isoformat() if detail.auction_at else None) == expected
+    assert detail.auction_status == "active"

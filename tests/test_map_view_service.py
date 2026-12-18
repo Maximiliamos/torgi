@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -43,6 +43,8 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
             description="",
             category="land",
             current_price=Decimal("1000000"),
+            lot_url="https://example.test/procedures/190/1",
+            cadastral_number="76:23:010101:101",
             auction_status="active",
             current_geo_lat=57.6,
             current_geo_lon=39.8,
@@ -59,6 +61,8 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
             description="",
             category="land",
             current_price=Decimal("1100000"),
+            lot_url="https://example.test/procedures/190/1",
+            cadastral_number="76:23:010101:101",
             auction_status="active",
             duplicate_of_id=primary.id,
         )
@@ -115,6 +119,18 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
 
         response = build_map_lots_response(session, city_slug=None, include_archived=False, limit=100)
         detail = build_map_lot_detail(session, primary_id)
+        duplicate_detail = build_map_lot_detail(session, duplicate_id)
+        assert duplicate_detail is not None and detail is not None
+        assert duplicate_detail["publication_identity_key"] == detail["publication_identity_key"]
+        assert len(detail["publication_identity_key"]) == 64
+        # Even a persisted duplicate link must not put another lot's card in the UI.
+        duplicate.lot_url = "https://example.test/procedures/190/1#different-lot"
+        duplicate.cadastral_numbers = ["76:23:010101:101", "76:23:010101:102"]
+        hidden = build_map_lot_detail(session, primary_id)
+        other = build_map_lot_detail(session, duplicate_id)
+        assert hidden is not None and other is not None
+        assert [item["processed_lot_id"] for item in hidden["sources"]] == [primary_id]
+        assert other["publication_identity_key"] != hidden["publication_identity_key"]
 
     assert response["total"] == 1
     assert detail is not None
@@ -508,3 +524,26 @@ def test_map_response_can_defer_cold_full_dataset_statistics() -> None:
     assert truncated["truncated"] is True
     assert truncated["total"] == 2
     assert truncated["without_coordinates"] == 0
+
+
+
+def test_exact_map_detail_warns_about_old_status_without_changing_it():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = ProcessedLot(source_system="torgi.gov.ru", external_id="torgi_gov:100_1",
+                           category="land", title="Лот", auction_status="active")
+        canonical = CanonicalLot(canonical_key="map-review", title="Лот", category="land")
+        session.add_all((lot, canonical))
+        session.flush()
+        source = SourceLot(canonical_lot_id=canonical.id, processed_lot_id=lot.id,
+                           source_system=lot.source_system, external_id=lot.external_id,
+                           source_status="active", is_archived=False,
+                           application_deadline=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=3))
+        session.add(source)
+        session.commit()
+        result = build_map_lot_detail(session, lot.id)
+        assert result is not None
+        assert result["status"] == "active"
+        assert result["status_verification"]["state"] == "needs_review"
+        assert not lot.is_archived and not session.dirty

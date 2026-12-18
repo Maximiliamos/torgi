@@ -17,13 +17,14 @@ from bankrotai.services.data_integrity_provenance import (
     _as_utc,
     _geo_status,
 )
+from bankrotai.services.report_quality_signals import bidexpert_gis_candidate, publication_review_signals
 from bankrotai.services.source_verification_metadata import source_field_value_sha256
 
 
 _DEFAULT_DUPLICATE_EDGE_LIMIT = 250_000
 
 
-def _source_scan_columns() -> list[Any]:
+def _source_scan_columns(*, report_signals: bool) -> list[Any]:
     return [
         SourceLot.id.label("id"),
         SourceLot.canonical_lot_id.label("canonical_lot_id"),
@@ -31,6 +32,9 @@ def _source_scan_columns() -> list[Any]:
         SourceLot.source_system.label("source_system"),
         SourceLot.external_id.label("external_id"),
         SourceLot.source_status.label("source_status"),
+        *([SourceLot.address.label("address"), SourceLot.cadastral_number.label("cadastral_number"),
+           SourceLot.raw_data.label("raw_data"), SourceLot.auction_type.label("auction_type")]
+          if report_signals else []),
         SourceLot.is_active.label("is_active"),
         SourceLot.is_archived.label("is_archived"),
         SourceLot.archived_at.label("archived_at"),
@@ -104,6 +108,7 @@ def audit_data_integrity(
     sample_limit: int = 100,
     batch_size: int = 250,
     duplicate_edge_limit: int = _DEFAULT_DUPLICATE_EDGE_LIMIT,
+    report_signals: bool = False,
 ) -> dict[str, Any]:
     """Inspect source links, GEO lineage and date/status invariants without writes.
 
@@ -152,7 +157,7 @@ def audit_data_integrity(
     while True:
         source_query = (
             select(
-                *_source_scan_columns(),
+                *_source_scan_columns(report_signals=report_signals),
                 ProcessedLot.id.label("target_processed_id"),
                 ProcessedLot.source_system.label("target_source_system"),
                 ProcessedLot.external_id.label("target_external_id"),
@@ -172,6 +177,12 @@ def audit_data_integrity(
             break
         last_source_id = int(source_batch[-1]["id"])
 
+        cross_refs = {row["id"]: target for row in source_batch
+                      if (target := bidexpert_gis_candidate(row)) is not None}
+        gis_projections = dict(session.execute(select(ProcessedLot.external_id, ProcessedLot.id).where(
+            ProcessedLot.source_system == "torgi.gov.ru",
+            ProcessedLot.external_id.in_(set(cross_refs.values())),
+        )).all()) if cross_refs else {}
         for source in source_batch:
             source_status = normalize_status(str(source.get("source_status") or ""))
             target_exists = source.get("target_processed_id") is not None
@@ -244,6 +255,16 @@ def audit_data_integrity(
             if source_status == "scheduled" and auction_at is not None and auction_at < now_utc - timedelta(days=1):
                 add("scheduled_with_past_auction_at_candidate", {"source_lot_id": source["id"]},
                     source_system=source.get("source_system"), status=source_status, observed_at=created_at)
+            if (report_signals and identity_matches and source_status in {"active", "scheduled", "paused"}
+                    and not source.get("is_archived")):
+                for issue in publication_review_signals(source):
+                    add(issue, source_sample, source_system=source.get("source_system"),
+                        status=source_status, observed_at=created_at)
+                counterpart = gis_projections.get(cross_refs.get(source["id"]))
+                if counterpart is not None:
+                    add("explicit_cross_source_publication_review_candidate",
+                        {**source_sample, "counterpart_processed_lot_id": counterpart},
+                        source_system=source.get("source_system"), status=source_status, observed_at=created_at)
             if identity_matches:
                 target_status = normalize_status(str(source.get("target_auction_status") or ""))
                 if (
@@ -554,7 +575,14 @@ def audit_data_integrity(
 
     return {
         "report": "data_integrity_audit",
-        "version": 3,
+        "version": 4,
+        "user_report_signals_enabled": report_signals,
+        "user_report_signal_semantics": {
+            "population": "Exact-linked active, scheduled or paused nonarchived source publications only.",
+            "applicable_dates": "Only known procedure types; unavailable or unproven dates are not counted as wrong.",
+            "no_trusted_preview_stored": "Absence from the projection, not evidence about photos at the source.",
+            "explicit_cross_source_publication_review_candidate": "Same provider lot link; review procedure clocks and asset composition before merge.",
+        },
         "geo_provenance_semantics": {
             "lineage_confirmed": "Persisted v3 source/field and GEO input hashes agree; original source bytes are not independently verified.",
             "confirmed": "Reserved for independent primary-source evidence verification; not emitted by this audit.",

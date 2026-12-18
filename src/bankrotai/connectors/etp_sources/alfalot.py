@@ -6,17 +6,21 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from collections.abc import Callable
 
 from bankrotai.connectors.base import ConnectorHealth, ConnectorPage
 from bankrotai.connectors.etp_sources.alfalot_audit import (
     canonical_lot_url, extract_detail_fields, lot_entity_from_url,
 )
-from bankrotai.connectors.etp_sources.common import EtpSearchFilters, HtmlEtpConnector, SourceSchemaError
+from bankrotai.connectors.etp_sources.common import (
+    EtpSearchFilters, HtmlEtpConnector, SourceAccessError, SourceSchemaError, _safe_provider_url,
+)
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_area, extract_cadastral_numbers
 from bankrotai.services.asset_category import classify_category
 from bankrotai.services.property_address_evidence import extract_asset_property_address
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+from bankrotai.torgi_russia_status import public_auction_status
 
 API_URL = "https://etp.alfalot.ru/searchServlet"
 PAGE_SIZE = 20
@@ -58,7 +62,7 @@ def _date(value):
     if not isinstance(value, str):
         return None
     match = re.search(r"\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}", value)
-    return datetime.strptime(match.group(), "%d.%m.%Y %H:%M") if match else None
+    return _labelled_date(match.group()) if match else None
 
 
 def _labelled_date(value: object) -> datetime | None:
@@ -67,7 +71,10 @@ def _labelled_date(value: object) -> datetime | None:
         return None
     match = re.fullmatch(r"\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})(?:\s*\(?МСК\)?)?\s*", value, re.IGNORECASE)
     if match:
-        return datetime.strptime(match.group(1), "%d.%m.%Y %H:%M")
+        try:
+            return datetime.strptime(match.group(1), "%d.%m.%Y %H:%M")
+        except ValueError:
+            return None
     # Current LotCard renders labelled timestamps with Russian month names.
     match = re.fullmatch(r"\s*(\d{1,2})\s+([а-яё]{3,8})\.?\s+(\d{4})\s+(\d{2}):(\d{2})\s+МСК\s*",
                          value, re.IGNORECASE)
@@ -95,20 +102,16 @@ def normalize_detail(row, content, *, checked_at):
         raise SourceSchemaError("alfalot.ru: catalogue/detail lot-number mismatch")
     title = str(fields["title"])
     cadastres = extract_cadastral_numbers(title)
-    cad = cadastres[0] if cadastres else None
+    cad = cadastres[0] if len(cadastres) == 1 else None
     address = (fields["address"] if isinstance(fields["address"], str) else None) or extract_asset_property_address(
         title=title, description=title, cadastral_number=cad)
-    status_text = str(fields["status"] or "").casefold().replace("ё", "е")
-    if "прием заявок" in status_text and not any(word in status_text for word in ("заверш", "окончен")):
-        status = "active"
-    elif "объявлен" in status_text:
-        status = "scheduled"
-    elif "приостанов" in status_text:
+    status_text = " ".join(str(fields["status"] or "").casefold().replace("ё", "е").split())
+    if re.search(r"\bприостановлен[оыа]?\b", status_text):
         status = "paused"
-    elif any(word in status_text for word in ("торги заверш", "лот продан", "отменен", "торги не состоял", "торги состоял")):
-        status = "closed"
+    elif re.fullmatch(r"(?:(?:торги|лот|аукцион|процедура)\s+)?объявлен[оыа]?[.]?", status_text):
+        status = "scheduled"
     else:
-        status = "unknown"
+        status = public_auction_status(status_text)
     initial_value, current_value = fields["start_price_kopecks"], fields["current_price_kopecks"]
     initial = initial_value if isinstance(initial_value, int) else None
     current = current_value if isinstance(current_value, int) else None
@@ -151,6 +154,54 @@ class AlfalotConnector(HtmlEtpConnector):
     def _request(self, page):
         return self._read_request("get", API_URL, params=catalogue_params(page),
                                   timeout=self.timeout, allow_redirects=False)
+
+    async def audit_sample(
+        self, *, detail: bool = True, before_request: Callable[[], None] | None = None,
+    ) -> ConnectorPage:
+        """One catalogue GET and at most one scoped detail GET; never retry."""
+        if self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason)
+
+        def once(url, **kwargs):
+            checked_url = _safe_provider_url(self.profile, url)
+            if before_request is not None:
+                before_request()
+            return self._check_response(self.session.get(
+                checked_url, timeout=self.timeout, allow_redirects=False, **kwargs,
+            ))
+
+        def run() -> ConnectorPage:
+            response = once(API_URL, params=catalogue_params(1))
+            rows, total = parse_catalogue(response.json(), page=1)
+            lots = []
+            expected_id = None
+            candidates = [
+                row for row in rows
+                if classify_category(row.get("title") or "", "") not in {
+                    "other", "car", "equipment", "receivable", "commodity",
+                }
+            ]
+            if detail and candidates:
+                row = candidates[0]
+                entity = lot_entity_from_url(row["lotLink"])
+                if not entity:
+                    raise SourceSchemaError("alfalot.ru: audit identity is not proven")
+                expected_id = "alfalot.ru:" + entity
+                exact = once(canonical_lot_url(entity))
+                candidate = normalize_detail(row, exact.content, checked_at=datetime.now(timezone.utc))
+                if is_sale_real_estate_lot(candidate):
+                    lots.append(candidate)
+            return ConnectorPage(items=lots, next_cursor="2" if total > len(rows) else None, metadata={
+                "source": self.source_id, "page": 1, "response_url": response.url,
+                "catalogue_items": len(rows), "total_items": total, "items_on_page": len(lots),
+                "sample_only": True, "audit_detail_observed": bool(lots),
+                "audit_request_count": 1 + int(expected_id is not None),
+                "audit_detail_external_id": expected_id,
+                "audit_catalogue_rows": len(rows), "audit_candidate_count": len(candidates),
+                "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False,
+            })
+
+        return await asyncio.to_thread(run)
 
     async def search(self, filters, cursor=None):
         normalized = filters if isinstance(filters, EtpSearchFilters) else EtpSearchFilters(**(filters or {}))

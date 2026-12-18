@@ -17,6 +17,7 @@ from bankrotai.logic import _sync_source_lot, apply_lot_status, log_action, norm
 from bankrotai.regions import REGIONS_BY_CODE
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
 from bankrotai.services.duplicate_projection_policy import valid_duplicate_target
+from bankrotai.services.stale_status_review import status_observation
 
 
 DEFAULT_REPORT_FIELDS = (
@@ -61,6 +62,26 @@ def _state(record, source) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _gallery_preview_change(record, source, lot):
+    if record.source_system != "bidexpert.ru":
+        return None
+
+    def refs(raw):
+        receipt = raw.get("bidexpert_gallery_v1") if isinstance(raw, dict) else None
+        if (not isinstance(receipt, dict) or receipt.get("source_system") != record.source_system
+                or receipt.get("external_id") != record.external_id):
+            return []
+        images = receipt.get("image_urls")
+        return images if isinstance(images, list) and all(isinstance(url, str) for url in images) else []
+
+    newer = refs(lot.raw_data)
+    previous = refs(source.raw_data) if source is not None else []
+    if not newer or newer == previous:
+        return None
+    return {"before": len(previous), "after": len(newer),
+            "observation_sha256": hashlib.sha256(json.dumps(newer).encode()).hexdigest()}
+
+
 def _repair_state(session, record, source, apply):
     query = select(CanonicalLot).where(
         CanonicalLot.id == source.canonical_lot_id if source is not None
@@ -86,9 +107,13 @@ def _repair_state(session, record, source, apply):
 def repair_reported_lots(
     session, *, evidence: list[dict], apply: bool = False,
     allow_reviewed_source_fields: bool = False, expected_states: dict[int, str] | None = None,
-    recheck_geo_ids: set[int] | None = None, last_report: int = 44,
+    recheck_geo_ids: set[int] | None = None, first_report: int = 1, last_report: int = 44,
 ) -> dict[str, Any]:
-    reported_ids = set(session.scalars(select(LotIssueReport.lot_id).where(LotIssueReport.id <= last_report)))
+    if not 1 <= first_report <= last_report:
+        raise ValueError("Expected an ascending positive report range")
+    reported_ids = set(session.scalars(select(LotIssueReport.lot_id).where(
+        LotIssueReport.id.between(first_report, last_report),
+    )))
     return _repair_exact_lots(
         session, evidence=evidence, allowed_lot_ids=reported_ids, apply=apply,
         allow_reviewed_source_fields=allow_reviewed_source_fields,
@@ -141,6 +166,34 @@ def _repair_exact_lots(
         metadata = ("region_slug", "region_name", "detail_level") if audit_scope == "report" or "cadastral_number" in observed else ("detail_level",)
         observed.update(name for name in metadata if getattr(lot, name) is not None)
         observed &= set(SOURCE_FIELDS)
+        status_proof = status_observation(lot) if "auction_status" in observed else "unknown"
+        # A historical or inferred "expired" label is not terminal evidence.
+        # With a date/price-only receipt, never reapply the stored status as a new observation.
+        if status_proof == "unknown":
+            observed.discard("auction_status")
+        elif status_proof == "terminal":
+            lot.auction_status = "closed"
+        if lot.source_system == "bidexpert.ru" and "notice_number" in observed and source is not None:
+            from bankrotai.services.bidexpert_gis_evidence import KEY, preserve_bidexpert_notice
+            if KEY in lot.raw_data:
+                lot.notice_number = preserve_bidexpert_notice(
+                    None, lot.raw_data, lot.source_system, lot.external_id, source,
+                )
+
+        rejected_step = lot.raw_data.get("detail_current_price_rejected_as_auction_step")
+        if rejected_step is not None:
+            proof = (source.raw_data or {}).get("verified_source_fields") if source is not None else None
+            # The fetch started from a report snapshot. If either projection
+            # has since acquired a different price, do not erase that value.
+            if not (
+                lot.source_system == "tbankrot.ru" and lot.current_price is None
+                and lot.raw_data.get("detail_identity_verified") is True
+                and lot.raw_data.get("detail_external_id") == record.external_id
+                and _plain(record.current_price) == rejected_step
+                and (source is None or _plain(source.current_price) in {None, rejected_step})
+                and (not isinstance(proof, dict) or "current_price" not in proof)
+            ):
+                observed.discard("current_price")
         fresh_cadastres = lot.raw_data.get("cadastral_numbers") if "cadastral_number" in observed else None
         if fresh_cadastres and (not isinstance(fresh_cadastres, list)
                                 or any(not isinstance(value, str) for value in fresh_cadastres)):
@@ -153,6 +206,8 @@ def _repair_exact_lots(
             value = getattr(lot, name)
             if _plain(current) != _plain(value):
                 changes[name] = {"before": _plain(current), "after": _plain(value)}
+        if gallery_change := _gallery_preview_change(record, source, lot):
+            changes["verified_gallery"] = gallery_change
         if fresh_cadastres and set(fresh_cadastres) != set(record.cadastral_numbers or []):
             changes["cadastral_numbers"] = {"before": record.cadastral_numbers, "after": fresh_cadastres}
         parent = session.get(ProcessedLot, record.duplicate_of_id) if record.duplicate_of_id else None
@@ -173,7 +228,7 @@ def _repair_exact_lots(
                 setattr(policy_lot, name, getattr(record, name) if name in PROCESSED_FIELDS else getattr(source, name, None))
         exclude_from_property_map = not is_sale_real_estate_lot(policy_lot)
         effective_status = normalize_status(lot.auction_status if "auction_status" in observed else record.auction_status)
-        if effective_status == "closed" and not record.is_archived:
+        if status_proof == "terminal" and not record.is_archived:
             changes["is_archived"] = {"before": False, "after": True}
         elif ("auction_status" in observed and effective_status in {"active", "scheduled"}
               and record.is_archived and not exclude_from_property_map):
@@ -274,10 +329,6 @@ def _repair_exact_lots(
             if (not record.is_archived and lot.auction_status in {"active", "scheduled"}
                     and (record.current_geo_lat is None or record.current_geo_lon is None)):
                 record.needs_geo_check = True
-        if normalize_status(lot.auction_status) == "closed":
-            record.is_archived = True
-            record.closed_at = record.closed_at or utc_now()
-            record.archived_at = record.archived_at or utc_now()
         if entry["exclude_from_property_map"]:
             record.is_archived = source.is_archived = True
             source.is_active = False

@@ -31,6 +31,7 @@ from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
+from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.source_resilience import (
     SourceFailureClassification, classify_source_error, record_source_outcome,
@@ -170,6 +171,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     current = now or datetime.now(timezone.utc)
     rows = _candidate_rows(session, published_ids, source)
     result: list[tuple[datetime, int, int]] = []
+    overdue: set[int] = set()
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
         # its stored history, but do not let three such refusals stop valid lots.
@@ -189,6 +191,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
+        if include_complete and stale_clock(item, current) is not None:
+            overdue.add(row.id)
         core_missing = needs_date_refresh(item)
         start_missing = source_auction_date(item, "application_start_at") is None
         if core_missing or start_missing or include_complete:
@@ -206,8 +210,14 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     ordered = sorted(result)
     gaps = [entry for entry in ordered if entry[1] < 2]
     complete = [entry for entry in ordered if entry[1] == 2]
-    if not include_complete or not complete or not gaps:
+    # Keep the existing gap/closure allocation: order stale clocks first
+    # only inside its closure lane, never mark their projection closed.
+    if include_complete:
+        complete.sort(key=lambda entry: (entry[0], entry[2] not in overdue, entry[2]))
+    if not include_complete or not complete:
         return [entry[2] for entry in ordered]
+    if not gaps:
+        return [entry[2] for entry in complete]
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
@@ -232,6 +242,9 @@ def source_access_error(session, source: str) -> str | None:
     if source == "fedresurs.ru":
         return automatic_access_error(session)
     status = source_resilience_status(session, source)
+    if status.get("provider_access_hold"):
+        from bankrotai.services.torgi_russia_access import HOLD
+        return HOLD
     if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)
@@ -247,7 +260,7 @@ def _template(row: SourceLot) -> NormalizedLot:
         title=row.title or "", description=row.description or "", category=row.category or "other",
         region_slug=row.region_code, region_name=row.region_name, address=row.address,
         cadastral_number=row.cadastral_number, vin=None, area=None, start_price=None, current_price=None,
-        auction_status=row.source_status or "unknown", lot_url=row.lot_url, source_url=row.source_url,
+        auction_status="unknown", lot_url=row.lot_url, source_url=row.source_url,
         detail_level="search", raw_data={})
 
 
@@ -478,6 +491,10 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raw["verified_timing_links"] = {key: detail_raw.get(key) for key in (
             "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
             "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
+    from bankrotai.services.torgi_gov_normalization import GIS_TIMING_KEY, gis_timing_receipt
+    gis_receipt = gis_timing_receipt(row.source_system, row.external_id, detail_raw)
+    if gis_receipt:
+        raw[GIS_TIMING_KEY] = gis_receipt
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
     raw[RECEIPT] = {
@@ -640,8 +657,14 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
-                        closed = apply_observed_closure(
-                            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                        status = status_observation(detail)
+                        if status == "terminal":
+                            closed = apply_observed_closure(
+                                session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                        observed_row = session.get(SourceLot, source_id)
+                        if observed_row is not None:
+                            record_status_review(
+                                observed_row, fetched_at=fetched_at, outcome=status, detail=detail, run_id=run_id)
                     if self.refresh_geo_inputs and row.processed_lot_id is not None:
                         from bankrotai.services.source_detail_geo_repair import repair_source_details_for_geo
                         repair = repair_source_details_for_geo(
@@ -677,6 +700,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                             "source_lot_id": failed_row.id, "processed_lot_id": failed_row.processed_lot_id,
                             "source_url": failed_row.source_url or failed_row.lot_url,
                             "run_id": run_id}}
+                        if self.refresh_closures:
+                            record_status_review(
+                                failed_row, fetched_at=fetched_at, outcome=outcome, run_id=run_id)
                         session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
                 # Account for the final detail outcome, not the generic exception class.

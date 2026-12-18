@@ -16,6 +16,7 @@ from bankrotai.domain import NormalizedLot
 from bankrotai.services.detail_freshness import compare_source_values
 from bankrotai.services.geo_cadastral_retention import retained_batch_ids
 from bankrotai.services.source_verification_metadata import ingestion_metadata
+from bankrotai.services.bidexpert_gis_evidence import preserve_bidexpert_notice
 from bankrotai.logic import (
     _canonical_key,
     _raw_value,
@@ -165,7 +166,10 @@ def _source_values(
         "platform_name": lot.platform_name or _raw_value(raw, "etp", "platform_name", "trade_place"),
         "platform_code": lot.platform_code or _raw_value(raw, "etp_code", "platform_code"),
         "procedure_number": lot.procedure_number or _raw_value(raw, "procedure_number", "trade_number"),
-        "notice_number": lot.notice_number or _raw_value(raw, "notice_number", "noticeNumber"),
+        "notice_number": preserve_bidexpert_notice(
+            lot.notice_number or _raw_value(raw, "notice_number", "noticeNumber"),
+            raw, lot.source_system, lot.external_id, existing,
+        ),
         "efresb_message_number": lot.efresb_message_number
         or _raw_value(raw, "efresb_message_number", "fedresurs_message_number"),
         "debtor_name": lot.debtor_name or _raw_value(raw, "debtor", "debtor_name"),

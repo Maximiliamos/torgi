@@ -3,40 +3,28 @@ import type { MapLot } from "../../lib/api";
 export type PublicationGroup = { primaryId: number; lotIds: number[] };
 type Candidate = { id: number | string; title?: string };
 const CAD = /\b\d{1,2}:\d{1,2}:\d{4,10}:\d+\b/g;
-const cadastre = (lot: MapLot) => [...new Set([lot.cadastral_number || "", lot.title].join(" ").match(CAD) || [])].sort();
-const area = (title: string) => title.match(/(?:площад(?:ью|ь|и)|пл\.)\s*([\d.,]+)\s*(?:кв|м²)/i)?.[1]?.replace(",", ".");
-const unit = (title: string) => title.match(/(?:кладовая|квартира|помещение|гараж|бокс|машино.?место)\s*(?:№\s*)?(\d+[а-яa-z/-]*)(?=$|[\s,.;])/i)?.[1]?.toLowerCase();
 const source = (lot: MapLot) => lot.sources?.find(item => item.is_primary)?.source_system || lot.source;
+const SALE_KEY = /^[a-f0-9]{64}$/;
 
-/** Display copies of one sale together; never infer identity from coordinates alone. */
+/** Match only the server's exact sale evidence. Price, coordinates and clocks are not identity. */
 export function sameMapPublication(a: MapLot, b: MapLot): boolean {
-  if (!source(a) || !source(b) || source(a) === source(b) || a.is_archived !== b.is_archived) return false;
-  const one = cadastre(a), two = cadastre(b);
-  if (one.length !== 1 || two.length !== 1 || one[0] !== two[0]) return false;
-  if ([a, b].some(lot => /дол[яиюе]|аренд|прав[оа]\s+требован/i.test(lot.title))) return false;
-  if (area(a.title) !== area(b.title) || unit(a.title) !== unit(b.title)) return false;
-  const p = a.start_price ?? a.current_price, q = b.start_price ?? b.current_price;
-  if (p == null || q == null || Math.abs(p - q) > 1) return false;
-  const offsets = ["auction_at", "application_deadline"].map(key => {
-    const left = a[key as "auction_at"], right = b[key as "auction_at"];
-    return left && right ? Date.parse(left) - Date.parse(right) : NaN;
-  });
-  // Some sources encode Moscow wall time as UTC. Both verified dates must
-  // differ by the exact same offset; a nearby date alone is not proof.
-  return offsets.every(Number.isFinite) && offsets[0] === offsets[1]
-    && [0, 3 * 3600_000].includes(Math.abs(offsets[0]));
+  const key = a.publication_identity_key;
+  return a.id !== b.id && !!source(a) && !!source(b) && source(a) !== source(b)
+    && a.is_archived === b.is_archived && typeof key === "string" && SALE_KEY.test(key)
+    && key === b.publication_identity_key;
 }
 
 export function publicationSources(primary: MapLot, details: MapLot[]): MapLot {
   const sources = new Map<string, MapLot["sources"][number]>();
-  for (const lot of [primary, ...details]) {
+  const proven = details.filter(lot => sameMapPublication(primary, lot));
+  for (const lot of [primary, ...proven]) {
     const items = lot.sources?.length ? lot.sources : [{ processed_lot_id: lot.id,
       source_system: lot.source, external_id: lot.external_id, title: lot.title,
       price: lot.current_price ?? lot.start_price ?? null, url: lot.source_url, is_primary: lot.id === primary.id }];
     for (const item of items) sources.set(`${item.processed_lot_id}|${item.source_system}|${item.external_id}`,
       { ...item, is_primary: item.processed_lot_id === primary.id });
   }
-  return { ...primary, sources: [...sources.values()], display_publication_ids: details.map(lot => lot.id) };
+  return { ...primary, sources: [...sources.values()], display_publication_ids: proven.map(lot => lot.id) };
 }
 
 /** Only inspect coincident candidates, with two bounded workers and shared requests. */

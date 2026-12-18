@@ -108,3 +108,14 @@ def test_http_200_interstitial_is_not_a_healthy_catalogue(monkeypatch):
     result = probe_public_catalogue()
     assert result["success"] is False
     assert "no verified public catalogue" in result["error"]
+
+
+def test_known_http_200_access_interstitial_does_not_replay_or_recover(monkeypatch):
+    interstitial = response(200, cookie=False)
+    interstitial._content = b'<head><meta name="robots" content="noindex, noarchive"></head><div class="gorizontal-vertikal"></div>'
+    source, calls = connector(monkeypatch, [interstitial])
+    with pytest.raises(SourceAccessError, match="access interstitial") as error:
+        source._read_request("get", URL, timeout=1)
+    from bankrotai.services.source_resilience import classify_source_error
+    assert classify_source_error(error.value).category == "access_limited"
+    assert calls == [URL]

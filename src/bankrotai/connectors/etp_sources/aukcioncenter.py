@@ -214,6 +214,11 @@ def _source_status(text: str, *, active_filter: bool) -> tuple[str, str | None]:
     """
     del active_filter  # retained in the call interface as provenance only
     lowered = text.lower()
+    # The portal renders the pause modifier after its ordinary application
+    # state. It must be read as one explicit state, not as an active prefix.
+    paused = re.search(r"\bид[её]т\s+при[её]м\s+заявок\s*\(\s*приостановлены\s*\)", lowered)
+    if paused:
+        return "paused", paused.group()
     explicit = next((marker for marker in _STATUS_MARKERS if marker in lowered), None)
     if explicit:
         if explicit == "объявлены":
@@ -226,6 +231,8 @@ def _source_status(text: str, *, active_filter: bool) -> tuple[str, str | None]:
 
 def _lifecycle_kind(raw_status: str | None) -> str:
     value = (raw_status or "").lower()
+    if "приостановлены" in value:
+        return "paused"
     if "отмен" in value:
         return "cancelled"
     if "заверш" in value or "окончен" in value:
@@ -758,14 +765,13 @@ def parse_detail(
 
     auction_at = None
     auction_match = re.search(
-        r"(?:аукцион\s+состоится|дата\s+проведения(?:\s+торгов)?)"
-        r"[^\d]{0,80}(\d{2}\.\d{2}\.\d{4})(?:[^\d]{0,40}(\d{2}:\d{2}))?",
+        r"(?:аукцион\s+состоится|дата(?:\s+и\s+время)?\s+проведения(?:\s+(?:торгов|аукциона))?)"
+        r"\s*[:–—-]?\s*(\d{2}\.\d{2}\.\d{4})[ ,]+(?:в\s+)?(\d{2}:\d{2})(?!\d)",
         timing,
         re.I,
     )
     if auction_match:
-        raw = auction_match.group(1) + (" " + auction_match.group(2) if auction_match.group(2) else " 00:00")
-        auction_at = _parse_datetime(raw)
+        auction_at = _parse_datetime(f"{auction_match.group(1)} {auction_match.group(2)}")
 
     title = re.split(
         r"\s+(?:начальн\w*\s+(?:продажн\w*\s+)?(?:цен\w*|стоимост\w*)|"

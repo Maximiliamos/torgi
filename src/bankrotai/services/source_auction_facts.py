@@ -2,9 +2,11 @@
 from datetime import datetime, timezone
 import re
 
-from bankrotai.services.linked_timing import evidence, form_kind
+from bankrotai.services.linked_timing import evidence
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
+from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.services.source_verification_metadata import verification_value
+from bankrotai.services.torgi_gov_normalization import GIS_NO_AUCTION_KINDS, GIS_SOURCE, gis_form_kind, gis_timing_receipt
 
 AUCTION_DATE_FIELDS = ("application_start_at", "application_deadline", "auction_at")
 
@@ -18,17 +20,28 @@ def auction_timing_kind(source) -> str:
     linked = evidence(source).get("kind")
     if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
-    if source.source_system == "torgi.gov.ru":
-        official_kind = form_kind(original.get("biddForm"))
-        if official_kind in {"minimum_price", "notice"}:
+    external_id = getattr(source, "external_id", None)
+    if source.source_system == GIS_SOURCE:
+        official_kind = gis_timing_receipt(source.source_system, external_id, raw).get("kind")
+        if official_kind in GIS_NO_AUCTION_KINDS or official_kind == "auction":
+            return official_kind
+        official_kind = gis_form_kind(original.get("biddForm"))
+        if official_kind is not None:
             return official_kind
     receipt = raw.get("map_auction_dates_refresh")
     refreshed_type = None
     if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
-            and receipt.get("external_id") == source.external_id
+            and isinstance(external_id, str) and external_id
+            and receipt.get("external_id") == external_id
             and receipt.get("status") in {"completed", "no_date_found"}
             and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
         refreshed_type = receipt.get("observed_auction_type")
+    if source.source_system == "lot-online.ru" and (
+        rad_minimum_price_form(refreshed_type)
+        or (not refreshed_type and _scoped_identity(source, raw, 4)
+            and rad_minimum_price_form(raw.get("auction_type")))
+    ):
+        return "minimum_price"
     values = ((refreshed_type,) if refreshed_type else
               (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm")))
     names: list[str] = []
@@ -38,6 +51,11 @@ def auction_timing_kind(source) -> str:
         elif value:
             names.append(str(value))
     text = " ".join(names).casefold()
+    # This exact official sale form is an application notice, not an
+    # auction. Mirrors may publish only the name, without the GIS IPS code.
+    if any(re.fullmatch(r"сообщение\s+о\s+предоставлении\s*\(реализации\)", name.strip(), re.I)
+           for name in names):
+        return "notice"
     compact = re.sub(r"[\s_-]", "", text)
     if (re.search(r"публичн\w*\s+предлож", text)
             or any(term in compact for term in ("publicoffer", "publicproposal", "pubproposal"))):
@@ -75,6 +93,14 @@ def trusted_preview_raw(source) -> dict:
         # Older enrichment globally scanned recommendations for preview links
         # and images. Keep that history, but do not show it as this lot's media.
         return {}
+    if source.source_system == "bidexpert.ru":
+        gallery = raw.get("bidexpert_gallery_v1")
+        if isinstance(gallery, dict):
+            if gallery.get("source_system") != source.source_system or gallery.get("external_id") != source.external_id:
+                return {key: value for key, value in raw.items() if key != "image_urls"}
+            urls = gallery.get("image_urls")
+            if isinstance(urls, list) and all(isinstance(url, str) for url in urls):
+                return {**raw, "image_urls": urls}
     return raw
 
 
@@ -107,9 +133,27 @@ def source_auction_date(source, field: str) -> datetime | None:
         )
         if blocked and not _newer_timing_proof(raw, field, value):
             return None
+    external_id = getattr(source, "external_id", None)
+    if source.source_system == GIS_SOURCE:
+        exact = gis_timing_receipt(source.source_system, external_id, raw)
+        if field in (exact.get("conflicts") or ()):
+            # A contradictory exact-source clock is not a verified observation
+            # even if a legacy non-null value remains in storage for review.
+            return None
+        if field == "auction_at" and auction_timing_kind(source) in GIS_NO_AUCTION_KINDS:
+            return None
+    if field == "auction_at" and auction_timing_kind(source) == "notice":
+        return None
+    if (field == "auction_at" and source.source_system == "lot-online.ru"
+            and auction_timing_kind(source) == "minimum_price"):
+        return None
+    if (field == "auction_at" and source.source_system == "torgi-russia.ru"
+            and auction_timing_kind(source) == "public_offer"):
+        return None
     if (field == "auction_at" and isinstance(receipt, dict)
             and receipt.get("source_system") == source.source_system
-            and receipt.get("external_id") == source.external_id
+            and isinstance(external_id, str) and external_id
+            and receipt.get("external_id") == external_id
             and receipt.get("status") in {"completed", "no_date_found"}
             and receipt.get("auction_at_applicable") is False
             and auction_timing_kind(source) in {"public_offer", "minimum_price", "sealed_bids", "notice"}):
@@ -124,7 +168,20 @@ def source_auction_date(source, field: str) -> datetime | None:
         if source.source_system == "lot-online.ru":
             scoped = _scoped_identity(source, raw, 4) and field in (raw.get("detail_observed_fields") or [])
         else:
-            scoped = _scoped_identity(source, raw, 7) and raw.get(field) not in (None, "")
+            local_value = to_moscow_datetime(value)
+            exact_detail = (_scoped_identity(source, raw, 7)
+                            and isinstance(raw.get(field), str))
+            detail_clock = to_moscow_datetime(raw.get(field)) if exact_detail else None
+            catalogue = raw.get("catalogue_date_evidence")
+            catalogue_fields = catalogue.get("fields") if isinstance(catalogue, dict) else None
+            catalogue_clock = to_moscow_datetime(catalogue_fields.get(field)) if (
+                isinstance(catalogue, dict) and isinstance(catalogue_fields, dict) and catalogue.get("version") == 1
+                and catalogue.get("external_id") == source.external_id
+            ) else None
+            # A scoped catalogue row can fill a genuine gap without waiting
+            # for detail. Disagreement remains a review case, not a new fact.
+            scoped = (local_value is not None and local_value in {detail_clock, catalogue_clock}
+                      and (detail_clock is None or catalogue_clock is None or detail_clock == catalogue_clock))
         if not proven and not scoped:
             # Legacy enrichment could read recommendation timelines. Keep
             # historical values in storage, but do not present them as facts.

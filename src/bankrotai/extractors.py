@@ -217,6 +217,25 @@ def extract_cadastral(text: str) -> str | None:
     return nums[0] if nums else None 
  
  
+_PROPERTY_ADDRESS_NON_LOCATION_TAIL = re.compile(
+    r"(?:[.,;]\s*|\s+)(?=(?:"
+    r"ограничени[ея]\s+прав(?:а|о)?\s+и\s+обременени[ея]|"
+    r"ограничени[ея]\s+прав(?:а|о)?\s+и\s*$|"
+    r"собственник(?:и)?\s*:|взыск(?:атель)?\s*:|цена\s*:|"
+    r"п\s*[.]\s*\d{3,}[-–—][а-яё]{2,}\s+от\s+\d{1,2}[.]\d{1,2}[.]\d{2,4}\b"
+    r"))",
+    re.IGNORECASE,
+)
+
+
+def strip_property_address_nonlocation_tail(address: str | None) -> str | None:
+    """Strip explicit legal/price record labels following a property location."""
+    if not address:
+        return address
+    tail = _PROPERTY_ADDRESS_NON_LOCATION_TAIL.search(address)
+    return (address[:tail.start()].rstrip(" ,.;") or None) if tail else address
+
+
 def extract_address(text: str) -> str | None: 
     if not text: 
         return None 
@@ -264,7 +283,8 @@ def extract_address(text: str) -> str | None:
         )[0]
         addr = re.sub(r'\s+', ' ', addr)
  
-        if len(addr) >= 15: 
+        addr = strip_property_address_nonlocation_tail(addr)
+        if addr and len(addr) >= 15:
             return addr[:350] 
  
     return None 
