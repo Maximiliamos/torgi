@@ -4,7 +4,7 @@ import re
 import time
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -127,6 +127,49 @@ class BidExpertClient:
             return value or None
         return None
 
+    @classmethod
+    def _detail_gallery_images(cls, card) -> list[str]:
+        # The verified detail card and its gallery are direct siblings inside
+        # .bid-info. Never scan other cards, docs, page chrome or CSS URLs.
+        scope = card.parent
+        if scope is None or "bid-info" not in scope.get("class", []):
+            return []
+        if scope.select(":scope > .bid-card") != [card]:
+            return []
+        galleries = scope.select(":scope > .bid-gallery")
+        if len(galleries) != 1:
+            return []
+        images: list[str] = []
+        for anchor in galleries[0].select('a[data-fancybox="gallery"][href]', limit=100):
+            raw = str(anchor.get("href") or "").strip()
+            if not raw or re.search(r"[\\\x00-\x20\x7f]", raw):
+                continue
+            try:
+                url = urlsplit(urljoin(cls.BASE_URL, raw))
+                if (
+                    url.scheme != "https" or url.username is not None
+                    or url.password is not None or url.port not in (None, 443)
+                ):
+                    continue
+                if url.hostname in {"bidexpert.ru", "www.bidexpert.ru"}:
+                    if not re.search(r"\.(?:jpe?g|png|webp|gif|avif)$", url.path, re.I):
+                        continue
+                elif url.hostname in {"torgi.gov.ru", "www.torgi.gov.ru"}:
+                    if not re.fullmatch(r"/new/file-store/v1/[0-9a-fA-F]{24}", url.path):
+                        continue
+                    if parse_qsl(url.query, keep_blank_values=True) != [("disposition", "inline")]:
+                        continue
+                else:
+                    continue
+            except ValueError:
+                continue
+            src = url._replace(fragment="").geturl()
+            if src not in images:
+                images.append(src)
+            if len(images) == 30:
+                break
+        return images
+
     def parse_detail_html(
         self,
         html: str,
@@ -182,7 +225,12 @@ class BidExpertClient:
         )
         price = parse_money(self._detail_field(card, "Начальная цена"))
         source_status = self._detail_field(card, "Статус") or ""
-        stages = soup.select(".stages-list .stage-item")
+        schedules = soup.select(".bid-info > .bids-stages > .stages-list")
+        if not schedules:
+            schedules = soup.select("body > .stages-list")
+        # The primary timeline is source-scoped; do not borrow a clock or a
+        # status from a second embedded schedule.
+        stages = schedules[0].find_all("div", class_="stage-item", recursive=False) if len(schedules) == 1 else []
         current_stages = [stage.get_text(" ", strip=True) for stage in stages if "current" in stage.get("class", [])]
         status_evidence = " ".join(current_stages) or source_status
         from bankrotai.connectors.etp_sources.status_normalization import _status
@@ -202,22 +250,62 @@ class BidExpertClient:
                 status, status_evidence = card_status, source_status
         if status == "unknown" and source_status.casefold() in {"опубликован", "опубликована"} and not current_stages:
             status = "scheduled"
-        application_start = deadline = auction_at = None
+        timeline: dict[str, set[datetime]] = {
+            "application_start_at": set(), "application_deadline": set(), "auction_at": set(),
+        }
         for stage in stages:
             label = stage.select_one(".title")
-            dates = [self._parse_moscow_datetime(node.get_text(" ", strip=True)) for node in stage.select(".date")]
-            dates = [value for value in dates if value is not None]
-            if label is None or not dates:
+            if label is None:
                 continue
-            text = label.get_text(" ", strip=True).casefold().replace("ё", "е")
-            if "дата проведения торгов" in text:
-                auction_at = dates[0]
-            elif "прием" in text or "подач" in text:
-                if "начал" in text or len(dates) > 1:
-                    application_start = dates[0]
-                if "оконча" in text or "конец" in text or len(dates) > 1:
-                    deadline = dates[-1]
+            name = label.get_text(" ", strip=True).casefold().replace("ё", "е").rstrip(":")
+            nodes = stage.select(".date")
+            # Keep slots even when an individual value is missing. Filtering
+            # them out first makes a one-sided application interval ambiguous.
+            dates = [self._parse_moscow_datetime(node.get_text(" ", strip=True)) for node in nodes]
+            dates_by_field: list[tuple[str, datetime | None]] = []
+            if name in {"дата проведения торгов", "дата проведения аукциона"}:
+                if len(set(dates)) == 1:
+                    dates_by_field.append(("auction_at", dates[0]))
+            elif re.search(r"\b(?:прием\w*|подач\w*)\s+заявок\b", name):
+                if any(node.find_parent("div", class_="date-item") for node in nodes):
+                    for node, value in zip(nodes, dates, strict=True):
+                        slot = node.find_parent("div", class_="date-item")
+                        prefix = slot.select_one(".prefix") if slot else None
+                        direction = prefix.get_text(" ", strip=True).casefold() if prefix else ""
+                        if direction in {"с", "от"}:
+                            dates_by_field.append(("application_start_at", value))
+                        elif direction in {"до", "по"}:
+                            dates_by_field.append(("application_deadline", value))
+                        elif len(dates) == 1 and "начал" in name:
+                            dates_by_field.append(("application_start_at", value))
+                        elif len(dates) == 1 and ("оконча" in name or "конец" in name):
+                            dates_by_field.append(("application_deadline", value))
+                elif len(dates) == 2:
+                    dates_by_field.extend(zip(("application_start_at", "application_deadline"), dates, strict=True))
+                elif len(dates) == 1:
+                    if "начал" in name:
+                        dates_by_field.append(("application_start_at", dates[0]))
+                    elif "оконча" in name or "конец" in name:
+                        dates_by_field.append(("application_deadline", dates[0]))
+            for field, value in dates_by_field:
+                if value is not None:
+                    timeline[field].add(value)
+        dates = {field: next(iter(values)) if len(values) == 1 else None for field, values in timeline.items()}
+        conflicts = {field for field, values in timeline.items() if len(values) > 1}
+        application_start, deadline, auction_at = dates.values()
+        if application_start and deadline and application_start > deadline:
+            application_start = deadline = None
+            conflicts.update(("application_start_at", "application_deadline"))
         lot_url = f"{self.BASE_URL}/bids/lot/?n={lot_id}"
+        image_urls = self._detail_gallery_images(card)
+        media = {
+            "image_urls": image_urls,
+            "bidexpert_gallery_v1": {
+                "source_system": "bidexpert.ru",
+                "external_id": f"bidexpert:{lot_id}",
+                "image_urls": image_urls,
+            },
+        } if image_urls else {}
         return NormalizedLot(
             external_id=f"bidexpert:{lot_id}",
             source="bidexpert",
@@ -244,9 +332,12 @@ class BidExpertClient:
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
                 "source_status": source_status,
+                "provider_trade_category": self._detail_field(card, "Вид торгов"),
+                "date_conflicts": sorted(conflicts),
                 "detail_status_evidence": status_evidence,
                 "current_stage_evidence": current_stages,
                 "raw_endpoint": endpoint,
+                **media,
             },
             auction_type=self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов"),
             application_start_at=application_start,
@@ -341,8 +432,25 @@ class BidExpertClient:
             numbers = extract_cadastral_numbers(title)
             price_node = card.select_one(".start-price")
             price = parse_money(price_node.get_text(" ", strip=True) if price_node else None)
-            deadline_node = card.select_one(".application-submit-end span")
-            deadline = self._parse_moscow_datetime(deadline_node.get_text(" ", strip=True) if deadline_node else "")
+            # Read the official catalogue field even when its value no
+            # longer uses an inner span. A title-only fallback must explicitly
+            # name the deadline and its time zone before publishing a clock.
+            deadline_nodes = card.select(".application-submit-end")
+            deadline_values = {
+                value for node in deadline_nodes
+                if (value := self._parse_moscow_datetime(node.get_text(" ", strip=True))) is not None
+            }
+            title_clocks = set()
+            for match in re.finditer(
+                r"\b(?:подача|при[её]м)\s+заявок\s+до\s*:?\s*"
+                r"(\d{1,2}[-.]\d{1,2}[-.]\d{4}\s*,?\s*\d{1,2}:\d{2})"
+                r"\s*(?:\(\s*МСК\s*\)|МСК\b)(?!\s*[+-]\s*\d)",
+                title, re.I,
+            ):
+                if (value := self._parse_moscow_datetime(match[1])) is not None:
+                    title_clocks.add(value)
+            deadline_values.update(title_clocks)
+            deadline = next(iter(deadline_values)) if len(deadline_values) == 1 else None
             address = extract_address(title)
             region_code = (
                 numbers[0].split(":", 1)[0].zfill(2)
@@ -364,6 +472,7 @@ class BidExpertClient:
                 auction_status="active", lot_url=href, source_url=href, detail_level="search",
                 raw_data={"cadastral_numbers": numbers, "region_code": region_code, "application_deadline": deadline.isoformat() if deadline else None, "raw_endpoint": endpoint, "source_category": filters.category},
                 application_deadline=deadline,
+                auction_timezone="Europe/Moscow" if deadline is not None else None,
             ))
         return result
 

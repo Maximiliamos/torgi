@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 from bankrotai.torgi_russia_detail_fields import (
     collect_primary_detail_labels, is_public_offer, parse_detail_datetime,
 )
-from bankrotai.torgi_russia_status import public_auction_status
+from bankrotai.torgi_russia_status import exact_detail_status
 
 
 def parse_structured_lot_page(html, page_url, client_cls):
@@ -81,7 +81,7 @@ def parse_structured_lot_page(html, page_url, client_cls):
         cadastral_numbers=cadastres, description=description,
         address=detail.get("address") or client_cls._property_address_from_description(str(record.get("title") or "")),
         trade_form=record.get("trade_form") if isinstance(record.get("trade_form"), str) else None,
-        auction_status=public_auction_status(detail.get("source_status")),
+        auction_status=exact_detail_status(detail.get("source_status"), dom_labels),
         application_start_at=date_evidence(
             "application_start_at",
             "начало приема заявок", "начало подачи заявок",
