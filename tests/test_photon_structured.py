@@ -57,8 +57,8 @@ def test_hyphenated_letter_is_not_the_base_building():
 def test_fractional_number_bypasses_rejected_structured_syntax_but_stays_exact():
     search = list(queries("г. Пушкино, пл. Советская, д. 1/7", [], "пушкино",
                           ("площадь", "советская"), "1/7", "50"))
-    assert [route for route, params in search] == ["api"]
-    assert search[0][1]["q"].endswith(", 1/7")
+    assert [route for route, params in search] == ["api", "api"]
+    assert all(params["q"].endswith("1/7") for _, params in search)
     assert search[0][1]["layer"] == "house"
     response = Mock()
     response.json.return_value = {"features": [{"geometry": {"coordinates": [37.8, 56.0]},
@@ -68,5 +68,5 @@ def test_fractional_number_bypasses_rejected_structured_syntax_but_stays_exact()
           patch.object(geo.requests, "get", return_value=response) as get):
         assert geo.PhotonGeocoder("http://photon").geocode(
             "Московская область, г. Пушкино, пл. Советская, д. 1/7") is None
-        assert get.call_count == 1
+        assert get.call_count == 2
         assert get.call_args.args[0].endswith("/api")

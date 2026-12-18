@@ -32,6 +32,8 @@ def queries(address, variants, city, street, house, region):
         # Keep the complete number for free text and exact result validation.
         if "/" not in number:
             yield "structured", dict(base, city=city, street=f"{name} {kind}", housenumber=number)
+        else:
+            yield "api", dict(base, q=f"{city}, {kind} {name}, дом {number}", layer="house")
         yield "api", dict(base, q=f"{city}, {name} {kind}, {number}", layer="house")
         return
 
