@@ -1,4 +1,4 @@
-"""Read-only stage-by-stage diagnostics for all 22 registered ETP sources.
+"""Read-only stage-by-stage diagnostics for the ETP catalogue or the full registry.
 
 This is a diagnostic, NOT a catalogue acceptance, publication or ingestion.
 A two-page sample cannot prove the last page; a listing cannot prove a detail.
@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from copy import deepcopy
 import json
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -35,6 +37,15 @@ PASS = "PASS"
 FAIL = "FAIL"
 BLOCKED = "BLOCKED"
 NOT_APPLICABLE = "N/A"
+
+_CORE_ORDER = ("torgi.gov.ru", "torgi-russia.ru", "bidexpert.ru", "lot-online.ru", "tbankrot.ru")
+_CORE_PROBE_URLS = {
+    "torgi.gov.ru": "https://torgi.gov.ru/new/api/public/lotcards/search",
+    "torgi-russia.ru": "https://xn----etbpba5admdlad.xn--p1ai/",
+    "bidexpert.ru": "https://bidexpert.ru/bids/",
+    "tbankrot.ru": "https://tbankrot.ru/",
+    "fedresurs.ru": "https://fedresurs.ru/biddings",
+}
 
 
 def _entry(state: str = NOT_TESTED, *, reason: str | None = None,
@@ -80,6 +91,20 @@ def _error_kind(exc: Exception) -> tuple[str, str]:
     return FAIL, "unexpected_" + name[:60]
 
 
+def _has_price(lot: Any) -> bool:
+    for key in ("start_price", "current_price"):
+        value = getattr(lot, key, None)
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            amount = Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            continue
+        if amount.is_finite() and amount > 0:
+            return True
+    return False
+
+
 def _safe_catalogue_host(url: str) -> str | None:
     try:
         p = urlsplit(url)
@@ -106,17 +131,78 @@ def source_ids() -> tuple[str, ...]:
     return tuple(s for s, _, _ in _definitions())
 
 
+def registered_source_ids() -> tuple[str, ...]:
+    """Priority sources first, then all registered source IDs in stable order."""
+    from bankrotai.connectors.registry import connector_registry
+    registered = set(connector_registry.source_ids())
+    return tuple([source for source in _CORE_ORDER if source in registered]
+                 + sorted(registered - set(_CORE_ORDER)))
+
+
 def _connector(source: str) -> tuple[Any, Any]:
-    if source == "lot-online.ru":
+    if source in _CORE_PROBE_URLS or source == "lot-online.ru":
         from bankrotai.connectors.registry import connector_registry
-        from bankrotai.scraper_contracts import LotOnlineSearchFilters
-        from bankrotai.scrapers import LotOnlineClient
-        return connector_registry.create(source), LotOnlineSearchFilters(
-            category_id=LotOnlineClient.DEFAULT_CATEGORY_ID,
-            archive_mode="false", page=1, page_size=96,
+        from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsFilters
+        from bankrotai.scraper_contracts import (
+            BidExpertSearchFilters, LotOnlineSearchFilters, TBankrotSearchFilters,
+            TorgiGovSearchFilters, TorgiRussiaSearchFilters,
         )
+        from bankrotai.scrapers import LotOnlineClient
+
+        filters = {
+            "torgi.gov.ru": TorgiGovSearchFilters(page_size=15),
+            "torgi-russia.ru": TorgiRussiaSearchFilters(),
+            "bidexpert.ru": BidExpertSearchFilters(),
+            "lot-online.ru": LotOnlineSearchFilters(category_id=LotOnlineClient.DEFAULT_CATEGORY_ID),
+            "tbankrot.ru": TBankrotSearchFilters(page_size=10),
+            "fedresurs.ru": FedresursBiddingsFilters(page_size=10),
+        }
+        return connector_registry.create(source), filters[source]
     connector_cls: Any = SOURCE_CONNECTOR_TYPES[source]
     return connector_cls(timeout=20), EtpSearchFilters(page=1)
+
+
+def _record_inline_audit(report: dict[str, Any], sample, source: str) -> None:
+    """Record one source-specific catalogue/detail pass without a second fetch."""
+    stages = report["stages"]
+    metadata = sample.metadata if isinstance(sample.metadata, dict) else {}
+    rows, candidates = metadata.get("audit_catalogue_rows"), metadata.get("audit_candidate_count")
+    details = tuple(sample.items)
+    observed_detail = metadata.get("audit_detail_observed") is True
+    if (type(rows) is not int or not 0 <= rows <= 1000
+            or type(candidates) is not int or not 0 <= candidates <= 1000
+            or len(details) != int(observed_detail)):
+        raise ValueError("invalid inline diagnostic sample")
+    report.update(pages_checked=1, catalogue_rows_observed=rows, sample_lots=len(details),
+                  catalogue_contract="source_specific_single_page_bounded_audit")
+    stages["transport"] = _entry(PASS, reason="bounded_connector_audit_returned")
+    stages["catalogue_markup"] = _entry(PASS, reason="source_specific_catalogue_parsed", count=rows)
+    stages["lot_discovery"] = _entry(
+        PASS if candidates else NOT_TESTED, count=candidates,
+        reason="bounded_candidates_observed" if candidates else "no_bounded_candidates",
+    )
+    if sample.next_cursor:
+        stages["pagination_next"] = _entry(NOT_TESTED, reason="next_cursor_observed_but_not_followed")
+    if not observed_detail:
+        return
+    lot = details[0]
+    if (lot.source_system != source or not lot.external_id or lot.detail_level != "detail"
+            or metadata.get("audit_detail_external_id") != lot.external_id):
+        stages["detail_identity"] = _entry(FAIL, reason="detail_lot_identity_mismatch")
+        report["first_failure"] = {"stage": "detail_identity", "category": "detail_lot_identity_mismatch"}
+        return
+    stages["individual_detail"] = _entry(PASS, count=1)
+    stages["detail_identity"] = _entry(PASS, reason="connector_bound_catalogue_to_detail", count=1)
+    for field, is_proven, reason in (
+        ("individual_detail_price", _has_price(lot), "missing_price_in_fetched_detail"),
+        ("individual_detail_status", str(lot.auction_status or "").casefold() not in {"", "unknown"},
+         "unknown_status_in_fetched_detail"),
+    ):
+        stages[field] = _entry(PASS if is_proven else FAIL,
+                               reason="verified_in_individual_detail" if is_proven else reason,
+                               count=int(is_proven))
+        if not is_proven and report["first_failure"] is None:
+            report["first_failure"] = {"stage": field, "category": reason}
 
 
 async def diagnose_source(
@@ -130,9 +216,10 @@ async def diagnose_source(
         raise ValueError("unsafe_probe_cadence")
     guard = access_guard or source_access_block_reason
     registry = {s: (url, p) for s, url, p in _definitions()}
-    if source not in registry:
+    registry.update({key: (url, None) for key, url in _CORE_PROBE_URLS.items()})
+    if source not in registry and source not in registered_source_ids():
         raise ValueError("unknown_etp_source")
-    url, profile = registry[source]
+    url, profile = registry.get(source, ("", None))
     stages = {key: _entry() for key in CHECKS}
     stages["catalogue_url"] = _entry(
         PASS if _safe_catalogue_host(url) else FAIL,
@@ -169,6 +256,10 @@ async def diagnose_source(
                 **({"http_status": status} if status is not None else {}),
             }
 
+    if source not in registry:
+        stages["catalogue_url"] = _entry(NOT_TESTED, reason="no_approved_probe_profile")
+        stages["transport"] = _entry(NOT_TESTED, reason="no_approved_probe_profile")
+        return report
     if stages["catalogue_url"]["state"] != PASS:
         report["first_failure"] = {"stage": "catalogue_url", "category": "invalid_url"}
         return report
@@ -231,10 +322,28 @@ async def diagnose_source(
 
     connector = None
     try:
+        blocked = guard(source)
+        if blocked:
+            fail("transport", SourceAccessBlocked(blocked), 1)
+            return report
         try:
             connector, filters = _connector(source)
         except Exception as exc:
             fail("transport", exc, 1)
+            return report
+
+        inline_audit = getattr(connector, "audit_sample", None)
+        if source in {"alfalot.ru", "fabrikant.ru"} and callable(inline_audit):
+            def before_request() -> None:
+                reason = guard(source)
+                if reason:
+                    raise SourceAccessBlocked(reason)
+
+            try:
+                inline = await inline_audit(detail=bool(detail_probes), before_request=before_request)
+                _record_inline_audit(report, inline, source)
+            except Exception as exc:
+                fail("individual_detail" if detail_probes else "transport", exc, 1)
             return report
 
         cursor: str | None = None
@@ -242,7 +351,7 @@ async def diagnose_source(
         sample: list[Any] = []
         next_observed = False
         for page_number in range(1, max_pages + 1):
-            blocked = guard(source)
+            blocked = guard(source) if page_number != 1 else None
             if blocked:
                 fail("transport" if page_number == 1 else "pagination_next",
                      SourceAccessBlocked(blocked), page_number)
@@ -327,8 +436,8 @@ async def diagnose_source(
             next_observed = True
             if page_number == max_pages:
                 break
-            cursor = str(page.next_cursor)
-            if cursor == str(page_number) or cursor == "0":
+            next_cursor = str(page.next_cursor)
+            if next_cursor in {cursor, str(page_number), "0"}:
                 stages["pagination_next"] = _entry(
                     FAIL, reason="nonadvancing_cursor", page=page_number
                 )
@@ -337,6 +446,7 @@ async def diagnose_source(
                     "category": "nonadvancing_cursor",
                 }
                 return report
+            cursor = next_cursor
             await asyncio.sleep(pause_seconds)
         if report["pages_checked"] > 1:
             stages["pagination_next"] = _entry(
@@ -352,10 +462,7 @@ async def diagnose_source(
                 NOT_TESTED, reason="no_next_page_observed_no_terminal_proof"
             )
         if sample:
-            price_count = sum(
-                getattr(lot, "start_price", None) is not None or
-                getattr(lot, "current_price", None) is not None for lot in sample
-            )
+            price_count = sum(_has_price(lot) for lot in sample)
             unknown = sum(
                 str(getattr(lot, "auction_status", "") or "").lower() in {"", "unknown"}
                 for lot in sample
@@ -391,7 +498,7 @@ async def diagnose_source(
             capabilities: frozenset[str] = frozenset(
                 getattr(connector, "capabilities", ())
             )
-            can_fetch = "fetch_lot" in capabilities
+            can_fetch = bool({"fetch_lot", "detail"} & capabilities)
             can_enrich = "detail_enrichment" in capabilities
             # Mature Lot-online exposes enrich_lot, not fetch_lot. This is a
             # read-only probe: it modifies the in-memory candidate only.
@@ -411,17 +518,19 @@ async def diagnose_source(
                 status_proven = 0
                 requested_details = sample[:detail_probes]
                 for lot in requested_details:
+                    await asyncio.sleep(pause_seconds)
                     blocked = guard(source)
                     if blocked:
                         fail("individual_detail", SourceAccessBlocked(blocked), 1)
                         break
                     try:
+                        expected_id, expected_source = lot.external_id, lot.source_system
                         if can_fetch:
-                            detail = await connector.fetch_lot(lot.external_id)
+                            detail = await connector.fetch_lot(expected_id)
                         else:
-                            detail = await connector.enrich_lot(lot)
-                        if (detail.external_id != lot.external_id or
-                                detail.source_system != source or
+                            detail = await connector.enrich_lot(deepcopy(lot))
+                        if (detail.external_id != expected_id or
+                                detail.source_system != expected_source or
                                 getattr(detail, "detail_level", None) != "detail"):
                             stages["detail_identity"] = _entry(
                                 FAIL, reason="detail_lot_identity_mismatch"
@@ -433,8 +542,7 @@ async def diagnose_source(
                             break
                         details_ok += 1
                         if can_fetch:
-                            if (getattr(detail, "start_price", None) is not None or
-                                    getattr(detail, "current_price", None) is not None):
+                            if _has_price(detail):
                                 price_proven += 1
                             if str(getattr(detail, "auction_status", "") or "").lower() not in {"", "unknown"}:
                                 status_proven += 1
@@ -531,13 +639,28 @@ async def diagnose_all(sources: tuple[str, ...], *, max_pages: int = 2,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--all", action="store_true")
-    selection.add_argument("--source", choices=source_ids())
+    selection.add_argument("--all", action="store_true", help="legacy 22-source ETP checklist")
+    selection.add_argument("--registered", action="store_true", help="all registered parser IDs in order")
+    selection.add_argument("--list-registered", action="store_true", help="inventory only; no requests")
+    selection.add_argument("--source", choices=tuple(sorted(set(source_ids()) | set(registered_source_ids()))))
+    parser.add_argument("--after", choices=registered_source_ids(), help="start after this source in --registered order")
+    parser.add_argument("--limit", type=int, help="at most this many sources in the --registered window")
     parser.add_argument("--pages", type=int, choices=(1, 2), default=2)
     parser.add_argument("--detail-probes", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--pause-seconds", type=float, default=1.0)
     args = parser.parse_args()
-    selection_ids = source_ids() if args.all else (args.source,)
+    if args.list_registered:
+        print(json.dumps({"sources": registered_source_ids(), "requests": 0, "database_writes": 0}))
+        return
+    if (args.after is not None or args.limit is not None) and not args.registered:
+        parser.error("--after and --limit require --registered")
+    selection_ids = registered_source_ids() if args.registered else source_ids() if args.all else (args.source,)
+    if args.after is not None:
+        selection_ids = selection_ids[selection_ids.index(args.after) + 1:]
+    if args.limit is not None:
+        if not 1 <= args.limit <= len(registered_source_ids()):
+            parser.error("invalid registered source limit")
+        selection_ids = selection_ids[:args.limit]
     result = asyncio.run(diagnose_all(
         selection_ids, max_pages=args.pages,
         detail_probes=args.detail_probes, pause_seconds=args.pause_seconds,
