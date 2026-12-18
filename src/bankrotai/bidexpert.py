@@ -290,9 +290,10 @@ class BidExpertClient:
             for field, value in dates_by_field:
                 if value is not None:
                     timeline[field].add(value)
-        dates = {field: next(iter(values)) if len(values) == 1 else None for field, values in timeline.items()}
+        schedule = {field: next(iter(values)) if len(values) == 1 else None for field, values in timeline.items()}
         conflicts = {field for field, values in timeline.items() if len(values) > 1}
-        application_start, deadline, auction_at = dates.values()
+        application_start = schedule["application_start_at"]
+        deadline, auction_at = schedule["application_deadline"], schedule["auction_at"]
         if application_start and deadline and application_start > deadline:
             application_start = deadline = None
             conflicts.update(("application_start_at", "application_deadline"))

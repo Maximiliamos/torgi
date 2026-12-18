@@ -149,7 +149,7 @@ def source_auction_date(source, field: str) -> datetime | None:
             catalogue = raw.get("catalogue_date_evidence")
             catalogue_fields = catalogue.get("fields") if isinstance(catalogue, dict) else None
             catalogue_clock = to_moscow_datetime(catalogue_fields.get(field)) if (
-                isinstance(catalogue_fields, dict) and catalogue.get("version") == 1
+                isinstance(catalogue, dict) and isinstance(catalogue_fields, dict) and catalogue.get("version") == 1
                 and catalogue.get("external_id") == source.external_id
             ) else None
             # A scoped catalogue row can fill a genuine gap without waiting
