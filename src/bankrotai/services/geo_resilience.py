@@ -35,7 +35,7 @@ _PROVIDER_PREFIX = "bankrotai:geo:provider-health:"
 _GLOBAL_KEY = "bankrotai:geo:external-network"
 _SNAPSHOT_KEY = "bankrotai:geo:network-snapshot"
 
-EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "ik12", "nominatim", "probe:nspd", "probe:ik12", "probe:torgi"})
+EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "nspdmps_tooltips", "ik12", "nominatim", "probe:nspd", "probe:ik12", "probe:torgi"})
 LOCAL_PROVIDERS = frozenset({"photon"})
 _EXTERNAL_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "nspd": ("nspd", "probe:nspd"),
@@ -187,7 +187,7 @@ def record_provider_failure(
     if failures >= _PROVIDER_FAILURE_THRESHOLD:
         # A slow local address query should not disable Photon for a whole batch.
         cooldown = 15 if provider == "photon" and category == "read_timeout" else _PROVIDER_CIRCUIT_SECONDS
-        if category == "dns_error" and provider in {"nspd", "nspdmps"}:
+        if category == "dns_error" and provider in {"nspd", "nspdmps", "nspdmps_tooltips"}:
             cooldown = min(300, 30 * 2 ** min(failures - _PROVIDER_FAILURE_THRESHOLD, 4))
         open_until = max(float(open_until or 0), now + cooldown)
     state = ProviderHealth(
