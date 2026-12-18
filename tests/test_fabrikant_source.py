@@ -309,3 +309,47 @@ def test_modern_own_lot_subject_and_future_intake_are_read_without_navigation_ca
     lot=parse_detail_lot(FABRIKANT_PROFILE,page,detail_url='https://www.fabrikant.ru/v2/trades/procedure/lot/view/PROC-A/LOT-A')
     assert lot.category=='land' and lot.auction_status=='scheduled' and lot.start_price==100000
     assert lot.application_start_at.isoformat()=='2026-11-25T10:00:00'
+
+
+def test_audit_reads_first_procedure_one_exact_detail_and_never_follows_paginator():
+    listing = FABRIKANT_PROFILE.listing_url
+    proc_root = "https://www.fabrikant.ru/v2/trades/procedure/view/"
+    lot_root = "https://www.fabrikant.ru/v2/trades/procedure/lot/view/"
+    proc = proc_root + "chosen"
+    detail = lot_root + "chosen/selected"
+    responses = {
+        listing: FakeResponse(f'<a href="{proc}">procedure</a><a href="{proc_root}ignore">ignore</a>'.encode(), listing),
+        proc: FakeResponse((
+            f'<a href="{lot_root}foreign/earlier">foreign</a>'
+            f'<a href="{detail}">selected</a><a href="{lot_root}chosen/ignore">second</a>'
+            f'<div class="pagination"><a href="{proc}?page=2">next</a></div>'
+        ).encode(), proc),
+        detail: FakeResponse("Лот №1. Земельный участок - Приём заявок".encode(), detail),
+    }
+    session = RouteSession(responses)
+    connector = IsolatedFabrikantConnector(session=session)
+    guard = []
+    page = asyncio.run(connector.audit_sample(before_request=lambda: guard.append(len(session.requested_urls))))
+    assert session.requested_urls == [listing, proc, detail]
+    assert guard == [0, 1, 2]
+    assert page.metadata["audit_request_count"] == 3
+    assert page.metadata["audit_catalogue_rows"] == page.metadata["audit_candidate_count"] == 2
+    assert page.metadata["audit_detail_observed"]
+    assert page.items[0].external_id == "fabrikant.ru:chosen:selected"
+    assert not page.metadata.get("source_end_verified")
+
+    session.requested_urls.clear()
+    page = asyncio.run(connector.audit_sample(detail=False))
+    assert not page.items and session.requested_urls == [listing]
+    assert page.metadata["audit_candidate_count"] == 0
+    assert not page.metadata["audit_detail_observed"]
+
+
+def test_audit_source_refusal_never_retries():
+    from bankrotai.connectors.etp_sources.common import SourceAccessError
+
+    listing = FABRIKANT_PROFILE.listing_url
+    refused = RouteSession({listing: FakeResponse(b"", listing, status_code=403)})
+    with pytest.raises(SourceAccessError, match="403"):
+        asyncio.run(IsolatedFabrikantConnector(session=refused).audit_sample())
+    assert refused.requested_urls == [listing]

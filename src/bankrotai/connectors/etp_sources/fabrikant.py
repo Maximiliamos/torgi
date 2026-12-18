@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from bankrotai.connectors.etp_sources.common import (
     EtpSearchFilters,
     HtmlEtpConnector,
+    SourceAccessError,
     SourceSchemaError,
     _safe_provider_url,
 )
@@ -716,6 +717,84 @@ class FabrikantConnector(HtmlEtpConnector):
             )
         except FabrikantContractError as exc:
             raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+
+    async def audit_sample(
+        self, *, detail: bool = True, before_request: Callable[[], None] | None = None,
+    ) -> ConnectorPage:
+        """Resolve one scoped lot with 1 catalogue, ≤1 procedure and ≤1 detail GET."""
+        if self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason)
+
+        def once(url: str):
+            # Production search may retry and walk procedure pagination; an
+            # observation with a hard request ceiling must do neither.
+            checked_url = _safe_provider_url(self.profile, url)
+            if before_request is not None:
+                before_request()
+            return self._check_response(self.session.get(
+                checked_url, timeout=self.timeout, allow_redirects=False,
+            ))
+
+        def run() -> ConnectorPage:
+            response = once(self.profile.listing_url)
+            base_url = response.url or self.profile.listing_url
+            try:
+                contract = parse_catalogue_page(response.content, base_url=base_url, page=1)
+            except FabrikantContractError as exc:
+                raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+            direct = lot_urls(response.content, base_url=base_url)
+            if not direct and not contract.procedure_urls:
+                raise SourceSchemaError("fabrikant.ru: no scoped candidate in audit catalogue")
+            request_count = 1
+            lots = []
+            procedure = None
+            expected_id = None
+            choices = direct
+            if detail:
+                if not choices:
+                    procedure = contract.procedure_urls[0]
+                    parent = PROCEDURE_PATH_RE.search(urlparse(procedure).path)
+                    if parent is None:
+                        raise SourceSchemaError("fabrikant.ru: no selected procedure identity")
+                    request_count += 1
+                    procedure_response = once(procedure)
+                    choices = [
+                        url for url in lot_urls(procedure_response.content, base_url=procedure)
+                        if (identity := lot_identity(url)) is not None and identity[0] == parent[1]
+                    ]
+                if choices:
+                    url = choices[0]
+                    expected_id = external_id_from_lot_url(url)
+                    if expected_id is None:
+                        raise SourceSchemaError("fabrikant.ru: no scoped detail identity")
+                    request_count += 1
+                    response_detail = once(url)
+                    if response_detail.url != url:
+                        raise SourceSchemaError("fabrikant.ru: audit detail response URL changed")
+                    try:
+                        candidate = parse_detail_lot(
+                            self.profile, response_detail.content, detail_url=url, external_id=expected_id,
+                        )
+                    except FabrikantContractError as exc:
+                        raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+                    candidate.raw_data.update({
+                        "listing_page": 1, "catalogue_procedure_url": procedure,
+                        "trade_level_listing": False,
+                    })
+                    lots.append(candidate)
+            next_cursor = "2" if contract.has_next_page else None
+            return ConnectorPage(items=lots, next_cursor=next_cursor, metadata={
+                "source": self.source_id, "page": 1, "response_url": response.url,
+                "catalogue_items": len(contract.procedure_urls) + len(direct),
+                "items_on_page": len(lots), "sample_only": True,
+                "audit_detail_observed": bool(lots), "audit_request_count": request_count,
+                "audit_detail_external_id": expected_id,
+                "audit_catalogue_rows": len(contract.procedure_urls) + len(direct),
+                "audit_candidate_count": len(choices),
+                "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False,
+            })
+
+        return await asyncio.to_thread(run)
 
     async def search(
         self, filters: Any, cursor: str | None = None
