@@ -133,3 +133,42 @@ addresses or cadastral numbers, and are not acceptance evidence for this PR.
 The public release endpoint still served `991c2e5`; the current map and its
 lot-detail API require sign-in. A live read-only acceptance run and any Home
 data repairs are still pending. No changes were made to reports or their export.
+
+## Home read-only acceptance: second pass, 18 December
+
+Home still ran `991c2e5` and served dataset `20261218T181529826723Z-r15`
+(35,152 points). A read-only repeatable transaction found all 16 distinct
+#102–118 cards in the published layer. Five had no stored clock; nine lacked
+at least one of the three fields. These are raw storage counts, not a
+demonstrated count of missing applicable dates. Confirmed absence of a
+separate auction for notices/minimum-price/public-offer contracts is valid.
+
+| Evidence | Read-only acceptance result |
+| --- | --- |
+| #103–105, official GIS | Different lots. Start 7 Dec 2026 17:00, deadline 8 Jan 2027 10:00, auction 14 Jan 2027 09:00, all Moscow time. Stored start and auction were absent. |
+| #117 / #118, BidExpert / GIS | The detail explicitly links the exact GIS notice and lot. Both independently scoped cadastral sets match. GIS UTC instants translate to Moscow start 14 Dec 2026 17:00, deadline 15 Jan 2027 10:00, auction 21 Jan 2027 09:00. BidExpert text equals the UTC clocks of this pair; do not apply a fixed offset to another sale. Stored official start and auction were absent. |
+| #67 and #70, official GIS | #67 canceled despite a future original deadline; #70 succeeded, minimum-price sale with only an application period. Do not reopen by calendar and do not substitute a result or deadline for an auction clock. |
+| #107 and #113 | #107 demonstrates a non-address tail, not proven point error; #113 stores a date where the exact source shows property location. Neither case establishes any incidence of wrong coordinates or wrong cadastres across the map. |
+| #108 | The exact Torgi Russia card returned HTTP 403 through the ordinary Home worker route. No new source fact trusted and no alternate route tried after refusal. |
+
+### Compare official review to normalized, stored and rendered copies
+
+Run `python scripts/verify_publication_date_trace.py TRACE.json --assert-pass`
+on local captures. Format `publication-date-trace/v1`: each case carries
+`source_system`, `external_id`, `reviewed` (`sha256` of the reviewed evidence,
+and verified ISO timestamps with offset), and observations `normalized`,
+`stored`, `map_detail` (each repeats the exact identity and normalized date
+field names). Use explicit `null` in `reviewed` only for confirmed
+not-applicable fields; omit unverified fields instead. For a naive normalized
+or stored value, state `timezone: "Europe/Moscow"` only when that layer by
+contract already stores Moscow civil time. The served map detail must always
+return an offset. Preserve the authoritative evidence separately; the offline
+comparator checks consistency of the captures, not source authenticity.
+
+An exit code of 2 means a date is missing, malformed, changed, attached to
+another lot, or violates confirmed non-applicability, and reports its first
+diverging stage without returning source IDs or clock values. Exit code 1
+means malformed input. Missing stage observations are not a pass. This
+command neither connects to a provider or database nor changes map tiles.
+For an already published tile, inspect the card's detail payload separately
+from immutable tile membership so a date fix need not rebuild the map.
