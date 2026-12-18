@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Text, cast, event, or_, select
+from sqlalchemy import event, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
@@ -279,10 +279,10 @@ class NationwideIngestionService:
             )
 
     def _expire_elapsed_auctions(self, *, now: datetime | None = None) -> int:
-        """Archive only from explicit source truth or a fully elapsed public-offer schedule.
+        """Archive only using an explicit terminal source status.
 
-        ``auction_at`` is the auction *start*, not an end timestamp.  Treating it as
-        an expiry used to archive live auctions shortly after they began.
+        Even a fully elapsed stored public-offer schedule can be superseded.
+        Neither it nor an auction start clock proves that a publication closed.
         """
         observed_at = now or trusted_utc_now().replace(tzinfo=None)
         archived = last_id = 0
@@ -291,17 +291,13 @@ class NationwideIngestionService:
             with self.session_factory() as session:
                 candidates = session.scalars(
                     select(SourceLot)
-                    .options(load_only(SourceLot.id, SourceLot.source_status, SourceLot.public_offer_schedule))
+                    .options(load_only(SourceLot.id, SourceLot.source_status))
                     .where(
                         SourceLot.id > last_id,
                         SourceLot.is_active.is_(True),
                         SourceLot.is_archived.is_(False),
-                        or_(
-                            SourceLot.source_status.in_(
-                                ("closed", "completed", "finished", "cancelled", "failed", "expired")
-                            ),
-                            # JSON null is a non-NULL SQL value on PostgreSQL and SQLite.
-                            cast(SourceLot.public_offer_schedule, Text).notin_(("null", "[]")),
+                        SourceLot.source_status.in_(
+                            ("closed", "completed", "finished", "cancelled", "failed", "expired")
                         ),
                     )
                     .order_by(SourceLot.id)
@@ -309,29 +305,15 @@ class NationwideIngestionService:
                 ).all()
                 if not candidates: break
                 last_id = candidates[-1].id
-                rows: list[tuple[SourceLot, str]] = []
-                for row in candidates:
-                    if normalize_status(row.source_status or "") == "closed":
-                        rows.append((row, "explicit_source_status_closed"))
-                        continue
-                    schedule = row.public_offer_schedule if isinstance(row.public_offer_schedule, list) else []
-                    ends = [
-                        parsed
-                        for period in schedule
-                        if isinstance(period, dict)
-                        for parsed in [_to_datetime(period.get("ends_at") or period.get("end_at") or period.get("end"))]
-                        if parsed is not None
-                    ]
-                    if ends and len(ends) == len(schedule) and max(ends) < observed_at:
-                        rows.append((row, "public_offer_schedule_ended"))
-                for row, reason in rows:
+                rows = [row for row in candidates if normalize_status(row.source_status or "") == "closed"]
+                for row in rows:
                     row.is_active = False
                     row.is_archived = True
                     row.archived_at = observed_at
-                    row.archive_reason = reason
+                    row.archive_reason = "explicit_source_status_closed"
                     row.source_status = "expired"
                 session.flush()
-                for row, _reason in rows:
+                for row in rows:
                     self._reconcile_processed_after_source_archive(session, row, observed_at)
                 session.commit()
                 archived += len(rows)
@@ -748,6 +730,13 @@ class NationwideIngestionService:
                 run_id,
                 asyncio.gather(*(enrich_if_needed(lot) for lot in accepted)),
             )
+            if result.source_system == "torgi-russia.ru":
+                from bankrotai.torgi_russia_status import keep_verified_closure
+
+                for lot in accepted:
+                    previous = existing_lot_online.get(lot.external_id)
+                    previous_raw = previous.raw_data if previous and isinstance(previous.raw_data, dict) else {}
+                    keep_verified_closure(lot, previous, previous_raw)
             if result.quarantined_records - quarantine_before > MAX_QUARANTINED_RECORDS_PER_PAGE:
                 raise RuntimeError(f"{result.source_system} page has systemic malformed detail records")
             enforce_source_quarantine_limit(result)

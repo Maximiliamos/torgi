@@ -922,7 +922,7 @@ def test_public_offer_is_not_archived_at_intermediate_stage_boundary(sessions) -
         assert row is not None and row.is_active is True and row.is_archived is False
 
 
-def test_public_offer_archives_only_after_final_schedule_period(sessions) -> None:
+def test_elapsed_public_offer_schedule_requires_terminal_source_status(sessions) -> None:
     now = datetime(2026, 9, 29, 12, 0)
     with sessions() as session:
         processed = ProcessedLot(
@@ -976,11 +976,17 @@ def test_public_offer_archives_only_after_final_schedule_period(sessions) -> Non
         assert row is not None and row.is_active
         row.public_offer_schedule = complete
         session.commit()
+    assert service._expire_elapsed_auctions(now=now) == 0
+    with sessions() as session:
+        row = session.scalar(select(SourceLot))
+        assert row is not None and row.is_active and not row.is_archived
+        row.source_status = "closed"
+        session.commit()
     assert service._expire_elapsed_auctions(now=now) == 1
     with sessions() as session:
         row = session.scalar(select(SourceLot))
         assert row is not None and row.is_archived is True
-        assert row.archive_reason == "public_offer_schedule_ended"
+        assert row.archive_reason == "explicit_source_status_closed"
 
 
 def test_source_fingerprint_detects_schedule_and_gallery_changes() -> None:
