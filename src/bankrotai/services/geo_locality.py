@@ -35,11 +35,36 @@ def _districts(value):
             if _DISTRICT.search(part)} - {""}
 
 
+_STREET = re.compile(r"(?<!\w)(?:ул\.|улица\s+)\s*([а-яё-]+(?: [а-яё-]+){0,3})(?=\s*(?:[,;]|\.$|$))", re.I)
+_LOCATOR = re.compile(
+    r"\b(?:з/у|владение|гараж|бокс|земельный участок|строение)\s*№?\s*\d|"
+    r"\d{2}\s*:\s*\d{2}\s*:\s*\d{4,}\s*:\s*(?:зу|з/у)|"
+    r"\b(?:снт|гск|а/я|делянка|лесничество)\b", re.I)
+
+
+def _has_detail(address, text):
+    """Only disregard the same unnumbered street repeated in a property card."""
+    if not text:
+        return False
+    if _LOCATOR.search(text) or property_number(text) or re.search(r"[,;]\s*№\s*\d", text):
+        return True
+    street = property_street(address)
+    if street and street[0] == "улица" and not property_number(address):
+        def omit(match):
+            return "" if _normal(match[1]) == street[1] else match[0]
+        text = _STREET.sub(omit, text)
+    return bool(_DETAIL.search(text))
+
+
 def _coarse_address(address):
     """A street without a building or parcel is still only a settlement hint."""
     if not address or re.search(r"\b(?:вблизи|ориентир\w*|около|относительно|напротив|почтовый|осмотр|организатор)\b|а/я", address, re.I):
         return ""
     coarse = re.sub(r"(?:\bкадастровый квартал\s*)?(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address, flags=re.I)
+    if _LOCATOR.search(coarse):
+        return ""
+    coarse = re.sub(r"(?i)[,;]\s*\(по заявлению [pр]\d{3}-\d+-\d+\)\s*$", "", coarse)
+    coarse = re.sub(r"(?i)[,;]\s*(?:ориентировочной )?площадь(?:ю)? \d+\s*кв\.?\s*м\.?\s*(?=[,;]|$)", "", coarse)
     if property_number(coarse) or re.search(r"\d", coarse):
         return ""
     street = property_street(coarse)
@@ -64,7 +89,7 @@ def locator(item):
         return None
     # A cadastral quarter identifies an area, not an individual parcel.
     coarse = _coarse_address(address)
-    if not coarse or any(_DETAIL.search(s or "") for s in (coarse, item.title, item.description)):
+    if not coarse or _DETAIL.search(coarse) or any(_has_detail(address, s) for s in (item.title, item.description)):
         return None
     name = _normal(expected_locality_name(coarse))
     code = normalize_region_code(item.region_code) or region_code_from_text(item.region_name)
@@ -78,10 +103,10 @@ def locator(item):
     return name, code, next(iter(districts), "")
 
 
-def unique_place(features, target):
+def unique_place(features, target, *, limit=40):
     name, code, district = target
     matches = {}
-    if len(features) >= 40:
+    if len(features) >= limit:
         return None
     for f in features:
         props = f.get("properties") or {}
@@ -96,6 +121,22 @@ def unique_place(features, target):
         coords = geom.get("coordinates")
         if isinstance(coords, list) and len(coords) == 2 and all(type(v) in (float, int) for v in coords):
             matches[props.get("osm_type"), props["osm_id"]] = f
+    # A settlement may be indexed as both its OSM label node and boundary.
+    # Never collapse two nodes or two different settlement boundaries.
+    if len(matches) == 2 and district:
+        by_kind = {key[0]: value for key, value in matches.items()}
+        if set(by_kind) == {"N", "R"}:
+            node, boundary = by_kind["N"], by_kind["R"]
+            info = boundary["properties"]
+            extent = info.get("extent")
+            lon, lat = node["geometry"]["coordinates"]
+            if (node["properties"]["osm_value"] == info["osm_value"]
+                    and node["properties"].get("county") == info.get("county")
+                    and isinstance(extent, list) and len(extent) == 4
+                    and all(type(v) in (float, int) for v in extent)
+                    and extent[0] < lon < extent[2] and extent[3] < lat < extent[1]
+                    and extent[2] - extent[0] < 0.2 and extent[1] - extent[3] < 0.15):
+                return node
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
@@ -116,10 +157,10 @@ def resolve_with_locality(resolve, item):
             require_provider("photon", external=False)
             started = time.monotonic()
             response = requests.get(f"{PHOTON_GEOCODER.base_url}/api",
-                                    params={"q": query, "lang": "ru", "limit": 40,
+                                    params={"q": query, "lang": "ru", "limit": 100,
                                             "countrycode": "RU", "osm_tag": "place", **region_bbox(target[1])}, timeout=(2, 5))
             response.raise_for_status()
-            feature = unique_place(response.json()["features"], target)
+            feature = unique_place(response.json()["features"], target, limit=100)
             record_provider_success("photon", latency_ms=(time.monotonic() - started) * 1000)
     except GeoProviderUnavailable:
         raise
@@ -165,7 +206,7 @@ def can_save_center(session, lot, result):
         numbers, address = card_inputs(card)
         if numbers or (address and (property_number(address) or (property_street(address) and address != lot.address))):
             return False
-    return not any(_DETAIL.search(s or "") for s in (source.title, source.description))
+    return not any(_has_detail(lot.address, s) for s in (source.title, source.description))
 
 
 def requeue_localities_once(session):
@@ -173,10 +214,10 @@ def requeue_localities_once(session):
     from bankrotai.db import AppSetting, GeoFailure, ProcessedLot as Lot
     from bankrotai.services.map_lifecycle import active_map_condition
 
-    key = "geo_locality_center_v2"
+    key = "geo_locality_center_v3"
     if session.scalar(select(AppSetting.id).where(AppSetting.key == key)):
         return 0
-    prior_version = session.scalar(select(AppSetting.id).where(AppSetting.key == "geo_locality_center_v1"))
+    prior_version = session.scalar(select(AppSetting.id).where(AppSetting.key == "geo_locality_center_v2"))
     query = (select(GeoFailure, Lot.address, Lot.cadastral_number, Lot.cadastral_numbers,
                     Lot.title, Lot.description, Lot.region_name, Lot.region_code)
              .join(Lot, Lot.id == GeoFailure.lot_id)
@@ -205,7 +246,7 @@ def requeue_locality_repairs(session):
     from bankrotai.services.geo_feature_precision import locality_context
     from bankrotai.services.map_lifecycle import active_map_condition
 
-    key = "geo_locality_context_v1"
+    key = "geo_locality_context_v2"
     if session.scalar(select(AppSetting.id).where(AppSetting.key == key)):
         return 0
     query = (select(GeoFailure, Lot.address).join(Lot, Lot.id == GeoFailure.lot_id)

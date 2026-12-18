@@ -82,14 +82,16 @@ def address_fields(address: str) -> str:
 def locality_context(address: str) -> str:
     """Stop before marketplace metadata, travel directions and object attributes."""
     head = re.split(
-        r"(?:\.\s+|,\s*|\s+)(?:сбербанк[- ]аст\b|росэлторг\b|расположение\s*:|"
+        r"(?:\.\s*|,\s*|\s+)(?:принудительно изъятый\b|обращаю внимание\b|арест\s*:|взыскатель\s*:|залог в пользу\b|"
+        r"совместная собственность\b|категория земельного участка\b|для согласования даты\b|"
+        r"описание\s*:|должник\s*\(собственник\)|находится в залоге\b|сбербанк[- ]аст\b|росэлторг\b|расположение\s*:|"
         r"особые отметки\s*:|ограничения\s*:|площадь\s*:?\s*\d|"
         r"земельный участок\s+(?:полностью\b|№?\s*\d)|ознакомление с имуществом\b|"
         r"по предварительной записи\b|в соответствии с федеральным законом\b)",
         address, maxsplit=1, flags=re.I,
     )[0]
     head = re.sub(r"\bпос[её]лок\s+городского\s+типа\s+", "поселок ", head, flags=re.I)
-    head = re.sub(r"(?:^|,\s*)д\.\s*(?:б/н|з/у)\b", ", ", head, flags=re.I)
+    head = re.sub(r"(?:^|,\s*)д\.\s*(?:б/?н|з/у)\b", ", ", head, flags=re.I)
     return head.rstrip(" (")
 
 
@@ -124,6 +126,12 @@ def expected_locality_name(address: str | None) -> str:
             return parts[0].casefold()
         return ""
     value = max(candidates, key=lambda item: item.start()).group(1)
+    # Joined fields in sale cards can omit the comma before a street or parcel.
+    value = re.split(
+        r"\s+(?:ул\.\s*[а-яё]|улица\s+|з/у\s*№?\s*\d|по направлению на\b|"
+        r"\d{2}:\d{2}:\d{6,7}:\d+|\(мкр\.|мкр\.\s*\d|этп\b|от \d{2}\.\d{2}\.\d{4}\b)",
+        value, maxsplit=1, flags=re.I,
+    )[0]
     value = re.split(r"\bРоссийская\s+Федерация\b", value, maxsplit=1, flags=re.I)[0]
     value = re.split(r"\s+[А-ЯЁа-яё-]+\s+(?:область|обл\.?|край|район|республика)(?=\s|$)", value, maxsplit=1, flags=re.I)[0]
     value = re.split(r"\s+(?:в\s+районе|по\s+проезду|\d+\s*км\b|км\.)(?:\s|$)", value, maxsplit=1, flags=re.I)[0]

@@ -1331,10 +1331,13 @@ def _geocode_pending_lots_unlocked(
     lot_ids: Sequence[int] | None = None,
     allow_when_paused: bool = False,
     refresh_strategy: bool = True,
+    retry_selected_failures: bool = False,
 ) -> dict[str, Any]:
     """Geocode a bounded production batch without holding a DB transaction during the whole run."""
     started_at = time.monotonic()
     target_lot_ids = tuple(sorted({int(value) for value in (lot_ids or ()) if int(value) > 0}))
+    if retry_selected_failures and (not target_lot_ids or re_geocode_existing or len(target_lot_ids) > limit):
+        raise ValueError("Failure replay requires a bounded explicit list of unmapped lots")
     with session_factory() as session:
         if is_geocoding_paused(session) and not allow_when_paused:
             paused_result = {
@@ -1411,7 +1414,12 @@ def _geocode_pending_lots_unlocked(
                     ProcessedLot.address.isnot(None),
                 ),
                 pending_filter,
-                or_(
+                # Explicit correction replay retains source checks and provider circuits.
+                # Do not touch existing points or the separate historical queue.
+                and_(
+                    ProcessedLot.current_geo_lat.is_(None), ProcessedLot.current_geo_lon.is_(None),
+                    GeoFailure.status.in_((*_DEFERRED_STATUSES, "terminal", "network_wait", "queued")),
+                ) if retry_selected_failures else or_(
                     GeoFailure.id.is_(None),
                     and_(
                         GeoFailure.status.not_in(("terminal", *_DEFERRED_STATUSES)),
@@ -1631,6 +1639,7 @@ def geocode_pending_lots(
     lot_ids: Sequence[int] | None = None,
     allow_when_paused: bool = False,
     refresh_strategy: bool = True,
+    retry_selected_failures: bool = False,
 ) -> dict[str, Any]:
     """Run one serialized batch; SQLite unit tests do not require the production Redis lock."""
     with session_factory() as session:
@@ -1646,6 +1655,7 @@ def geocode_pending_lots(
                 lot_ids=lot_ids,
                 allow_when_paused=allow_when_paused,
                 refresh_strategy=refresh_strategy,
+                retry_selected_failures=retry_selected_failures,
             )
         with _distributed_geo_lock():
             return _geocode_pending_lots_unlocked(
@@ -1656,6 +1666,7 @@ def geocode_pending_lots(
                 lot_ids=lot_ids,
                 allow_when_paused=allow_when_paused,
                 refresh_strategy=refresh_strategy,
+                retry_selected_failures=retry_selected_failures,
             )
     except Exception as exc:
         _mark_progress_failed(session_factory, progress_task_id, exc)
