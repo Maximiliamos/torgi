@@ -10,6 +10,11 @@ export type MapLot = {
   category: string;
   region: string | null;
   status: string;
+  status_verification?: {
+    state: "needs_review" | "source_access_error" | "verified_open" | "terminal_pending";
+    checked_at_utc: string | null;
+    reason: "elapsed_stored_clock";
+  } | null;
   is_archived: boolean;
   review_status: string | null;
   current_price: number | null; start_price?: number | null;
