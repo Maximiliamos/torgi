@@ -91,3 +91,11 @@ def test_diagnostic_checks_gate_before_contacting_provider(monkeypatch):
     result = module.collect_observation(item(), set(), access_guard=lambda source: "source_paused")
     assert "normalized" not in result
     assert result["error"] == "source_access_gate"
+
+
+def test_retry_only_preserves_confirmed_refusals_for_exact_matching_rows():
+    module = load_script()
+    row = item()
+    assert module.previously_refused_sources([{**row, "error": "provider_http_403"}], {4: row}) == {"bidexpert.ru"}
+    assert not module.previously_refused_sources([{**row, "error": "provider_http_403"}], {4: item(external_id="other")})
+    assert not module.previously_refused_sources([{**row, "error": "source_access_gate"}], {4: row})

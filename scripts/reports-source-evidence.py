@@ -171,6 +171,19 @@ def reusable_observations(items, selected, now):
     return results
 
 
+def previously_refused_sources(items, selected):
+    # --retry-failed reuses the same batch; it is not authorization to
+    # recontact an access-refusing or rate-limiting provider in that batch.
+    blocked = {"provider_http_401", "provider_http_403", "provider_http_429",
+               "source_stopped_after_access_refusal"}
+    return {
+        item["source_system"] for item in items
+        if item.get("error") in blocked
+        and (expected := selected.get(item.get("lot_id"))) is not None
+        and all(item.get(key) == expected[key] for key in ("source_system", "external_id"))
+    }
+
+
 def collect_observation(report, stopped_sources, *, access_guard=None):
     source = report["source_system"]
     result = {"lot_id": report["lot_id"], "source_system": source,
@@ -217,7 +230,7 @@ def main():
     previous = json.loads(output.read_text(encoding="utf-8"))["items"] if args.retry_failed and output.exists() else []
     results = reusable_observations(previous, selected, datetime.now(timezone.utc))
     successful = {item["lot_id"] for item in results}
-    stopped_sources = set()
+    stopped_sources = previously_refused_sources(previous, selected)
 
     def save_results():
         temp = output.with_name(output.name + ".tmp")

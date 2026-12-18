@@ -23,3 +23,15 @@ def test_trusted_time_falls_back_to_system_clock(monkeypatch) -> None:
     after = datetime.now(timezone.utc)
     assert before <= result <= after
     assert trusted_time.trusted_time_status()["source"] == "system_utc"
+
+
+def test_trusted_time_falls_back_when_http_client_cannot_initialize(monkeypatch, caplog) -> None:
+    def unavailable(**kwargs):
+        raise ImportError("proxy credentials must not appear")
+
+    monkeypatch.setattr(trusted_time.httpx, "Client", unavailable)
+    result = trusted_time.trusted_utc_now(refresh=True)
+    assert result.tzinfo is timezone.utc
+    assert trusted_time.trusted_time_status()["source"] == "system_utc"
+    assert "HTTPS time client is unavailable" in caplog.text
+    assert "proxy credentials" not in caplog.text
