@@ -116,3 +116,17 @@ def test_mixed_bidexpert_provider_category_does_not_override_actual_transaction(
         lot = BidExpertClient().parse_detail_html(html, lot_id="123", endpoint="fixture")
         assert lot.raw_data["provider_trade_category"] == "Аренда и продажа земельных участков"
         assert is_sale_real_estate_lot(lot) is eligible
+
+
+def test_bidexpert_composite_detail_does_not_carry_second_asset_text_in_address():
+    html = """<title>Здание с участком, лот №12</title>
+    <div class="bid-info"><div class="bid-card"><div class="bid-card-content-item">
+    <span class="title">Описание лота:</span><span class="content">
+    Нежилое здание, кадастровый номер 76:09:160101:1207, по адресу: Ярославская область,
+    Некрасовский район, рп.Некрасовское, ул.Комсомольская, д.12;-земельный участок
+    площадью 686 кв.м., с кадастровым номером 76:09:160101:53
+    </span></div></div></div>"""
+    lot = BidExpertClient().parse_detail_html(html, lot_id="12", endpoint="fixture")
+    assert lot.address.endswith("ул.Комсомольская, д.12")
+    assert lot.raw_data["cadastral_numbers"] == ["76:09:160101:1207", "76:09:160101:53"]
+    assert lot.cadastral_number is None

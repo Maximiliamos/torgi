@@ -59,3 +59,35 @@ def test_missing_fields_are_not_marked_as_observed_or_safe_to_clear():
     fields = set(lot.raw_data["repair_observed_fields"])
     assert {"start_price", "cadastral_number"} <= fields
     assert not fields.intersection({"address", "current_price", "auction_status", "auction_at"})
+
+
+def test_refused_source_is_stopped_for_the_rest_of_the_cohort(monkeypatch):
+    import httpx
+
+    module = load_script()
+    calls = []
+
+    async def denied(report):
+        calls.append(report["lot_id"])
+        request = httpx.Request("GET", "https://bidexpert.ru/bids/1234")
+        response = httpx.Response(403, request=request, text="private response")
+        response.raise_for_status()
+
+    monkeypatch.setattr(module, "fetch", denied)
+    stopped = set()
+    args = {"access_guard": lambda source: None}
+    assert module.collect_observation(item(lot_id=4), stopped, **args)["error"] == "provider_http_403"
+    assert module.collect_observation(item(lot_id=5), stopped, **args)["error"] == "source_stopped_after_access_refusal"
+    assert calls == [4]
+
+
+def test_diagnostic_checks_gate_before_contacting_provider(monkeypatch):
+    module = load_script()
+
+    async def unexpected_fetch(report):
+        pytest.fail("Provider contacted despite configured pause")
+
+    monkeypatch.setattr(module, "fetch", unexpected_fetch)
+    result = module.collect_observation(item(), set(), access_guard=lambda source: "source_paused")
+    assert "normalized" not in result
+    assert result["error"] == "source_access_gate"

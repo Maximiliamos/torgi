@@ -66,12 +66,15 @@ availability, coordinate evidence, transaction type and timing independent.
    counts of factually wrong addresses, CADs, status, or source photos.
 2. In the Home network, replay verified public detail pages. The collector
    `python scripts/reports-source-evidence.py --snapshot SNAPSHOT --output EVIDENCE --first-report 102 --last-report 118`
-   performs source reads only, no DB changes. For older blocks use ranges
+   reads the configured source access gate and the exact source cards; no DB writes. For older blocks use ranges
    for still-linked rows only; the limit is 100 distinct cards per batch.
    Respect source errors/limits. Review the exact evidence, including clocks.
-3. Run `scripts/preview-reported-lot-repair.ps1 -Evidence EVIDENCE -LastReport 118`
-   only with the matching code and the approved read-only configuration; the
-   transaction also enforces read-only. Confirm source URLs, field-level
+3. From the complete matching checkout (not the running worker), run
+   `PYTHONPATH=src python scripts/preview_reported_lot_repair.py --evidence EVIDENCE --first-report 102 --last-report 118 --sqlite-copy COPY`.
+   On Windows use `scripts/preview-reported-lot-repair.ps1 -Evidence EVIDENCE -FirstReport 102 -LastReport 118 -SQLiteCopy COPY`.
+   An independently approved PostgreSQL read-only role can instead be
+   selected with `--postgres-env` and `TORGI_PREVIEW_DATABASE_URL`; there is no
+   ambient DB fallback, and the transaction also enforces read-only. Confirm source URLs, field-level
    differences, media counts, protected reviews, and unchanged unobserved
    fields. A preview is not a write authorization.
 4. For analogous non-reported lots, generate proposed exact checks from

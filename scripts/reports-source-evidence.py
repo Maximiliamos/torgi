@@ -1,4 +1,4 @@
-"""Refresh only exact identities from a bounded LotIssueReport export; no DB access."""
+"""Collect bounded exact-report evidence; read the source gate, never write the DB."""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +8,15 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import time
 import os
 
 from bankrotai.domain import NormalizedLot
-from bankrotai.logic import classify_category, normalize_status
+from bankrotai.logic import classify_category
 from bankrotai.services.reported_lot_repair import DEFAULT_REPORT_FIELDS
+from bankrotai.services.source_access_guard import SourceAccessBlocked, require_source_access
+from bankrotai.services.stale_status_review import status_observation
 
 
 def baseline(report):
@@ -108,7 +111,7 @@ def mark_positive_observations(lot):
     if "repair_observed_fields" in raw:
         return
     observed = {key for key in DEFAULT_REPORT_FIELDS if getattr(lot, key) not in (None, "", [], {})}
-    if normalize_status(lot.auction_status) == "unknown":
+    if status_observation(lot) == "unknown":
         observed.discard("auction_status")
     # An exact asset list is evidence even if it has no safe scalar cadastral representative.
     if raw.get("cadastral_numbers"):
@@ -168,6 +171,34 @@ def reusable_observations(items, selected, now):
     return results
 
 
+def collect_observation(report, stopped_sources, *, access_guard=None):
+    source = report["source_system"]
+    result = {"lot_id": report["lot_id"], "source_system": source,
+              "external_id": report["external_id"], "observed_at": datetime.now(timezone.utc).isoformat()}
+    if source in stopped_sources:
+        return {**result, "error": "source_stopped_after_access_refusal"}
+    try:
+        require_source_access(source, access_guard)
+        lot = asyncio.run(fetch(report))
+        if (lot.source_system, lot.external_id) != (source, report["external_id"]):
+            raise ValueError("Exact source identity mismatch")
+        mark_positive_observations(lot)
+        result["normalized"] = asdict(lot)
+        result["sha256"] = normalized_sha256(result["normalized"])
+    except Exception as exc:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        if status is None and type(exc).__name__ in {"SourceAccessError", "HTTPError"}:
+            match = re.search(r"\bHTTP\s+(401|403|429)\b", str(exc))
+            status = int(match.group(1)) if match else None
+        if isinstance(exc, SourceAccessBlocked) or status in {401, 403, 429}:
+            stopped_sources.add(source)
+            result["error"] = f"provider_http_{status}" if status in {401, 403, 429} else "source_access_gate"
+        else:
+            result["error"] = type(exc).__name__
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", required=True)
@@ -186,6 +217,7 @@ def main():
     previous = json.loads(output.read_text(encoding="utf-8"))["items"] if args.retry_failed and output.exists() else []
     results = reusable_observations(previous, selected, datetime.now(timezone.utc))
     successful = {item["lot_id"] for item in results}
+    stopped_sources = set()
 
     def save_results():
         temp = output.with_name(output.name + ".tmp")
@@ -195,20 +227,9 @@ def main():
     for report in selected.values():
         if report["lot_id"] in successful:
             continue
-        result = {"lot_id": report["lot_id"], "source_system": report["source_system"],
-                  "external_id": report["external_id"], "observed_at": datetime.now(timezone.utc).isoformat()}
-        try:
-            lot = asyncio.run(fetch(report))
-            if (lot.source_system, lot.external_id) != (report["source_system"], report["external_id"]):
-                raise ValueError("Exact source identity mismatch")
-            mark_positive_observations(lot)
-            result["normalized"] = asdict(lot)
-            result["sha256"] = normalized_sha256(result["normalized"])
-            print(json.dumps({"lot_id": report["lot_id"], "status": lot.auction_status,
-                              "source": lot.source_system, "success": True}), flush=True)
-        except Exception as exc:
-            result["error"] = f"{type(exc).__name__}: {exc}"
-            print(json.dumps({"lot_id": report["lot_id"], "error": result["error"]}), flush=True)
+        result = collect_observation(report, stopped_sources)
+        print(json.dumps({key: result[key] for key in ("lot_id", "source_system", "error") if key in result}
+                         | {"success": "normalized" in result}), flush=True)
         results.append(result)
         save_results()
         time.sleep(0.5)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 import re
 import time
 from datetime import datetime
@@ -406,6 +407,30 @@ class BidExpertClient:
             return None
         return identifiers[0] if len(identifiers) == 1 and re.fullmatch(r"[0-9]{1,20}", identifiers[0]) else None
 
+    def _rendered_catalogue_cards(self, soup):
+        """Exact server-rendered list; exclude menus, recommendations and ads."""
+        roots = soup.select(".bids-full-list")
+        if not roots:
+            return None
+        if len(roots) != 1:
+            raise RuntimeError("BidExpert rendered catalogue scope is ambiguous")
+        cards = []
+        for card in roots[0].select(":scope > article.bids-card"):
+            links = card.select(":scope > a.bids-card-link[href]")
+            heading = card.select_one(".bids-card-heading > h2")
+            external = self._listing_lot_id(links[0].get("href")) if len(links) == 1 else None
+            match = re.match(r"Лот\s*№\s*([0-9]{1,20})(?![0-9])(?:\s|$)",
+                             heading.get_text(" ", strip=True) if heading else "", re.I)
+            if not external or not match or match[1] != external:
+                raise RuntimeError("BidExpert rendered catalogue card identity is unverified")
+            if any((other := self._listing_lot_id(anchor.get("href"))) and other != external
+                   for anchor in card.select("a[href]")):
+                raise RuntimeError("BidExpert catalogue card identity is contradictory")
+            cards.append((external, card))
+        if len({external for external, _card in cards}) != len(cards):
+            raise RuntimeError("BidExpert rendered catalogue repeats an exact lot")
+        return cards
+
     def search_lots(self, filters: BidExpertSearchFilters) -> tuple[list[NormalizedLot], dict[str, Any]]:
         params = self._params(filters)
         response = self._get_with_retry(params=params)
@@ -421,13 +446,17 @@ class BidExpertClient:
         observed, total = next(iter(page_pairs), (None, None))
         if observed is not None and (observed != page or total is None or (total < observed and (observed, total) != (1, 0))):
             raise RuntimeError("BidExpert returned the wrong catalogue page")
-        card_id_sets = [
-            {ident for anchor in card.select("a[href]") if (ident := self._listing_lot_id(anchor.get("href")))}
-            for card in soup.select(".bid-item")
-        ]
-        if any(len(identifiers) > 1 for identifiers in card_id_sets):
-            raise RuntimeError("BidExpert catalogue card identity is contradictory")
-        ids = frozenset().union(*card_id_sets)
+        rendered = self._rendered_catalogue_cards(soup)
+        if rendered is None:
+            card_id_sets = [
+                {ident for anchor in card.select("a[href]") if (ident := self._listing_lot_id(anchor.get("href")))}
+                for card in soup.select(".bid-item")
+            ]
+            if any(len(identifiers) > 1 for identifiers in card_id_sets):
+                raise RuntimeError("BidExpert catalogue card identity is contradictory")
+            ids = frozenset().union(*card_id_sets)
+        else:
+            ids = frozenset(external for external, _ in rendered)
         explicit_empty = page == 1 and (
             (observed, total) == (1, 0) or any(
                 re.fullmatch(r"(?:Лотов не найдено|По вашему запросу ничего не найдено)[.!]?",
@@ -438,11 +467,14 @@ class BidExpertClient:
         if (not ids and not explicit_empty) or (ids and explicit_empty):
             raise RuntimeError("BidExpert catalogue schema/empty result is unverified")
         scope = tuple(sorted((key, value) for key, value in params.items() if key != "p"))
-        overlap = self._catalogue_signatures.observe(scope, page, ids, ids)
+        page_signature = sha256(",".join(sorted(ids)).encode()).hexdigest() if ids else None
+        overlap = self._catalogue_signatures.observe(scope, page, page_signature, ids)
         more = total is not None and page < total
-        lots = self.parse_listing_html(response.text, filters=filters, endpoint=response.url)
+        lots = (self._parse_rendered_catalogue(rendered, filters=filters, endpoint=response.url)
+                if rendered is not None else self.parse_listing_html(response.text, filters=filters, endpoint=response.url))
         return lots, {
             "raw_ids": sorted("bidexpert:" + key for key in ids),
+            "raw_page_signature": page_signature,
             "source": "bidexpert.ru", "page": page, "total_pages": total, "has_more": more,
             "raw_endpoint": response.url,
             "catalogue_pagination": "unknown" if overlap else (
@@ -450,8 +482,71 @@ class BidExpertClient:
             ),
         }
 
+    def _parse_rendered_catalogue(self, cards, *, filters: BidExpertSearchFilters, endpoint: str) -> list[NormalizedLot]:
+        from bankrotai.connectors.etp_sources.status_normalization import _status
+
+        result = []
+        for external, card in cards:
+            heading = card.select_one(".bids-card-heading > h2").get_text(" ", strip=True)
+            paragraphs = [
+                node.get_text(" ", strip=True) for node in card.select(".bids-card-description > p")
+            ]
+            body = " ".join(line for line in paragraphs
+                            if line.casefold() not in {"недвижимость", "земельные участки", "транспорт"}).strip()
+            title = body or heading
+            if any(pattern.search(title) for pattern in self.LEASE_LISTING_PATTERNS):
+                continue
+            numbers = extract_cadastral_numbers(body)
+            cadastral_regions = {number.split(":", 1)[0].zfill(2) for number in numbers}
+            heading_region = region_code_from_text(heading)
+            region_conflict = len(cadastral_regions) > 1 or bool(
+                cadastral_regions and heading_region and heading_region not in cadastral_regions
+            )
+            region = None if region_conflict else next(iter(cadastral_regions), heading_region)
+            address = None if region_conflict else extract_asset_property_address(
+                title=body, cadastral_number=numbers[0] if len(numbers) == 1 else None,
+            )
+            status_node = card.select_one(".bids-card-status")
+            source_status = status_node.get_text(" ", strip=True) if status_node else ""
+            status = "scheduled" if source_status.casefold() in {"опубликован", "опубликована"} else _status(source_status)
+            price_node = card.select_one(".bids-card-price")
+            price_text = price_node.get_text(" ", strip=True) if price_node else ""
+            price = parse_money(price_text)
+            if price is not None and price <= 0:
+                price = None
+            # A generic advertised amount is not an initial/current price.
+            price_kind = re.match(r"^(начальная|текущая)\s+цена\s*:", price_text, re.I)
+            start_price = price if price_kind and price_kind[1].casefold() == "начальная" else None
+            current_price = price if price_kind and price_kind[1].casefold() == "текущая" else None
+            deadline_text = card.select_one(".bids-card-deadline")
+            raw_deadline = deadline_text.get_text(" ", strip=True) if deadline_text else ""
+            # The newly observed list doesn't declare a timezone. Retain the
+            # wall clock as source evidence; publish only a labelled MSK time.
+            deadline = self._parse_moscow_datetime(raw_deadline) if re.search(
+                r"(?:\(\s*МСК\s*\)|\bМСК\b)(?!\s*[+-]\s*\d)", raw_deadline, re.I,
+            ) else None
+            url = f"{self.BASE_URL}/bids/lot/?n={external}"
+            result.append(NormalizedLot(
+                external_id=f"bidexpert:{external}", source="bidexpert", source_system="bidexpert.ru",
+                title=title[:500], description=body[:5000], category=classify_category(title, body),
+                region_slug=region, region_name=REGIONS_BY_CODE[region].name if region in REGIONS_BY_CODE else None,
+                address=address, cadastral_number=numbers[0] if len(numbers) == 1 else None,
+                vin=None, area=None, start_price=start_price, current_price=current_price, auction_status=status,
+                lot_url=url, source_url=url, detail_level="search", application_deadline=deadline,
+                auction_timezone="Europe/Moscow" if deadline is not None else None,
+                raw_data={"cadastral_numbers": numbers, "region_code": region, "raw_endpoint": endpoint,
+                          "source_category": filters.category, "source_status": source_status,
+                          "catalogue_display_price": price,
+                          "catalogue_deadline_text": raw_deadline or None,
+                          "catalogue_template": "rendered-card-v1"},
+            ))
+        return result
+
     def parse_listing_html(self, html: str, *, filters: BidExpertSearchFilters, endpoint: str = "fixture") -> list[NormalizedLot]:
         soup = BeautifulSoup(html, "lxml")
+        rendered = self._rendered_catalogue_cards(soup)
+        if rendered is not None:
+            return self._parse_rendered_catalogue(rendered, filters=filters, endpoint=endpoint)
         result: list[NormalizedLot] = []
         seen_cards = set()
         for link in soup.select("a[href*='/bids/lot']"):

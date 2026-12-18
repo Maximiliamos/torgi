@@ -236,7 +236,18 @@ class AusibConnector(HtmlEtpConnector):
             # identical HTTPS URL. Replay that GET once with the same Session;
             # never follow another destination or derive a cookie ourselves.
             response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
-        return self._check_response(response)
+        response = self._check_response(response)
+        # The provider can return its blocking interstitial with status 200.
+        # This is not an empty catalogue or a healthy recovery, and it does
+        # not authorize additional requests, navigation or cookie replay.
+        if response.status_code == 200 and b"gorizontal-vertikal" in response.content[:65536]:
+            page = _parse_soup(response.content)
+            robots = page.select_one('meta[name="robots"]')
+            if (page.title is None and robots is not None
+                    and {"noindex", "noarchive"} <= set(re.split(r"[,\s]+", str(robots.get("content")).lower()))
+                    and not page.select_one('a[href*="/trade/view/purchase/general.html"]')):
+                raise SourceAccessError("ausib.ru: access limited by provider access interstitial (HTTP 200)")
+        return response
 
     async def _read(self, url, **kwargs):
         if self.profile.blocked_reason:
