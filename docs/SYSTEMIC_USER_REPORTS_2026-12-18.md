@@ -84,3 +84,52 @@ availability, coordinate evidence, transaction type and timing independent.
    previous row/link/GEO state and the current map version, rehearse rollback
    in isolation, then rerun evidence and compare by exact publication.
    Nothing should go to the live map until the acceptance checks pass.
+
+## Follow-up: source replay and the map presentation path
+
+A second check used the 19:30 MSK production export as a preimage and local
+copies of exact public responses. Twelve distinct cards passed through the
+repair preview against isolated SQLite with `PRAGMA query_only=ON`; two
+additional reports were repeats of those cards. This is a before/after proposal
+on real inputs, not Home DB verification or an applied change.
+
+- #45 and #51: exact auction statuses and prices agree with the stored
+  records. #46 and #48: the live markup places cash deposit and auction step
+  in the current-price container. Parse them by their labels. Only propose
+  clearing a historical price if it still exactly equals the verified step
+  for that publication and has no independent current-price proof.
+- #48 is timber, not a property sale. #60/#76 are one lease; the exact
+  publication is closed and was already rejected by the sale eligibility
+  rule. #79 lost a trailing legal note in the replay without losing its
+  address. GIS #47/#82 and Roseltorg #101 blocked independent checks (503).
+- #62: the exact AukcionCenter lot is paused, despite the words “accepting
+  applications” in the status. Results and price-proposal clocks are
+  different fields; date-only input does not supply an auction clock.
+  #84: the BidExpert notice has no separate auction and its zero placeholder
+  is not a verified sale price. #91–94: exact BidExpert responses provide
+  application and auction times; #92/#93 are one report target and the other
+  items are distinct GIS lot IDs. Provider clock offsets were not inferred.
+- #90: exact Rus-On lot #1 remains paused in source. The terminal parent
+  procedure and the failed sibling #2 are not evidence that #1 itself closed.
+  #52: the public URL returns a catalogue page, not the requested card
+  (the parser correctly rejects the identity). #96/#97 were already archived
+  in the export. Current map presence cannot be inferred from these facts.
+- The map popup previously grouped coincident cards by price and a guessed
+  three-hour offset even when ingestion refused to merge them. The frontend
+  now uses the backend's exact sale key, rechecks it on opening, and leaves
+  different lots selectable at the same point. The detail API also excludes
+  unproven legacy duplicate relationships. #73's coincident-points flow is
+  tested but not signed off against the live tile.
+- #67 and #70 have stored disappearance-based archival despite an active
+  source record; #67's stored application deadline was in January. These
+  qualify for exact source review, not automatic reopening based on stored
+  dates. GIS returned 503 during the existing external verification.
+
+Home baseline: [P16, 16:41:45 UTC](https://github.com/Maximiliamos/torgi/actions/runs/50340658362/job/155292029195)
+measured 33,859 published points on deployed main `991c2e5`. Of these, 3,246
+lack complete verified applicable timing, including 1,284 of 16,411
+Torgi Russia publications. These are not estimates of wrong coordinates,
+addresses or cadastral numbers, and are not acceptance evidence for this PR.
+The public release endpoint still served `991c2e5`; the current map and its
+lot-detail API require sign-in. A live read-only acceptance run and any Home
+data repairs are still pending. No changes were made to reports or their export.

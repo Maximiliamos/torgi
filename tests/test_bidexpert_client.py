@@ -282,3 +282,18 @@ def test_highlighted_date_does_not_hide_explicit_card_status_or_imply_closure(ca
     assert parsed.raw_data["current_stage_evidence"]
     if expected=="active":
         assert parsed.raw_data["detail_status_evidence"]==card_status
+
+
+
+def test_bidexpert_zero_is_not_published_as_a_sale_price():
+    client = BidExpertClient()
+    detail = client.parse_detail_html("""
+    <title>Лот №14</title><div class="section-title">Извещение о земельном участке</div>
+    <div class="bid-card"><div class="bid-card-content-item">
+      <span class="title">Начальная цена</span><span class="value">0,00 ₽</span>
+    </div></div>""", lot_id="14", endpoint="fixture")
+    listing = client.parse_listing_html("""
+    <div class="bid-item"><a href="/bids/lot/?n=14"><div class="title">Земельный участок</div>
+      <div class="start-price">0 ₽</div></a></div>""", filters=BidExpertSearchFilters(category="land"))
+    assert detail.start_price is None
+    assert listing[0].start_price is None

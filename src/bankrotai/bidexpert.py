@@ -224,6 +224,8 @@ class BidExpertClient:
             else None
         )
         price = parse_money(self._detail_field(card, "Начальная цена"))
+        # Public notices can show a zero placeholder without offering a price.
+        price = price if price is not None and price > 0 else None
         source_status = self._detail_field(card, "Статус") or ""
         schedules = soup.select(".bid-info > .bids-stages > .stages-list")
         if not schedules:
@@ -433,6 +435,7 @@ class BidExpertClient:
             numbers = extract_cadastral_numbers(title)
             price_node = card.select_one(".start-price")
             price = parse_money(price_node.get_text(" ", strip=True) if price_node else None)
+            price = price if price is not None and price > 0 else None
             # Read the official catalogue field even when its value no
             # longer uses an inner span. A title-only fallback must explicitly
             # name the deadline and its time zone before publishing a clock.
