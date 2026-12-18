@@ -39,7 +39,7 @@ def _coarse_address(address):
     """A street without a building or parcel is still only a settlement hint."""
     if not address or re.search(r"\b(?:вблизи|ориентир\w*|около|относительно|напротив|почтовый|осмотр|организатор)\b|а/я", address, re.I):
         return ""
-    coarse = re.sub(r"(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address)
+    coarse = re.sub(r"(?:\bкадастровый квартал\s*)?(?<!\d)\d{2}:\d{2}:\d{6,7}(?![\d:])", "", address, flags=re.I)
     if property_number(coarse) or re.search(r"\d", coarse):
         return ""
     street = property_street(coarse)

@@ -96,14 +96,15 @@ def _kind(title, address):
 def address_skip_reason(address, title):
     if not address or not property_number(address):
         return "missing_property_number"
-    if not property_street(address):
+    street = property_street(address)
+    if not street:
         return "missing_street"
     if len(address) > 240:
         return "address_too_long"
     if not _kind(title or "", address):
         return "uncertain_object_type"
     city = expected_locality_name(address)
-    if not re.fullmatch(r"[а-яё -]{2,64}", city) or not re.fullmatch(r"[а-яё0-9 .-]{1,80}", property_street(address)[1]):
+    if not re.fullmatch(r"[а-яё -]{2,64}", city) or not re.fullmatch(r"[а-яё0-9 .-]{1,80}", street[1]):
         return "incomplete_locality_or_street"
     return None
 
