@@ -14,6 +14,7 @@ from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.linked_timing import evidence
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.stale_status_review import status_review_indicator
 from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 
 
@@ -144,6 +145,7 @@ def _map_lot_payload(
         "category": lot.category,
         "region": lot.region_name or lot.region_slug,
         "status": lot.auction_status,
+        "status_verification": status_review_indicator(primary),
         "is_archived": lot.is_archived,
         "review_status": lot.review_status,
         "current_price": float(lot.current_price) if lot.current_price is not None else None,

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -524,3 +524,26 @@ def test_map_response_can_defer_cold_full_dataset_statistics() -> None:
     assert truncated["truncated"] is True
     assert truncated["total"] == 2
     assert truncated["without_coordinates"] == 0
+
+
+
+def test_exact_map_detail_warns_about_old_status_without_changing_it():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = ProcessedLot(source_system="torgi.gov.ru", external_id="torgi_gov:100_1",
+                           category="land", title="Лот", auction_status="active")
+        canonical = CanonicalLot(canonical_key="map-review", title="Лот", category="land")
+        session.add_all((lot, canonical))
+        session.flush()
+        source = SourceLot(canonical_lot_id=canonical.id, processed_lot_id=lot.id,
+                           source_system=lot.source_system, external_id=lot.external_id,
+                           source_status="active", is_archived=False,
+                           application_deadline=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=3))
+        session.add(source)
+        session.commit()
+        result = build_map_lot_detail(session, lot.id)
+        assert result is not None
+        assert result["status"] == "active"
+        assert result["status_verification"]["state"] == "needs_review"
+        assert not lot.is_archived and not session.dirty
