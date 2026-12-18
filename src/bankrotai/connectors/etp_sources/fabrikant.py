@@ -44,7 +44,9 @@ _RUBLE_RE = r"(?:(?:российск\w*\s+)?рубл\w*\s*\(RUB\)|₽|руб(?:\
 
 _STATUS_RE = re.compile(
     r"лот\s*№\s*\d+\s*\.?.{0,1200}?\s+-\s+"
-    r"(ожидается\s+начало\s+при[её]ма\s+заявок|при[её]м\s+заявок(?:\s+(?:заверш[её]н|окончен))?|закончено(?:\s*\([^)]*\))*|"
+    r"(ожидается\s+начало\s+(?:при[её]ма\s+заявок|нового\s+этапа)|при[её]м\s+заявок"
+    r"(?:\s*\(?(?:заверш[её]н\w*|окончен\w*|закрыт\w*|приостановлен\w*)\)?)?|"
+    r"закончено(?:\s*\([^)]*\))*|"
     r"отказ\s+организатора(?:\s*\([^)]*\))*|"
     r"приостановлено|рассмотрение\s+заявок(?:\s+и\s+подведение\s+итогов)?)",
     re.I,
@@ -338,12 +340,23 @@ def _label_segment(text: str, label: str, stops: tuple[str, ...], limit: int = 8
     return value or None
 
 
+def _before_offer_schedule(text: str) -> str:
+    # Per-stage prices are not the aggregate lot's price, even in an offer
+    # that currently has only one published stage.
+    marker = re.search(
+        r"\b(?:этап\s+понижения|дата\s+(?:начала|завершения)\s+этапа\s+при[её]ма\s+заявок)",
+        text, re.I,
+    )
+    return text[:marker.start()] if marker else text
+
+
 def fabrikant_initial_money(text: str) -> float | None:
     """Read only an explicitly labelled lot initial price.
 
     Deposits, auction steps and public-offer stage values are never used as
     fallback initial prices.
     """
+    text = _before_offer_schedule(text)
     preferred = re.search(
         r"(?:начальная\s+цена\s+(?:предмета\s+договора|договора)|"
         r"начальная\s+цена\s+лота)"
@@ -358,12 +371,11 @@ def fabrikant_initial_money(text: str) -> float | None:
     # Some bankruptcy templates label the top-level field simply
     # "Начальная цена". Use it only when it occurs before an explicit public-
     # offer schedule and can be tied to a RUB currency marker.
-    prefix = text.split("Этап понижения", 1)[0]
     matches = list(re.finditer(
         r"начальная\s+цена\b"
         r"(?:(?!размер\s+задатка|шаг\s+аукциона).){0,160}?"
         + _NUMBER_RE + r"\s*" + _RUBLE_RE,
-        prefix,
+        text,
         re.I,
     ))
     if len(matches) == 1:
@@ -376,7 +388,7 @@ def fabrikant_current_money(text: str) -> float | None:
         r"текущая\s+цена\b"
         r"(?:(?!размер\s+задатка|шаг\s+аукциона).){0,120}?"
         + _NUMBER_RE + r"\s*" + _RUBLE_RE,
-        text,
+        _before_offer_schedule(text),
         re.I,
     )
     return _money_number(match.group(1)) if match else None
@@ -390,12 +402,12 @@ def fabrikant_status(text: str) -> tuple[str, str | None]:
     lowered = raw.lower()
     if "ожидается начало" in lowered:
         return "scheduled", raw
-    if "завершен" in lowered or "завершён" in lowered or "окончен" in lowered:
+    if "приостанов" in lowered:
+        return "paused", raw
+    if any(marker in lowered for marker in ("завершен", "завершён", "окончен", "закрыт")):
         return "unknown", raw
     if re.search(r"при[её]м\s+заявок", lowered):
         return "active", raw
-    if "приостанов" in lowered:
-        return "paused", raw
     if "закончено" in lowered or "отказ организатора" in lowered:
         return "closed", raw
     # "Рассмотрение заявок" means application intake ended, but does not by
@@ -405,19 +417,18 @@ def fabrikant_status(text: str) -> tuple[str, str | None]:
 
 def _parse_date_after(text: str, label: str) -> datetime | None:
     match = re.search(
-        label + r"[^\d]{0,80}(\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2})?)",
+        label + r"\s*[:–—-]?\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?)(?![\d:])",
         text,
         re.I,
     )
     if not match:
         return None
-    raw = match.group(1)
-    for fmt in ("%d.%m.%Y %H:%M", "%d.%m.%Y"):
-        try:
-            return datetime.strptime(raw, fmt)
-        except ValueError:
-            pass
-    return None
+    try:
+        value = _clean(match[1])
+        fmt = "%d.%m.%Y %H:%M:%S" if value.count(":") == 2 else "%d.%m.%Y %H:%M"
+        return datetime.strptime(value, fmt)
+    except ValueError:
+        return None
 
 
 def _stage_window(text: str) -> tuple[datetime | None, datetime | None]:

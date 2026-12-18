@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import asyncio
 from pathlib import Path
 
@@ -353,3 +354,47 @@ def test_audit_source_refusal_never_retries():
     with pytest.raises(SourceAccessError, match="403"):
         asyncio.run(IsolatedFabrikantConnector(session=refused).audit_sample())
     assert refused.requested_urls == [listing]
+
+
+def test_exact_date_label_requires_clock_and_does_not_borrow_next_label():
+    from bankrotai.connectors.etp_sources.fabrikant import parse_detail_fields
+
+    item = parse_detail_fields("""
+        <h2>Лот №1. Земельный участок - Прием заявок</h2>
+        <div>Дата и время начала приема заявок 01.07.2026</div>
+        <div>Дата и время окончания приема заявок 02.07.2026 14:00:30</div>
+        <div>Дата и время начала аукциона не указана</div>
+        <div>Дата и время подведения итогов 03.07.2026 11:00</div>
+    """)
+    assert item.application_start_at is None
+    assert item.application_deadline == datetime(2026, 7, 2, 14, 0, 30)
+    assert item.auction_at is None
+
+
+@pytest.mark.parametrize(("label", "expected"), [
+    ("Прием заявок (приостановлен)", "paused"),
+    ("Прием заявок закрыт", "unknown"),
+    ("Прием заявок завершен", "unknown"),
+])
+def test_fabrikant_explicit_intake_modifiers_take_precedence(label, expected):
+    from bankrotai.connectors.etp_sources.fabrikant import parse_detail_fields
+
+    item = parse_detail_fields(f"<h2>Лот №1. Земельный участок - {label}</h2>")
+    assert item.auction_status == expected
+
+
+def test_waiting_for_next_offer_stage_does_not_publish_period_price_as_lot_price():
+    from bankrotai.connectors.etp_sources.fabrikant import parse_detail_fields
+
+    item = parse_detail_fields("""
+        <h2>Лот №1. Земельный участок - Ожидается начало нового этапа</h2>
+        <div>Дата начала этапа приема заявок 21.12.2026 15:00</div>
+        <div>Начальная цена 100 000,00 Рубль (RUB)</div>
+        <div>Текущая цена 90 000,00 Рубль (RUB)</div>
+        <div>Дата завершения этапа приема заявок 25.01.2027 15:00</div>
+        <div>Дата и время подведения итогов 26.01.2027 15:00</div>
+    """)
+    assert item.auction_status == "scheduled"
+    assert item.application_start_at == datetime(2026, 12, 21, 15)
+    assert item.application_deadline == datetime(2027, 1, 25, 15)
+    assert item.start_price is item.current_price is item.auction_at is None
