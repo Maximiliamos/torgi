@@ -38,6 +38,11 @@ def auction_timing_kind(source) -> str:
         elif value:
             names.append(str(value))
     text = " ".join(names).casefold()
+    # This exact official sale form is an application notice, not an
+    # auction. Mirrors may publish only the name, without the GIS IPS code.
+    if any(re.fullmatch(r"сообщение\s+о\s+предоставлении\s*\(реализации\)", name.strip(), re.I)
+           for name in names):
+        return "notice"
     compact = re.sub(r"[\s_-]", "", text)
     if (re.search(r"публичн\w*\s+предлож", text)
             or any(term in compact for term in ("publicoffer", "publicproposal", "pubproposal"))):
@@ -75,6 +80,14 @@ def trusted_preview_raw(source) -> dict:
         # Older enrichment globally scanned recommendations for preview links
         # and images. Keep that history, but do not show it as this lot's media.
         return {}
+    if source.source_system == "bidexpert.ru":
+        gallery = raw.get("bidexpert_gallery_v1")
+        if isinstance(gallery, dict):
+            if gallery.get("source_system") != source.source_system or gallery.get("external_id") != source.external_id:
+                return {key: value for key, value in raw.items() if key != "image_urls"}
+            urls = gallery.get("image_urls")
+            if isinstance(urls, list) and all(isinstance(url, str) for url in urls):
+                return {**raw, "image_urls": urls}
     return raw
 
 
@@ -107,6 +120,11 @@ def source_auction_date(source, field: str) -> datetime | None:
         )
         if blocked and not _newer_timing_proof(raw, field, value):
             return None
+    if field == "auction_at" and auction_timing_kind(source) == "notice":
+        return None
+    if (field == "auction_at" and source.source_system == "torgi-russia.ru"
+            and auction_timing_kind(source) == "public_offer"):
+        return None
     if (field == "auction_at" and isinstance(receipt, dict)
             and receipt.get("source_system") == source.source_system
             and receipt.get("external_id") == source.external_id
@@ -124,7 +142,20 @@ def source_auction_date(source, field: str) -> datetime | None:
         if source.source_system == "lot-online.ru":
             scoped = _scoped_identity(source, raw, 4) and field in (raw.get("detail_observed_fields") or [])
         else:
-            scoped = _scoped_identity(source, raw, 7) and raw.get(field) not in (None, "")
+            local_value = to_moscow_datetime(value)
+            exact_detail = (_scoped_identity(source, raw, 7)
+                            and isinstance(raw.get(field), str))
+            detail_clock = to_moscow_datetime(raw.get(field)) if exact_detail else None
+            catalogue = raw.get("catalogue_date_evidence")
+            catalogue_fields = catalogue.get("fields") if isinstance(catalogue, dict) else None
+            catalogue_clock = to_moscow_datetime(catalogue_fields.get(field)) if (
+                isinstance(catalogue_fields, dict) and catalogue.get("version") == 1
+                and catalogue.get("external_id") == source.external_id
+            ) else None
+            # A scoped catalogue row can fill a genuine gap without waiting
+            # for detail. Disagreement remains a review case, not a new fact.
+            scoped = (local_value is not None and local_value in {detail_clock, catalogue_clock}
+                      and (detail_clock is None or catalogue_clock is None or detail_clock == catalogue_clock))
         if not proven and not scoped:
             # Legacy enrichment could read recommendation timelines. Keep
             # historical values in storage, but do not present them as facts.

@@ -693,6 +693,10 @@ class TorgiRussiaClient:
                         "title_evidence_canonical_url": item.get("title_evidence_canonical_url"),
                         "title_evidence_external_id": item.get("title_evidence_external_id"),
                         "begin_offer_time": item.get("begin_offer_time"),
+                        "catalogue_date_evidence": {"version": 1, "external_id": f"torgi-russia:{external_id}",
+                            "fields": {name: value.isoformat() for name, value in (
+                                ("application_start_at", start), ("application_deadline", deadline),
+                                ("auction_at", auction)) if value is not None}},
                         "status_id": item.get("status_id"),
                         "days_remaining": item.get("days_remaining"),
                         "listing_fingerprint": sha256(

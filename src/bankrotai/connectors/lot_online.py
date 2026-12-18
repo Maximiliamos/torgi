@@ -196,6 +196,16 @@ class LotOnlineClient:
             for key, value in primary_dates.items():
                 if value is not None:
                     fields[key] = value
+        # Exchange / linked platform clocks can each be individually valid
+        # yet belong to different revisions. Validate the merged observation
+        # before either ingestion or the date-only worker can certify it.
+        start = fields.get("application_start_at")
+        end = fields.get("application_deadline")
+        auction = fields.get("auction_at")
+        if start and end and start > end:
+            raise LotOnlineClientError("RAD application interval is inverted")
+        if "аукцион" in form and auction and end and auction < end:
+            raise LotOnlineClientError("RAD auction precedes the application deadline")
         return fields
 
     def parse_detail_fields(self, content: bytes, page_url: str, *,

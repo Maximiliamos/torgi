@@ -26,7 +26,7 @@ Keep the original family label separately for provenance.
         ):
             value = str(original.get(header) or "")
             if re.search(r"\(МСК(?:[+-]\d+)?\)", value, re.I):
-                setattr(lot, field, parse_torgi_gov_date(value))
+                setattr(lot, field, parse_torgi_gov_clock(value))
         if any((lot.application_start_at, lot.application_deadline, lot.auction_at)):
             lot.auction_timezone = "Europe/Moscow"
         # Preserve literal text, without letting generic persistence guess a
@@ -74,6 +74,60 @@ def collect_torgi_gov_cadastres(payload: dict[str, Any], text: str) -> list[str]
     walk(payload)
     found.extend(extract_cadastral_numbers(text))
     return list(dict.fromkeys(found))
+
+
+def parse_torgi_gov_clock(value: Any) -> datetime | None:
+    """A civil date alone does not prove that an event takes place at midnight."""
+    if not isinstance(value, datetime) and not re.fullmatch(
+        r"(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?"
+        r"|\d\d\.\d\d\.\d{4}\s+\d{1,2}:\d\d(?::\d\d)?)(?:\s*\(МСК(?:[+-]\d{1,2})?\))?",
+        str(value or "").strip(), re.I,
+    ):
+        return None
+    return parse_torgi_gov_date(value)
+
+
+def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, set[str]]:
+    """Read lot-level clocks and only an explicitly bound nested notice."""
+    fields = {
+        "application_start_at": ("biddStartTime", "applicationStartDate"),
+        "application_deadline": ("biddEndTime", "biddEndDate", "applicationEndDate", "applicationsEndDate"),
+        "auction_at": ("auctionStartDate", "biddingDate", "tradeDate"),
+    }
+    values: dict = {}
+    literal: dict = {}
+    conflicts: set[str] = set()
+    scopes = [payload]
+    notice = payload.get("notice")
+    if isinstance(notice, dict):
+        match = re.fullmatch(r"torgi_gov:(\d{20})_\d+", external_id)
+        if match and str(notice.get("noticeNumber", "")) == match[1]:
+            scopes.append(notice)
+    for field, aliases in fields.items():
+        clocks: set[datetime] = set()
+        for scope in scopes:
+            for alias in aliases:
+                value = scope.get(alias)
+                if value not in (None, ""):
+                    literal.setdefault(field, value)
+                parsed = parse_torgi_gov_clock(value)
+                if parsed is not None:
+                    clocks.add(parsed)
+        values[field] = next(iter(clocks)) if len(clocks) == 1 else None
+        if len(clocks) > 1:
+            conflicts.add(field)
+    from bankrotai.services.linked_timing import form_kind
+    kind = form_kind(payload.get("biddForm") or scopes[-1].get("biddForm"))
+    start, end, auction = values.values()
+    if start and end and start > end:
+        conflicts.update(("application_start_at", "application_deadline"))
+    if kind == "auction" and auction and end and auction < end:
+        conflicts.add("auction_at")
+    for field in conflicts:
+        values[field] = None
+    if kind in {"notice", "minimum_price", "public_offer"}:
+        values["auction_at"] = None
+    return values, literal, conflicts
 
 
 def parse_torgi_gov_date(value: Any) -> datetime | None:
