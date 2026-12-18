@@ -24,8 +24,8 @@ scheduler, worker, configuration or automatic run is introduced.
 A 12-hour status receipt binds the exact source, publication, projection,
 source URL, time and outcome. Operational access refusal (including 403),
 schema/identity failure, empty detail and unknown status are distinct and
-cannot retire a lot. The UI can read `status_needs_recheck` without masking
-the stored status. Only a fresh exact terminal observation can reach the
+cannot retire a lot. The map detail API supplies `status_verification` to qualify stale or
+blocked status observations without replacing the stored status. Only a fresh exact terminal observation can reach the
 existing locked closure transaction. For ГИС Торги the receipt retains
 the official code (e.g. `CANCELED` or `SUCCEED`); for «Торгов России» a
 scoped detail identity and explicit status are required. A standalone
