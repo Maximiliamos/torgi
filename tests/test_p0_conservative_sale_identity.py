@@ -128,3 +128,36 @@ def test_persist_new_different_auctions_with_same_property_stays_separate():
         assert persist_lot(session, left).id == a.id
         session.flush()
         assert session.scalar(select(func.count()).select_from(ProcessedLot)) == 2
+
+
+def test_overlap_is_not_equal_composition_even_with_same_url():
+    url = "https://etp.example/procedure/629/1"
+    first, second = item("aggregator.ru", "a", url), item("etp.example", "b", url)
+    second.cadastral_numbers.append("76:02:022201:39")
+    second.raw_data["cadastral_numbers"] = second.cadastral_numbers
+    assert not _same_cross_source_lot(first, second)
+    assert not _same_processed_cross_source_lot(first, second)
+    first.cadastral_numbers.append("76:02:022201:39")
+    first.raw_data["cadastral_numbers"] = first.cadastral_numbers
+    assert _same_cross_source_lot(first, second)
+    assert _same_processed_cross_source_lot(first, second)
+
+
+def test_generic_deep_path_and_fragments_are_not_equivalent():
+    left = item("m-ets.ru", "a", "https://m-ets.ru/catalog/real-estate")
+    right = item("cdtrf.ru", "b", "https://m-ets.ru/catalog/real-estate")
+    assert not _same_cross_source_lot(left, right)
+    left.lot_url = "https://m-ets.ru/199037-1#block=3"
+    right.lot_url = "https://m-ets.ru/199037-1#block=4"
+    assert not _same_processed_cross_source_lot(left, right)
+    right.lot_url = left.lot_url
+    assert _same_processed_cross_source_lot(left, right)
+
+
+def test_invalid_candidate_url_does_not_break_ingestion():
+    for url in ("https://[broken/auction/123", "https://host.test:oops/auction/123",
+                "https://user@host.test/auction/123"):
+        left = item("aggregator.ru", "a", url)
+        right = item("etp.example", "b", url)
+        assert not _same_cross_source_lot(left, right)
+        assert not _same_processed_cross_source_lot(left, right)
