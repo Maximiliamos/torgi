@@ -172,3 +172,34 @@ means malformed input. Missing stage observations are not a pass. This
 command neither connects to a provider or database nor changes map tiles.
 For an already published tile, inspect the card's detail payload separately
 from immutable tile membership so a date fix need not rebuild the map.
+
+### Changes developed from the read-only acceptance
+
+- Official GIS detail checks the ID at the root of the returned card. Both
+  persistence paths keep an exact timing receipt. Contradictory or explicitly
+  inapplicable clocks are not served from stale storage. The four-case
+  integration test goes through official-shaped input, both SQL writers,
+  z12 marker membership, and the actual detail endpoint.
+- BidExpert/GIS display linking requires a card-scoped provider cross-reference,
+  the exact official notice plus lot, the same complete CAD set, three
+  independently corroborated instants and compatible status. The drawer uses
+  official GIS dates and offers both links; it does not merge stored rows,
+  lists or coordinates, and it performs no provider request. Legacy pairs
+  such as #117/118 need a bounded exact refresh to obtain the newly required
+  evidence before they can be linked. The timezone treatment is specific to
+  the verified pair, not a global BidExpert correction.
+- [Stale status review](STALE_STATUS_REVIEW.md) reuses the existing exact-date
+  worker's status checks and is separately previewable in a read-only
+  transaction. The map detail shows uncertainty without hiding a marker.
+  Access refusal or a past stored clock never closes a sale.
+- [GEO evidence review](REPORT_GEO_EVIDENCE.md) produces three independent
+  verdicts for address, CAD set and point. A point comparison requires a
+  precise independent reference to the explicitly selected asset. A legal
+  tail in an address does not establish bad coordinates.
+
+Order for subsequent rollout, only after separate write approval: confirm
+the exact source facts on an isolated Home snapshot; exercise the read-only
+previews above; approve a small explicit batch and its preimage/rollback;
+check the drawer dates and status, keeping the current tile version while
+possible. Rebuild tiles only when an approved change actually affects
+membership or point placement. The read-only checks do not apply any fixes.

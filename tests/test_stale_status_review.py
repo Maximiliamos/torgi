@@ -199,3 +199,17 @@ def test_gis_exact_native_canceled_and_succeeded_are_distinct_and_terminal_even_
             assert row.raw_data[RECEIPT]["provider_status_code"] == code
         detail.raw_data = {"source":"torgi_gov_json", "raw":{"lotStatus":"CANCELED"}}
         assert status_observation(detail) == "unknown"
+
+
+def test_shallow_catalogue_refresh_keeps_exact_status_receipt_bound_to_one_url():
+    from bankrotai.services.source_verification_metadata import preserve_verification_metadata
+
+    factory, _ = seeded(size=1)
+    with factory() as db:
+        row = db.scalar(select(SourceLot))
+        now = write_clocks([row])
+        record_status_review(row, fetched_at=now, outcome="source_access_error", run_id="exact-check")
+        row.raw_data = preserve_verification_metadata({"source": "catalogue"}, row.raw_data)
+        assert status_review_indicator(row, now=now)["state"] == "source_access_error"
+        row.source_url += "#other-lot"
+        assert status_review_indicator(row, now=now)["state"] == "needs_review"
