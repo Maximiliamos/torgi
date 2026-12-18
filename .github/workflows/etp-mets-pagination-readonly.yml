@@ -36,6 +36,15 @@ jobs:
       - name: Scan five bounded M-ETS catalogue pages without detail or writes
         shell: powershell
         run: |
+          $pauseCheck = @'
+          from bankrotai.db import SessionLocal
+          from bankrotai.services.map_auction_dates import catalogue_on_hold
+          with SessionLocal() as db:
+              print("paused" if catalogue_on_hold(db) else "allowed")
+          '@
+          $access = $pauseCheck | docker exec -i bankrotai-home-ingestion-worker python -
+          if ($LASTEXITCODE -ne 0 -or "$access" -notin @('paused','allowed')) { throw 'Catalogue status unavailable' }
+          if ("$access" -eq 'paused') { Write-Output 'Catalogue paused. Skipping source access.'; exit 0 }
           $ErrorActionPreference = 'Stop'
           $output = docker exec bankrotai-home-ingestion-worker python -m bankrotai.services.etp_mets_pagination_probe --max-pages 5 --delay-seconds 1
           if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'M-ETS catalogue pagination probe failed' }
@@ -50,6 +59,15 @@ jobs:
       - name: Verify first, middle and last M-ETS pages
         shell: powershell
         run: |
+          $pauseCheck = @'
+          from bankrotai.db import SessionLocal
+          from bankrotai.services.map_auction_dates import catalogue_on_hold
+          with SessionLocal() as db:
+              print("paused" if catalogue_on_hold(db) else "allowed")
+          '@
+          $access = $pauseCheck | docker exec -i bankrotai-home-ingestion-worker python -
+          if ($LASTEXITCODE -ne 0 -or "$access" -notin @('paused','allowed')) { throw 'Catalogue status unavailable' }
+          if ("$access" -eq 'paused') { Write-Output 'Catalogue paused. Skipping source access.'; exit 0 }
           $ErrorActionPreference = 'Stop'
           $output = docker exec bankrotai-home-ingestion-worker python -m bankrotai.services.etp_mets_full_catalogue --probe-first-middle-last
           if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'M-ETS first/middle/last read-only probe failed' }
@@ -70,6 +88,15 @@ jobs:
       - name: Verify M-ETS candidate IDs across five pages and limited details
         shell: powershell
         run: |
+          $pauseCheck = @'
+          from bankrotai.db import SessionLocal
+          from bankrotai.services.map_auction_dates import catalogue_on_hold
+          with SessionLocal() as db:
+              print("paused" if catalogue_on_hold(db) else "allowed")
+          '@
+          $access = $pauseCheck | docker exec -i bankrotai-home-ingestion-worker python -
+          if ($LASTEXITCODE -ne 0 -or "$access" -notin @('paused','allowed')) { throw 'Catalogue status unavailable' }
+          if ("$access" -eq 'paused') { Write-Output 'Catalogue paused. Skipping source access.'; exit 0 }
           $ErrorActionPreference = 'Stop'
           $output = docker exec bankrotai-home-ingestion-worker python -m bankrotai.services.etp_fivepage_readonly --source m-ets.ru
           if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'M-ETS cross-page candidate audit failed' }

@@ -23,6 +23,15 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          $pauseCheck = @'
+          from bankrotai.db import SessionLocal
+          from bankrotai.services.map_auction_dates import catalogue_on_hold
+          with SessionLocal() as db:
+              print("paused" if catalogue_on_hold(db) else "allowed")
+          '@
+          $access = $pauseCheck | docker exec -i bankrotai-home-ingestion-worker python -
+          if ($LASTEXITCODE -ne 0 -or "$access" -notin @('paused','allowed')) { throw 'Catalogue status unavailable' }
+          if ("$access" -eq 'paused') { Write-Output 'Catalogue paused. Skipping source access.'; exit 0 }
           $ErrorActionPreference = 'Stop'
           if ($env:EXPECTED_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Invalid deployment SHA' }
           $worker = (docker inspect --format '{{.Config.Image}}' bankrotai-home-ingestion-worker).Trim()

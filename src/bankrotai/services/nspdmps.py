@@ -28,12 +28,14 @@ _UNIT = re.compile(r"(?<!\w)(?:квартира|кв\.?|помещение|по�
 
 def _get(path, params, *, retry_dns=True):
     global _next
-    require_provider("nspdmps", external=True)
+    # Suggestions and object details have independent schemas but share the host quota.
+    provider = "nspdmps_tooltips" if path == "tooltips" else "nspdmps"
+    require_provider(provider, external=True)
     # Queue local workers. Only the provider can return HTTP 429.
     with _LOCK:
-        require_provider("nspdmps", external=True)
+        require_provider(provider, external=True)
         if _next - time.monotonic() > 2:
-            raise GeoProviderUnavailable("nspdmps", "circuit_open")
+            raise GeoProviderUnavailable(provider, "circuit_open")
         time.sleep(max(0, _next - time.monotonic()))
         _next = time.monotonic() + 1.1
     try:
@@ -62,15 +64,17 @@ def _get(path, params, *, retry_dns=True):
             if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
                 raise ValueError("invalid feature collection")
             payload = payload["features"]
-        record_provider_success("nspdmps")
+        record_provider_success(provider)
         return payload
     except (requests.RequestException, ValueError) as exc:
         reason = classify_transport_exception(exc) if isinstance(exc, requests.RequestException) else "provider_protocol"
         if reason == "dns_error" and retry_dns:
             # No connection was made. Retry once through the same paced queue.
             return _get(path, params, retry_dns=False)
-        record_provider_failure("nspdmps", reason)
-        raise GeoProviderUnavailable("nspdmps", reason) from exc
+        if reason == "rate_limited":
+            record_provider_failure("nspdmps" if provider == "nspdmps_tooltips" else "nspdmps_tooltips", reason)
+        record_provider_failure(provider, reason)
+        raise GeoProviderUnavailable(provider, reason) from exc
 
 
 def _unit(text):

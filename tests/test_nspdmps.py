@@ -98,3 +98,23 @@ def test_malformed_response_still_trips_protocol_guard(monkeypatch):
           pytest.raises(nspdmps.GeoProviderUnavailable)):
         nspdmps.lookup(CAD, None, "")
     failed.assert_called_once_with("nspdmps", "provider_protocol")
+
+
+def test_suggestion_schema_failure_does_not_disable_exact_lookup(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(nspdmps, "_next", 0)
+    response = Mock(status_code=200)
+    response.json.side_effect = [{"unexpected": True}, {"features": [feature()]}]
+    with (patch.object(nspdmps, "require_provider") as gate, patch.object(nspdmps.time, "sleep"),
+          patch.object(nspdmps, "cadastral_get", return_value=response),
+          patch.object(nspdmps, "record_provider_failure") as failed,
+          patch.object(nspdmps, "record_provider_success") as success):
+        with pytest.raises(nspdmps.GeoProviderUnavailable) as error:
+            nspdmps._get("tooltips", {"text": "example"})
+        assert error.value.provider == "nspdmps_tooltips"
+        gate.assert_called_with("nspdmps_tooltips", external=True)
+        failed.assert_called_once_with("nspdmps_tooltips", "provider_protocol")
+        assert nspdmps.lookup(CAD, None, "").source == "nspdmps"
+        gate.assert_called_with("nspdmps", external=True)
+        success.assert_called_once_with("nspdmps")
