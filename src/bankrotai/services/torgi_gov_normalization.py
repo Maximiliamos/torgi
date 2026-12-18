@@ -146,9 +146,10 @@ def torgi_gov_exact_timing(lot) -> dict:
     }
 
 
-def gis_timing_receipt(source_system: str, external_id: str, raw: dict) -> dict:
+def gis_timing_receipt(source_system: str, external_id: str | None, raw: dict) -> dict:
     value = raw.get(GIS_TIMING_KEY)
-    if (source_system == GIS_SOURCE and isinstance(value, dict)
+    if (source_system == GIS_SOURCE and isinstance(external_id, str) and external_id
+            and isinstance(value, dict)
             and value.get("source_system") == source_system and value.get("external_id") == external_id
             and isinstance(value.get("fields"), dict) and isinstance(value.get("conflicts"), list)):
         return value

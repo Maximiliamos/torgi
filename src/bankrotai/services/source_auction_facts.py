@@ -19,8 +19,9 @@ def auction_timing_kind(source) -> str:
     linked = evidence(source).get("kind")
     if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
+    external_id = getattr(source, "external_id", None)
     if source.source_system == GIS_SOURCE:
-        official_kind = gis_timing_receipt(source.source_system, source.external_id, raw).get("kind")
+        official_kind = gis_timing_receipt(source.source_system, external_id, raw).get("kind")
         if official_kind in GIS_NO_AUCTION_KINDS or official_kind == "auction":
             return official_kind
         official_kind = gis_form_kind(original.get("biddForm"))
@@ -29,7 +30,8 @@ def auction_timing_kind(source) -> str:
     receipt = raw.get("map_auction_dates_refresh")
     refreshed_type = None
     if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
-            and receipt.get("external_id") == source.external_id
+            and isinstance(external_id, str) and external_id
+            and receipt.get("external_id") == external_id
             and receipt.get("status") in {"completed", "no_date_found"}
             and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
         refreshed_type = receipt.get("observed_auction_type")
@@ -124,8 +126,9 @@ def source_auction_date(source, field: str) -> datetime | None:
         )
         if blocked and not _newer_timing_proof(raw, field, value):
             return None
+    external_id = getattr(source, "external_id", None)
     if source.source_system == GIS_SOURCE:
-        exact = gis_timing_receipt(source.source_system, source.external_id, raw)
+        exact = gis_timing_receipt(source.source_system, external_id, raw)
         if field in (exact.get("conflicts") or ()):
             # A contradictory exact-source clock is not a verified observation
             # even if a legacy non-null value remains in storage for review.
@@ -139,7 +142,8 @@ def source_auction_date(source, field: str) -> datetime | None:
         return None
     if (field == "auction_at" and isinstance(receipt, dict)
             and receipt.get("source_system") == source.source_system
-            and receipt.get("external_id") == source.external_id
+            and isinstance(external_id, str) and external_id
+            and receipt.get("external_id") == external_id
             and receipt.get("status") in {"completed", "no_date_found"}
             and receipt.get("auction_at_applicable") is False
             and auction_timing_kind(source) in {"public_offer", "minimum_price", "sealed_bids", "notice"}):
