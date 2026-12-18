@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import asdict, fields, MISSING
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -74,7 +74,15 @@ async def fetch(report):
         from bankrotai.connectors.registry.lot_online import LotOnlineConnector
         lot = baseline(report)
         lot = await LotOnlineConnector().enrich_lot(lot)
-        lot.raw_data["repair_observed_fields"] = ["address", "description", "cadastral_number", "application_start_at", "application_deadline", "auction_at"]
+        raw = lot.raw_data
+        if raw.get("detail_identity_verified") is not True or raw.get("detail_external_id") != eid:
+            raise ValueError("RAD exact detail identity was not verified")
+        observed = set(raw.get("detail_observed_fields", ()))
+        if raw.get("cadastral_numbers"):
+            observed.add("cadastral_number")
+        if not observed:
+            raise ValueError("RAD exact publication offered no repairable fields")
+        raw["repair_observed_fields"] = sorted(observed)
         return lot
     from bankrotai.connectors.etp_sources import SOURCE_CONNECTOR_TYPES
     connector = SOURCE_CONNECTOR_TYPES[source]()
@@ -93,25 +101,78 @@ async def fetch(report):
     return await connector.fetch_lot(eid)
 
 
+def select_reports(reports, *, first_report, last_report):
+    if not 1 <= first_report <= last_report:
+        raise ValueError("Expected an ascending positive report range")
+    selected = {}
+    for item in sorted(reports, key=lambda row: row["report_id"]):
+        if not first_report <= item["report_id"] <= last_report:
+            continue
+        previous = selected.get(item["lot_id"])
+        if previous and any(previous[key] != item[key] for key in ("source_system", "external_id")):
+            raise ValueError("Conflicting publication identity in selected reports")
+        selected[item["lot_id"]] = item
+    if not selected or len(selected) > 100:
+        raise ValueError("Unsafe exact report selection")
+    return selected
+
+
+def normalized_sha256(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def reusable_observations(items, selected, now):
+    results = []
+    seen = set()
+    for item in items:
+        lot_id = item.get("lot_id")
+        expected = selected.get(lot_id)
+        normalized = item.get("normalized")
+        if expected is None or not isinstance(normalized, dict) or item.get("error"):
+            continue
+        keys = ("source_system", "external_id")
+        if tuple(item.get(key) for key in keys) != tuple(expected[key] for key in keys):
+            continue
+        if tuple(normalized.get(key) for key in keys) != tuple(expected[key] for key in keys):
+            continue
+        try:
+            age = now - datetime.fromisoformat(item["observed_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (not timedelta(0) <= age <= timedelta(days=1)
+                or normalized_sha256(normalized) != item.get("sha256")):
+            continue
+        if lot_id in seen:
+            raise ValueError("More than one reusable observation for a publication")
+        seen.add(lot_id)
+        results.append(item)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--first-report", type=int, default=1)
     parser.add_argument("--last-report", type=int, default=44)
     parser.add_argument("--public-tbankrot", action="store_true", help="Explicitly collect public fields without asserting authenticated completeness")
     parser.add_argument("--retry-failed", action="store_true")
     args = parser.parse_args()
     reports = json.loads(Path(args.snapshot).read_text(encoding="utf-8-sig"))["items"]
-    selected = {item["lot_id"]: item for item in reports if item["report_id"] <= args.last_report}
-    if not selected or len(selected) > 100:
-        raise ValueError("Unsafe exact report selection")
+    selected = select_reports(reports, first_report=args.first_report, last_report=args.last_report)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     if args.public_tbankrot:
         os.environ.pop("TBANKROT_COOKIE_FILE", None)
-    results = json.loads(output.read_text(encoding="utf-8"))["items"] if args.retry_failed and output.exists() else []
-    successful = {item["lot_id"] for item in results if "normalized" in item}
-    results = [item for item in results if item["lot_id"] in successful]
+    previous = json.loads(output.read_text(encoding="utf-8"))["items"] if args.retry_failed and output.exists() else []
+    results = reusable_observations(previous, selected, datetime.now(timezone.utc))
+    successful = {item["lot_id"] for item in results}
+
+    def save_results():
+        temp = output.with_name(output.name + ".tmp")
+        temp.write_text(json.dumps({"database_writes": 0, "items": results}, ensure_ascii=False,
+                                   indent=2, default=str), encoding="utf-8")
+        temp.replace(output)
     for report in selected.values():
         if report["lot_id"] in successful:
             continue
@@ -122,15 +183,18 @@ def main():
             if (lot.source_system, lot.external_id) != (report["source_system"], report["external_id"]):
                 raise ValueError("Exact source identity mismatch")
             result["normalized"] = asdict(lot)
-            result["sha256"] = hashlib.sha256(json.dumps(result["normalized"], sort_keys=True, default=str).encode()).hexdigest()
+            result["sha256"] = normalized_sha256(result["normalized"])
             print(json.dumps({"lot_id": report["lot_id"], "status": lot.auction_status,
                               "source": lot.source_system, "success": True}), flush=True)
         except Exception as exc:
             result["error"] = f"{type(exc).__name__}: {exc}"
             print(json.dumps({"lot_id": report["lot_id"], "error": result["error"]}), flush=True)
         results.append(result)
-        output.write_text(json.dumps({"database_writes": 0, "items": results}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        save_results()
         time.sleep(0.5)
+    # Rewrite even when all observations were reused: drop any observations
+    # outside the requested cohort from the file passed to the dry run.
+    save_results()
 
 
 if __name__ == "__main__":
