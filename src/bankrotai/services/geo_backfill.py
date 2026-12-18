@@ -5,7 +5,8 @@ from bankrotai.services.geo_locality import requeue_localities_once, resolve_wit
 
 from collections import Counter
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from bankrotai.services.geo_transport import geo_workers
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -1516,7 +1517,7 @@ def _geocode_pending_lots_unlocked(
             session.commit()
     missing_groups = {key: values for key, values in groups.items() if key not in resolved}
     workers = min(get_settings().geo_max_workers, max(1, len(missing_groups)))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="geo-bulk") as executor:
+    with geo_workers(workers) as executor:
         futures = {
             executor.submit(resolve_with_locality, resolve_lot_geo, values[0]): key
             for key, values in missing_groups.items()
@@ -1566,6 +1567,7 @@ def _geocode_pending_lots_unlocked(
     save_started_at = time.monotonic()
     result["phase"] = "saving"
     save_items = [(key, item) for key, group in groups.items() for item in group]
+    success_ids: dict[str, list[int]] = {}
     failed_ids: dict[str, list[int]] = {}
     for chunk_start in range(0, len(save_items), _SAVE_CHUNK_SIZE):
         chunk = save_items[chunk_start : chunk_start + _SAVE_CHUNK_SIZE]
@@ -1583,6 +1585,7 @@ def _geocode_pending_lots_unlocked(
         for lot_id, (success, label) in outcomes:
             if success:
                 geocoded += 1
+                success_ids.setdefault(label, []).append(lot_id)
                 provider_counts[label] = provider_counts.get(label, 0) + 1
             else:
                 failed_ids.setdefault(label, []).append(lot_id)
@@ -1603,6 +1606,7 @@ def _geocode_pending_lots_unlocked(
             progress={**result, "percent": percent},
         )
     result.update({"percent": 100.0, "phase": "completed", "status": "completed"})
+    result["geocoded_lot_ids"] = success_ids
     result["failed_lot_ids"] = failed_ids
     result.update(selection_duration_ms=selection_duration_ms, resolve_duration_ms=resolve_duration_ms,
                   save_duration_ms=round((time.monotonic() - save_started_at) * 1000))

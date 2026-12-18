@@ -7,6 +7,7 @@ import time
 
 import requests
 
+from bankrotai.services.geo_transport import cadastral_get
 from bankrotai.services.cadastral_identity import pick_nspd_feature
 from bankrotai.services.geo_cadastral_properties import CADASTRAL_RE, normalize_nspd_props
 from bankrotai.services.geo_feature_precision import (
@@ -36,7 +37,7 @@ def _get(path, params, *, retry_dns=True):
         time.sleep(max(0, _next - time.monotonic()))
         _next = time.monotonic() + 1.1
     try:
-        response = requests.get("https://nspdmps.su/api/" + path, params=params,
+        response = cadastral_get("https://nspdmps.su/api/" + path, params=params,
                                 timeout=(2, 6), allow_redirects=False)
         if response.status_code == 429:
             delay = response.headers.get("Retry-After", "")
@@ -92,6 +93,22 @@ def _kind(title, address):
     return None
 
 
+def address_skip_reason(address, title):
+    if not address or not property_number(address):
+        return "missing_property_number"
+    street = property_street(address)
+    if not street:
+        return "missing_street"
+    if len(address) > 240:
+        return "address_too_long"
+    if not _kind(title or "", address):
+        return "uncertain_object_type"
+    city = expected_locality_name(address)
+    if not re.fullmatch(r"[а-яё -]{2,64}", city) or not re.fullmatch(r"[а-яё0-9 .-]{1,80}", street[1]):
+        return "incomplete_locality_or_street"
+    return None
+
+
 def lookup(cad, address, title):
     from bankrotai.geo import CadastralObjectResult
 
@@ -100,17 +117,13 @@ def lookup(cad, address, title):
         if not CADASTRAL_RE.fullmatch(cad):
             return None
     else:
-        if not address or len(address) > 240 or not property_number(address) or not property_street(address):
+        if address_skip_reason(address, title):
             return None
         kind = _kind(title or "", address)
-        if not kind or not expected_locality_name(address):
-            return None
         choices = set()
         street = property_street(address)
         assert street is not None
         city = expected_locality_name(address)
-        if not re.fullmatch(r"[а-яё -]{2,64}", city) or not re.fullmatch(r"[а-яё0-9 .-]{1,80}", street[1]):
-            return None
         house = property_number(address).translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
         search = f"{city.capitalize()}, {street[1].capitalize()} {street[0]}, {house.upper()}"
         for row in _get("tooltips", {"text": search}):
