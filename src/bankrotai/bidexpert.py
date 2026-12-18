@@ -390,6 +390,22 @@ class BidExpertClient:
             endpoint=response.url or url,
         )
 
+    @classmethod
+    def _listing_lot_id(cls, href: object) -> str | None:
+        """Accept only exact native lot links on the provider's own HTTPS hosts."""
+        if not isinstance(href, str) or not href or re.search(r"\s", href):
+            return None
+        try:
+            url = urlsplit(urljoin(cls.BASE_URL, href))
+            if (url.scheme != "https" or url.hostname not in {"bidexpert.ru", "www.bidexpert.ru"}
+                    or url.username is not None or url.password is not None or url.port not in (None, 443)
+                    or url.path.rstrip("/") != "/bids/lot"):
+                return None
+            identifiers = [value for key, value in parse_qsl(url.query, keep_blank_values=True) if key == "n"]
+        except ValueError:
+            return None
+        return identifiers[0] if len(identifiers) == 1 and re.fullmatch(r"[0-9]{1,20}", identifiers[0]) else None
+
     def search_lots(self, filters: BidExpertSearchFilters) -> tuple[list[NormalizedLot], dict[str, Any]]:
         params = self._params(filters)
         response = self._get_with_retry(params=params)
@@ -405,10 +421,13 @@ class BidExpertClient:
         observed, total = next(iter(page_pairs), (None, None))
         if observed is not None and (observed != page or total is None or (total < observed and (observed, total) != (1, 0))):
             raise RuntimeError("BidExpert returned the wrong catalogue page")
-        ids = frozenset(
-            match[1] for node in soup.select('.bid-item a[href*="/bids/lot/?n="]')
-            if (match := re.search(r'[?&]n=([0-9]+)(?:&|$)', str(node.get("href") or "")))
-        )
+        card_id_sets = [
+            {ident for anchor in card.select("a[href]") if (ident := self._listing_lot_id(anchor.get("href")))}
+            for card in soup.select(".bid-item")
+        ]
+        if any(len(identifiers) > 1 for identifiers in card_id_sets):
+            raise RuntimeError("BidExpert catalogue card identity is contradictory")
+        ids = frozenset().union(*card_id_sets)
         explicit_empty = page == 1 and (
             (observed, total) == (1, 0) or any(
                 re.fullmatch(r"(?:Лотов не найдено|По вашему запросу ничего не найдено)[.!]?",
@@ -434,24 +453,27 @@ class BidExpertClient:
     def parse_listing_html(self, html: str, *, filters: BidExpertSearchFilters, endpoint: str = "fixture") -> list[NormalizedLot]:
         soup = BeautifulSoup(html, "lxml")
         result: list[NormalizedLot] = []
-        for link in soup.select('a[href*="/bids/lot/?n="]'):
-            raw_href = str(link.get("href") or "")
-            match = re.search(r"[?&]n=(\d+)", raw_href)
-            if not match:
+        seen_cards = set()
+        for link in soup.select("a[href*='/bids/lot']"):
+            external = self._listing_lot_id(link.get("href"))
+            if external is None:
                 continue
-            href = urljoin(self.BASE_URL, raw_href)
+            href = f"{self.BASE_URL}/bids/lot/?n={external}"
             # A broad class regex used to climb into a wrapper containing many
             # adjacent lots. That mixed title/price fields between identities.
             card = link.find_parent("div", class_="bid-item") or link.parent
             if card is None:
                 continue
             linked_ids = {
-                found.group(1)
-                for anchor in card.select('a[href*="/bids/lot/?n="]')
-                if (found := re.search(r"[?&]n=(\d+)", str(anchor.get("href") or "")))
+                found for anchor in card.select("a[href]")
+                if (found := self._listing_lot_id(anchor.get("href")))
             }
-            if linked_ids and linked_ids != {match.group(1)}:
+            if linked_ids and linked_ids != {external}:
                 continue
+            card_key = (id(card), external)
+            if card_key in seen_cards:
+                continue
+            seen_cards.add(card_key)
             text = card.get_text(" ", strip=True)
             title_node = card.select_one(".title")
             title = title_node.get_text(" ", strip=True) if title_node else text
@@ -494,7 +516,7 @@ class BidExpertClient:
                 else None
             )
             result.append(NormalizedLot(
-                external_id=f"bidexpert:{match.group(1)}", source="bidexpert", source_system="bidexpert.ru",
+                external_id=f"bidexpert:{external}", source="bidexpert", source_system="bidexpert.ru",
                 title=title[:500], description=title[:5000], category=classify_category(title, title),
                 region_slug=region_code, region_name=region_name,
                 address=address,

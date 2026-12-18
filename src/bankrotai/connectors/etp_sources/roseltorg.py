@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from bs4 import Tag
 
 from bankrotai.connectors.etp_sources.common import SourceSchemaError, _category, _clean, _parse_soup
+from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.domain import NormalizedLot
 
 
@@ -88,8 +89,14 @@ def parse_roseltorg(profile, content, url, external_id):
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
-    if price <= 0 or not scope.select_one(".lot-sidebar__status--acceptance"):
+    badges = scope.select(".lot-sidebar__status--acceptance")
+    if price <= 0 or len(badges) != 1 or not _text(badges[0]):
         raise SourceSchemaError("Roseltorg price or acceptance state not verified")
+    status_text = _text(badges[0])
+    # Acceptance styling can remain after the label changes. It does not
+    # prove either active acceptance or a terminal sale by itself.
+    observed = _status(status_text)
+    status = observed if observed in {"active", "paused", "scheduled"} else "unknown"
     dates: dict[str, datetime] = {}
     labels = {"дата и время приема заявок": "start",
               "дата и время окончания приема заявок": "end",
@@ -106,7 +113,10 @@ def parse_roseltorg(profile, content, url, external_id):
         value = value.removeprefix("до ")
         if label in dates or not re.fullmatch(r"\d\d\.\d\d\.\d\d \d\d:\d\d \(МСК\)", value):
             raise SourceSchemaError("Ambiguous Roseltorg clock")
-        dates[label] = datetime.strptime(value, "%d.%m.%y %H:%M (МСК)")
+        try:
+            dates[label] = datetime.strptime(value, "%d.%m.%y %H:%M (МСК)")
+        except ValueError:
+            raise SourceSchemaError("Invalid Roseltorg calendar clock") from None
     if ("end" not in dates or ("start" in dates and dates["start"] >= dates["end"])
             or ("auction" in dates and dates["auction"] < dates["end"])):
         raise SourceSchemaError("Invalid Roseltorg timeline")
@@ -116,12 +126,13 @@ def parse_roseltorg(profile, content, url, external_id):
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),
         region_slug=None, region_name=None, address=address.group(1).strip() if address else None,
         cadastral_number=cadastres[0] if len(cadastres) == 1 else None, vin=None, area=None,
-        start_price=price, current_price=None, auction_status="active", detail_level="detail",
+        start_price=price, current_price=None, auction_status=status, detail_level="detail",
         application_start_at=dates.get("start"), application_deadline=dates["end"], auction_at=dates.get("auction"),
         auction_timezone="Europe/Moscow", auction_type="RENT" if rental else _text(scope.select_one(".lot-sidebar__desc")),
         lot_url=url, source_url=url, platform_name=profile.platform_name, platform_code=profile.platform_code,
         procedure_number=key[0], raw_data={"typeTransaction": "RENT" if rental else "SALE",
         "source_sale_eligibility": not rental, "cadastral_numbers": cadastres, "detail_identity_verified": True,
         "detail_external_id": external_id, "detail_enrichment_status": "success", "detail_enrichment_version": 2,
+        "source_status_text": status_text,
         "detail_evidence_sha256": hashlib.sha256(content).hexdigest(),
         "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False})

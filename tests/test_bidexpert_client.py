@@ -297,3 +297,22 @@ def test_bidexpert_zero_is_not_published_as_a_sale_price():
       <div class="start-price">0 ₽</div></a></div>""", filters=BidExpertSearchFilters(category="land"))
     assert detail.start_price is None
     assert listing[0].start_price is None
+
+
+def test_title_deadline_never_replaces_the_native_lot_id_and_sources_are_canonical():
+    html = """
+    <div class="bid-item">
+      <a href="https://bidexpert.ru/bids/lot/?n=1512">
+        <span class="title">Участок. Подача заявок до: 14-01-2027, 09:00 (МСК)</span>
+      </a>
+      <a href="/bids/lot/?n=1512" aria-label="фото"></a>
+      <a href="https://outside.test/bids/lot/?n=777">Не лот этого источника</a>
+    </div>
+    <div class="bid-item"><a href="/bids/lot/?n=23&amp;n=27">Противоречивый ID</a></div>
+    <div class="bid-item"><a href="https://bidexpert.ru@outside.test/bids/lot/?n=4">Не лот</a></div>
+    <div class="bid-item"><a href="https://outside.test/bids/lot/?n=5">Не лот</a></div>
+    """
+    lots = BidExpertClient().parse_listing_html(html, filters=BidExpertSearchFilters())
+    assert [lot.external_id for lot in lots] == ["bidexpert:1512"]
+    assert lots[0].source_url == "https://bidexpert.ru/bids/lot/?n=1512"
+    assert lots[0].application_deadline.isoformat() == "2027-01-14T09:00:00"
