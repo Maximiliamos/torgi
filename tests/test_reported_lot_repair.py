@@ -131,3 +131,21 @@ def test_preexisting_closed_status_repairs_inconsistent_archive_flags():
     source = session.scalar(select(SourceLot).where(SourceLot.processed_lot_id == record.id))
     assert record.is_archived and source.is_archived and not source.is_active
     assert record.region_code == "76" and record.region_name == "Ярославская область"
+
+
+
+def test_gallery_dry_run_reports_observed_count_only_for_exact_bidexpert():
+    from types import SimpleNamespace
+    from bankrotai.services.reported_lot_repair import _gallery_preview_change
+
+    record = SimpleNamespace(source_system="bidexpert.ru", external_id="bidexpert:1234")
+    lot = SimpleNamespace(raw_data={"bidexpert_gallery_v1": {
+        "source_system": "bidexpert.ru", "external_id": "bidexpert:1234",
+        "image_urls": ["https://torgi.gov.ru/new/file-store/v1/123456789012345678901234?disposition=inline"],
+    }})
+    change = _gallery_preview_change(record, None, lot)
+    assert change["before"] == 0 and change["after"] == 1
+    assert len(change["observation_sha256"]) == 64
+    assert _gallery_preview_change(record, lot, lot) is None
+    lot.raw_data["bidexpert_gallery_v1"]["external_id"] = "bidexpert:1235"
+    assert _gallery_preview_change(record, None, lot) is None

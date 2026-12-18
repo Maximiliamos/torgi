@@ -42,3 +42,20 @@ def test_retry_needs_matching_content_and_source_identity_and_freshness():
         {**valid, "observed_at": (now - timedelta(days=2)).isoformat()},
         {**valid, "observed_at": (now + timedelta(days=2)).isoformat()},
     ], selected, now) == []
+
+
+def test_missing_fields_are_not_marked_as_observed_or_safe_to_clear():
+    from bankrotai.domain import NormalizedLot
+
+    module = load_script()
+    lot = NormalizedLot(external_id="test:1", source="test", source_system="test.ru",
+                        title="Участок и здание", description="", category="land", region_slug=None,
+                        region_name=None, address=None, cadastral_number=None, vin=None, area=None,
+                        start_price=100, current_price=None, auction_status="unknown", lot_url=None,
+                        source_url=None, detail_level="detail", raw_data={
+                            "cadastral_numbers": ["76:02:022201:38", "76:02:022201:39"],
+                        })
+    module.mark_positive_observations(lot)
+    fields = set(lot.raw_data["repair_observed_fields"])
+    assert {"start_price", "cadastral_number"} <= fields
+    assert not fields.intersection({"address", "current_price", "auction_status", "auction_at"})

@@ -12,7 +12,8 @@ import time
 import os
 
 from bankrotai.domain import NormalizedLot
-from bankrotai.logic import classify_category
+from bankrotai.logic import classify_category, normalize_status
+from bankrotai.services.reported_lot_repair import DEFAULT_REPORT_FIELDS
 
 
 def baseline(report):
@@ -101,6 +102,19 @@ async def fetch(report):
     return await connector.fetch_lot(eid)
 
 
+def mark_positive_observations(lot):
+    raw = lot.raw_data
+    if "repair_observed_fields" in raw:
+        return
+    observed = {key for key in DEFAULT_REPORT_FIELDS if getattr(lot, key) not in (None, "", [], {})}
+    if normalize_status(lot.auction_status) == "unknown":
+        observed.discard("auction_status")
+    # An exact asset list is evidence even if it has no safe scalar cadastral representative.
+    if raw.get("cadastral_numbers"):
+        observed.add("cadastral_number")
+    raw["repair_observed_fields"] = sorted(observed)
+
+
 def select_reports(reports, *, first_report, last_report):
     if not 1 <= first_report <= last_report:
         raise ValueError("Expected an ascending positive report range")
@@ -182,6 +196,7 @@ def main():
             lot = asyncio.run(fetch(report))
             if (lot.source_system, lot.external_id) != (report["source_system"], report["external_id"]):
                 raise ValueError("Exact source identity mismatch")
+            mark_positive_observations(lot)
             result["normalized"] = asdict(lot)
             result["sha256"] = normalized_sha256(result["normalized"])
             print(json.dumps({"lot_id": report["lot_id"], "status": lot.auction_status,

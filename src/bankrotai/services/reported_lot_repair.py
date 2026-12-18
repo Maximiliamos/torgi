@@ -61,6 +61,26 @@ def _state(record, source) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _gallery_preview_change(record, source, lot):
+    if record.source_system != "bidexpert.ru":
+        return None
+
+    def refs(raw):
+        receipt = raw.get("bidexpert_gallery_v1") if isinstance(raw, dict) else None
+        if (not isinstance(receipt, dict) or receipt.get("source_system") != record.source_system
+                or receipt.get("external_id") != record.external_id):
+            return []
+        images = receipt.get("image_urls")
+        return images if isinstance(images, list) and all(isinstance(url, str) for url in images) else []
+
+    newer = refs(lot.raw_data)
+    previous = refs(source.raw_data) if source is not None else []
+    if not newer or newer == previous:
+        return None
+    return {"before": len(previous), "after": len(newer),
+            "observation_sha256": hashlib.sha256(json.dumps(newer).encode()).hexdigest()}
+
+
 def _repair_state(session, record, source, apply):
     query = select(CanonicalLot).where(
         CanonicalLot.id == source.canonical_lot_id if source is not None
@@ -153,6 +173,8 @@ def _repair_exact_lots(
             value = getattr(lot, name)
             if _plain(current) != _plain(value):
                 changes[name] = {"before": _plain(current), "after": _plain(value)}
+        if gallery_change := _gallery_preview_change(record, source, lot):
+            changes["verified_gallery"] = gallery_change
         if fresh_cadastres and set(fresh_cadastres) != set(record.cadastral_numbers or []):
             changes["cadastral_numbers"] = {"before": record.cadastral_numbers, "after": fresh_cadastres}
         parent = session.get(ProcessedLot, record.duplicate_of_id) if record.duplicate_of_id else None

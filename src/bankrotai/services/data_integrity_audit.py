@@ -24,7 +24,7 @@ from bankrotai.services.source_verification_metadata import source_field_value_s
 _DEFAULT_DUPLICATE_EDGE_LIMIT = 250_000
 
 
-def _source_scan_columns() -> list[Any]:
+def _source_scan_columns(*, report_signals: bool) -> list[Any]:
     return [
         SourceLot.id.label("id"),
         SourceLot.canonical_lot_id.label("canonical_lot_id"),
@@ -32,10 +32,9 @@ def _source_scan_columns() -> list[Any]:
         SourceLot.source_system.label("source_system"),
         SourceLot.external_id.label("external_id"),
         SourceLot.source_status.label("source_status"),
-        SourceLot.address.label("address"),
-        SourceLot.cadastral_number.label("cadastral_number"),
-        SourceLot.raw_data.label("raw_data"),
-        SourceLot.auction_type.label("auction_type"),
+        *([SourceLot.address.label("address"), SourceLot.cadastral_number.label("cadastral_number"),
+           SourceLot.raw_data.label("raw_data"), SourceLot.auction_type.label("auction_type")]
+          if report_signals else []),
         SourceLot.is_active.label("is_active"),
         SourceLot.is_archived.label("is_archived"),
         SourceLot.archived_at.label("archived_at"),
@@ -109,6 +108,7 @@ def audit_data_integrity(
     sample_limit: int = 100,
     batch_size: int = 250,
     duplicate_edge_limit: int = _DEFAULT_DUPLICATE_EDGE_LIMIT,
+    report_signals: bool = False,
 ) -> dict[str, Any]:
     """Inspect source links, GEO lineage and date/status invariants without writes.
 
@@ -157,7 +157,7 @@ def audit_data_integrity(
     while True:
         source_query = (
             select(
-                *_source_scan_columns(),
+                *_source_scan_columns(report_signals=report_signals),
                 ProcessedLot.id.label("target_processed_id"),
                 ProcessedLot.source_system.label("target_source_system"),
                 ProcessedLot.external_id.label("target_external_id"),
@@ -255,7 +255,8 @@ def audit_data_integrity(
             if source_status == "scheduled" and auction_at is not None and auction_at < now_utc - timedelta(days=1):
                 add("scheduled_with_past_auction_at_candidate", {"source_lot_id": source["id"]},
                     source_system=source.get("source_system"), status=source_status, observed_at=created_at)
-            if identity_matches and source_status in {"active", "scheduled", "paused"} and not source.get("is_archived"):
+            if (report_signals and identity_matches and source_status in {"active", "scheduled", "paused"}
+                    and not source.get("is_archived")):
                 for issue in publication_review_signals(source):
                     add(issue, source_sample, source_system=source.get("source_system"),
                         status=source_status, observed_at=created_at)
@@ -575,6 +576,7 @@ def audit_data_integrity(
     return {
         "report": "data_integrity_audit",
         "version": 4,
+        "user_report_signals_enabled": report_signals,
         "user_report_signal_semantics": {
             "population": "Exact-linked active, scheduled or paused nonarchived source publications only.",
             "applicable_dates": "Only known procedure types; unavailable or unproven dates are not counted as wrong.",

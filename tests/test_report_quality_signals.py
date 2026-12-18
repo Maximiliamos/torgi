@@ -52,7 +52,7 @@ def test_audit_finds_exact_link_review_candidate_without_mutations():
         session.add(source)
         session.commit()
         session.execute(text("PRAGMA query_only=ON"))
-        report = audit_data_integrity(session, batch_size=1)
+        report = audit_data_integrity(session, batch_size=1, report_signals=True)
         ids = report["issues"]["explicit_cross_source_publication_review_candidate"]
         assert ids == [{"source_lot_id": source.id, "processed_lot_id": bid.id, "counterpart_processed_lot_id": gis.id}]
         assert report["issue_counts"]["address_contains_non_address_text_candidate"] == 1
