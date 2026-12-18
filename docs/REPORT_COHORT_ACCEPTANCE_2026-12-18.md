@@ -18,15 +18,15 @@ twelve are absent from the layer.
 | --- | --- | --- |
 | 102 | Exact BidExpert HTML: lease notice, 1 gallery image | API exposes 1 image; excluded by property-sale rule; no separate auction invented. Card may still appear in deployed tiles. |
 | 103–105 | Official exact GIS HTTP 200, separate plots | Each source/writer/API trace supplies missing start Dec 7 17:00 and auction Jan 14 09:00, MSK. Jan 8 10:00 deadline and active status preserved. |
-| 106 | Exact RAD request returned 503; no independent clocks | Timeline conflict remains unverified. No date inferred and no replacement in pilot. |
+| 106 | Cloud transport failed; the Home catalogue card and its explicitly linked exact primary RAD lot both returned HTTP 200. The primary shows an open application window and minimum-price sale. | Source-shaped replay moves the deadline from 23 Dec 2026 to 11 Feb 2027, 17:00 MSK. A tender-start marker duplicated the application start; for this verified form it is not a separate auction. Preserve the historical value for audit without displaying it. Not in the GIS pilot. |
 | 107, 108/109, 110–112, 114–116 | Eight «Торги России» cards. Prior exact #108 HTTP 403; no repetition or alternate route. October CDTRF evidence for #114 does not apply to another identity. | #110, #112, #114–116 marked for verification only in replay; a simulated #110 access refusal stays nonterminal. No new dates, address, cadastral or closure facts asserted. |
 | 113 | Exact ARBbitLot HTML: building address, single CAD, explicit terminal state and public-offer period | Source → isolated DB/API replay confirms clean address and archived status; observed midnight clocks were explicit in the HTML, no separate auction. No independent point verification. |
 | 117 | Exact BidExpert HTML: 5 images; link to exact GIS #118; two cadastral IDs | API exposes 5 images; second property clause no longer leaks into the displayed address and both IDs remain. Link and official MSK dates appear with the matching GIS evidence and remain separate rows. Browser image loading not verified. |
 | 118 | Official exact GIS HTTP 200 | Start Dec 14 17:00 and auction Jan 21 09:00 restored, Jan 15 10:00 deadline preserved. |
 
-Seven exact recent report cards (#102–105, #113, #117–118) were replayed
-with verified first-party inputs. Nine remain without verified current source
-evidence. Coordinates are not accepted based solely on a stored point or CAD.
+Eight exact recent report cards (#102–106, #113, #117–118) were replayed
+with verified first-party inputs or a source-shaped reproduction of the observed fields.
+The eight «Торги России» cards remain without verified current source evidence. Coordinates are not accepted based solely on a stored point or CAD.
 The GIS trace used the public fields transcribed from fresh Home responses,
 not a dump of raw responses. All 21 observations, including one verified
 not-applicable auction field, matched across normalization, stored evidence
@@ -65,10 +65,13 @@ two historical controls and one new non-reported control).
    eight fields max, and no report-removal workflow. Compare source and map
    detail against official dates, ensure no membership changes, and validate
    unaffected controls. Do not rebuild tiles for detail-only dates.
-3. The isolated transaction test reapplied then rolled back projection,
-   source, GEO and audit fields and verified the original report text and
-   review were unchanged. On live failure, use the verified preimage and keep
+3. A separate date-only rehearsal added exactly eight fields to the four
+   GIS test rows, preserved their deadlines, status and GEO, and restored
+   the isolated SQLite file byte-for-byte on rollback. The report-repair
+   transaction test also restored projection, source, GEO and audit fields
+   without changing original report text or review. On live failure, use the verified preimage and keep
    the last good map. Do not enlarge the pilot automatically.
-4. Handle lease visibility (#102), terminal sale and address (#113), links and
+4. Handle lease visibility (#102), RAD deadline and timing applicability (#106),
+   terminal sale and address (#113), links and
    media (#117), GEO evidence and unavailable sources independently. Require
    exact proof and preview for each; no broad archive or recalculation.

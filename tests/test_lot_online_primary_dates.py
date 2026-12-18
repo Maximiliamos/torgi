@@ -164,3 +164,67 @@ def test_arrested_primary_dates_are_owned_and_checked_for_conflicts():
     session.content = page().replace(b"25/01", b"26/01")
     with pytest.raises(LotOnlineClientError, match="conflict"):
         client.fetch_detail_fields(url, expected_external_id="lot-online:111")
+
+
+def test_minimum_price_bound_primary_updates_deadline_without_an_auction(monkeypatch):
+    import asyncio
+    from dataclasses import replace
+    from datetime import timezone
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from bankrotai.connectors.registry.lot_online import LotOnlineConnector
+    from bankrotai.db import Base, SourceLot
+    from bankrotai.domain import NormalizedLot
+    from bankrotai.logic import persist_lot
+    from bankrotai.services.map_auction_dates import apply_dates, fetch_dates
+    from bankrotai.services.map_view import build_map_lot_detail
+
+    url = "https://catalog.lot-online.ru/lot/111"
+    catalogue = f"""<form name="product_form_111"><input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Здание</h1>
+      <dl><div><dt>Вид процедуры</dt><dd>Продажа по минимально допустимой цене</dd></div></dl>
+      <a href="{URL}">Код лота</a></form>""".encode()
+    primary = (page().replace(b"31/07/2026", b"30/10/2025")
+               .replace(b"25/01/2027", b"11/02/2027")
+               .replace(b"28/01/2027 10:00", b"30/10/2025 17:00"))
+    calls = []
+
+    class CaptureSession:
+        headers = {}
+
+        def get(self, target, **kwargs):
+            calls.append(target)
+            return SimpleNamespace(status_code=200, url=target, content={url: catalogue, URL: primary}[target],
+                                   raise_for_status=lambda: None)
+
+    connector = LotOnlineConnector()
+    connector.client = LotOnlineClient(session=CaptureSession())
+    stale = datetime(2025, 10, 30, 17)
+    previous_end = datetime(2026, 12, 23, 17)
+    seed = NormalizedLot(external_id="lot-online:111", source="lot-online", source_system="lot-online.ru",
+                         title="Здание", description="", category="commercial", region_slug=None,
+                         region_name=None, address=None, cadastral_number=None, vin=None, area=None,
+                         start_price=1_000_000, current_price=None, auction_status="active", lot_url=url,
+                         source_url=url, detail_level="detail", auction_type="Продажа по минимально допустимой цене",
+                         application_start_at=stale, application_deadline=previous_end, auction_at=stale,
+                         raw_data={"detail_enrichment_version": 6, "detail_identity_verified": True,
+                                   "detail_external_id": "lot-online:111",
+                                   "detail_observed_fields": ["application_start_at", "application_deadline", "auction_at"]})
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        record = persist_lot(session, seed)
+        row = session.scalar(select(SourceLot))
+        detail = asyncio.run(fetch_dates(connector, row))
+        assert calls == [url, URL] and detail.raw_data["primary_auction_identity_verified"]
+        assert detail.auction_at is None and detail.application_deadline == datetime(2027, 2, 11, 17)
+        assert asyncio.run(connector.enrich_lot(replace(seed))).auction_at is None
+        changes = apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
+        assert set(changes) == {"application_deadline"}
+        assert row.auction_at == stale  # preserve the historical value for audit, don't project it as fact
+        body = build_map_lot_detail(session, record.id)
+        assert body["application_deadline"] == "2027-02-11T17:00:00+03:00"
+        assert body["auction_at"] is None and body["auction_timing_kind"] == "minimum_price"
+        assert not record.is_archived and record.auction_status == "active"

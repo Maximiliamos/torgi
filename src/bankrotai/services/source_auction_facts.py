@@ -4,6 +4,7 @@ import re
 
 from bankrotai.services.linked_timing import evidence
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
+from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.services.source_verification_metadata import verification_value
 from bankrotai.services.torgi_gov_normalization import GIS_NO_AUCTION_KINDS, GIS_SOURCE, gis_form_kind, gis_timing_receipt
 
@@ -35,6 +36,12 @@ def auction_timing_kind(source) -> str:
             and receipt.get("status") in {"completed", "no_date_found"}
             and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
         refreshed_type = receipt.get("observed_auction_type")
+    if source.source_system == "lot-online.ru" and (
+        rad_minimum_price_form(refreshed_type)
+        or (not refreshed_type and _scoped_identity(source, raw, 4)
+            and rad_minimum_price_form(raw.get("auction_type")))
+    ):
+        return "minimum_price"
     values = ((refreshed_type,) if refreshed_type else
               (source.auction_type, raw.get("trade_form"), raw.get("source_auction_process"), original.get("biddForm")))
     names: list[str] = []
@@ -136,6 +143,9 @@ def source_auction_date(source, field: str) -> datetime | None:
         if field == "auction_at" and auction_timing_kind(source) in GIS_NO_AUCTION_KINDS:
             return None
     if field == "auction_at" and auction_timing_kind(source) == "notice":
+        return None
+    if (field == "auction_at" and source.source_system == "lot-online.ru"
+            and auction_timing_kind(source) == "minimum_price"):
         return None
     if (field == "auction_at" and source.source_system == "torgi-russia.ru"
             and auction_timing_kind(source) == "public_offer"):
