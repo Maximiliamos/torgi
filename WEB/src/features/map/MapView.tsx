@@ -866,7 +866,7 @@ function LotPreview({
         </span>
         <h2>{lot.title}</h2>
         {lot.status_verification?.state === "needs_review" && (
-          <p role="note">Дата торгов прошла. Текущий статус нужно сверить с площадкой.</p>
+          <p role="note">Сохранённый срок прошёл. Текущий статус нужно сверить с площадкой.</p>
         )}
         {lot.status_verification?.state === "source_access_error" && (
           <p role="note">Не удалось проверить статус на площадке. Карточка может быть неактуальна.</p>
