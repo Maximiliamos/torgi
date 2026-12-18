@@ -78,3 +78,31 @@ def test_automatic_documents_require_explicit_resume(setting):
     factory.return_value.__enter__.return_value.scalar.return_value = setting
     resolver = recovery.automatic_resolver(factory)
     assert resolver.keywords["docs"] is (recovery.document_inputs if setting == "false" else None)
+
+
+def test_repeated_street_in_card_still_allows_approximate_marker():
+    address = ADDRESS + ", ул. Солнечная, категория земель: Земли населенных пунктов"
+    assert center.locator(lot(address=address, title=address, description=address + "."))
+    for detail in (", д. 5", ", № 8", ", 16", ", з/у 2", ", ул. Чужая", ", 50:11:1234567:42"):
+        assert not center.locator(lot(address=address, description=address + detail))
+
+
+def test_place_label_inside_same_district_boundary():
+    point, boundary = feature(), feature(2)
+    point["properties"]["osm_type"] = "N"
+    boundary["properties"].update(osm_type="R", extent=[36.28, 56.15, 36.32, 56.12])
+    target = center.locator(lot())
+    assert center.unique_place([point, boundary], target) == point
+    boundary["properties"]["extent"][0] = 36.31
+    assert center.unique_place([point, boundary], target) is None
+
+
+@pytest.mark.parametrize(("address", "expected"), [
+    ("р-н Конаковский, с. Бакшеево. Арест: запрет на рег. действия", "бакшеево"),
+    ("село Княжьи Горы.Категория земельного участка: земли", "княжьи горы"),
+    ("д. Съяново-2 50:32:0030225:10317", "съяново-2"),
+    ("д. Новлянка ул. Совхозная", "новлянка"),
+    ("г. Мценск, д. 26. Взыскатель: администрация г. Мценска", "мценск"),
+])
+def test_locality_is_not_legal_or_street_text(address, expected):
+    assert center.expected_locality_name(address) == expected

@@ -1040,3 +1040,33 @@ def test_p9_canary_requeue_is_idempotent_and_preserves_other_deferred_rows() -> 
     assert untouched_failure is not None
     assert untouched_failure.status == "deferred_no_match"
 
+
+
+def test_explicit_replay_is_bounded_and_keeps_historical_holds(monkeypatch):
+    import pytest
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+
+    @contextmanager
+    def scope():
+        with Session(engine) as session:
+            yield session
+            session.commit()
+
+    with scope() as session:
+        for i, status in enumerate(["deferred_validation", "p7_queued", "terminal"], start=1):
+            session.add(ProcessedLot(id=i, external_id=f"retry-{i}", source="test", source_system="test",
+                                     title="Дом", category="house", address=f"Ярославль, ул. Свободы, {i}",
+                                     auction_status="active", geo_input_hash="unchanged"))
+            session.flush()
+            session.add(GeoFailure(lot_id=i, status=status, attempt_count=1, last_failed_at=utc_now(),
+                                   next_retry_at=utc_now() + timedelta(days=1), error_message="old"))
+    with pytest.raises(ValueError):
+        geo_backfill.geocode_pending_lots(scope, retry_selected_failures=True)
+    monkeypatch.setattr(geo_backfill, "resolve_lot_geo", lambda *a, **k: None)
+    result = geo_backfill.geocode_pending_lots(scope, lot_ids=[1, 2], retry_selected_failures=True)
+    assert result["queued"] == 1
+    with scope() as session:
+        assert session.scalar(select(GeoFailure.status).where(GeoFailure.lot_id == 2)) == "p7_queued"
+        assert session.scalar(select(GeoFailure.status).where(GeoFailure.lot_id == 3)) == "terminal"
