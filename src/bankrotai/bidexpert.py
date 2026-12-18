@@ -15,6 +15,7 @@ from bankrotai.logic import classify_category
 from bankrotai.regions import REGIONS_BY_CODE, region_code_from_text
 from bankrotai.scraper_contracts import BidExpertSearchFilters, parse_money
 from bankrotai.services.catalogue_pagination import CataloguePageSignatures
+from bankrotai.services.bidexpert_gis_evidence import KEY as GIS_PUBLICATION_RECEIPT, make_bidexpert_gis_receipt
 from bankrotai.services.property_address_evidence import extract_asset_property_address
 
 
@@ -184,9 +185,10 @@ class BidExpertClient:
         if not re.search(rf"\bлот\s*№\s*{re.escape(lot_id)}\b", page_title, re.I):
             raise ValueError("BidExpert detail identity mismatch")
 
-        card = soup.select_one(".bid-card")
-        if card is None:
+        cards = soup.select(".bid-card")
+        if not cards:
             raise ValueError("BidExpert detail lot card is missing")
+        card = cards[0]
 
         section = card.find_previous(class_="section-title")
         if section is not None and section.get_text(" ", strip=True).casefold() == "этапы процедуры":
@@ -198,8 +200,17 @@ class BidExpertClient:
         )
         description = self._detail_field(card, "Описание лота") or title
         location = self._detail_field(card, "Месторасположение")
-        gis_ids = {a.get("gotoid") for a in card.select('[gotoclicksource="torgigovrulot"][gotoid]')
-                   if re.fullmatch(r"[0-9]{10,25}_[0-9]{1,6}", str(a.get("gotoid")))}
+        def scoped_gis_anchor(anchor) -> bool:
+            for parent in anchor.parents:
+                if parent is card:
+                    return True
+                if {"bid-card", "recommendations", "related-lots", "bid-item"} & set(parent.get("class", [])):
+                    return False
+            return False
+
+        gis_ids = {str(a.get("gotoid")) for a in card.select('[gotoclicksource="torgigovrulot"][gotoid]')
+                   if scoped_gis_anchor(a)
+                   and re.fullmatch(r"[0-9]{10,25}_[0-9]{1,6}", str(a.get("gotoid")))}
         gis_id = next(iter(gis_ids)) if len(gis_ids) == 1 else None
         scoped_text = " ".join(
             part for part in (title, description, location or "") if part
@@ -309,6 +320,19 @@ class BidExpertClient:
                 "image_urls": image_urls,
             },
         } if image_urls else {}
+        kind = self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов")
+        zone_tokens = {
+            token.upper() for stage in stages for node in stage.select(".date")
+            for token in re.findall(r"\b(?:МСК|UTC|GMT)(?:\s*[+-]\s*\d{1,2})?|"
+                                    r"(?<=\d:\d\d)[+-]\d{2}:?\d{2}", node.get_text(" ", strip=True), re.I)
+        }
+        declared_zone = ("moscow" if zone_tokens == {"МСК"} else "utc" if zone_tokens == {"UTC"}
+                         else "unknown" if zone_tokens else None)
+        gis_publication = make_bidexpert_gis_receipt(
+            f"bidexpert:{lot_id}", gis_id, numbers,
+            {"application_start_at": application_start, "application_deadline": deadline, "auction_at": auction_at},
+            conflicts=conflicts, auction_type=kind, declared_zone=declared_zone,
+        ) if len(cards) == 1 and len(soup.select(".stages-list")) == 1 else None
         return NormalizedLot(
             external_id=f"bidexpert:{lot_id}",
             source="bidexpert",
@@ -331,6 +355,9 @@ class BidExpertClient:
             raw_data={
                 "source": "bidexpert_detail_html",
                 "geo_gis_lot_id": gis_id,
+                # An exact detail with no reliable link explicitly revokes an
+                # old observation. Catalogue-only refetches do not.
+                GIS_PUBLICATION_RECEIPT: gis_publication,
                 "detail_enrichment_status": "success",
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
@@ -342,7 +369,7 @@ class BidExpertClient:
                 "raw_endpoint": endpoint,
                 **media,
             },
-            auction_type=self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов"),
+            auction_type=kind,
             application_start_at=application_start,
             application_deadline=deadline,
             auction_at=auction_at,

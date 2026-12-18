@@ -9,7 +9,8 @@ from typing import Any
 
 _KEYS = ("verified_source_fields", "repair_observed_fields", "repair_evidence_sha256",
          "repair_evidence_checked_at", "ingestion_observed_at", "ingestion_run_id",
-         "map_auction_dates_refresh", "bidexpert_gallery_v1", "gis_exact_timing_v1")
+         "map_auction_dates_refresh", "bidexpert_gallery_v1", "gis_exact_timing_v1",
+         "bidexpert_gis_publication_v1", "exact_publication_status_review")
 
 
 def verification_value(value: Any) -> Any:

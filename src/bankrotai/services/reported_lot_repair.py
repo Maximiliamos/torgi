@@ -161,6 +161,13 @@ def _repair_exact_lots(
         metadata = ("region_slug", "region_name", "detail_level") if audit_scope == "report" or "cadastral_number" in observed else ("detail_level",)
         observed.update(name for name in metadata if getattr(lot, name) is not None)
         observed &= set(SOURCE_FIELDS)
+        if lot.source_system == "bidexpert.ru" and "notice_number" in observed and source is not None:
+            from bankrotai.services.bidexpert_gis_evidence import KEY, preserve_bidexpert_notice
+            if KEY in lot.raw_data:
+                lot.notice_number = preserve_bidexpert_notice(
+                    None, lot.raw_data, lot.source_system, lot.external_id, source,
+                )
+
         rejected_step = lot.raw_data.get("detail_current_price_rejected_as_auction_step")
         if rejected_step is not None:
             proof = (source.raw_data or {}).get("verified_source_fields") if source is not None else None

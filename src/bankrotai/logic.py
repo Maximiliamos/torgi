@@ -382,7 +382,16 @@ def _sync_source_lot(
     source_lot.platform_name = normalized.platform_name or _raw_value(raw, "etp", "platform_name", "trade_place")
     source_lot.platform_code = normalized.platform_code or _raw_value(raw, "etp_code", "platform_code")
     source_lot.procedure_number = normalized.procedure_number or _raw_value(raw, "procedure_number", "trade_number")
-    source_lot.notice_number = normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber")
+    from bankrotai.services.bidexpert_gis_evidence import preserve_bidexpert_notice
+    if normalized.source_system == "bidexpert.ru":
+        from bankrotai.services.source_verification_metadata import preserve_verification_metadata
+        source_lot.notice_number = preserve_bidexpert_notice(
+            normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber"),
+            preserve_verification_metadata(raw, source_lot.raw_data),
+            normalized.source_system, normalized.external_id, source_lot,
+        )
+    else:
+        source_lot.notice_number = normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber")
     source_lot.efresb_message_number = normalized.efresb_message_number or _raw_value(
         raw, "efresb_message_number", "fedresurs_message_number"
     )

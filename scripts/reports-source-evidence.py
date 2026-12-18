@@ -113,6 +113,10 @@ def mark_positive_observations(lot):
     # An exact asset list is evidence even if it has no safe scalar cadastral representative.
     if raw.get("cadastral_numbers"):
         observed.add("cadastral_number")
+    from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_gis_notice
+    if lot.source_system == "bidexpert.ru" and KEY in raw:
+        lot.notice_number = bidexpert_gis_notice(raw, lot.source_system, lot.external_id)
+        observed.add("notice_number")
     raw["repair_observed_fields"] = sorted(observed)
 
 
