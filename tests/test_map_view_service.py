@@ -43,6 +43,8 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
             description="",
             category="land",
             current_price=Decimal("1000000"),
+            lot_url="https://example.test/procedures/190/1",
+            cadastral_number="76:23:010101:101",
             auction_status="active",
             current_geo_lat=57.6,
             current_geo_lon=39.8,
@@ -59,6 +61,8 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
             description="",
             category="land",
             current_price=Decimal("1100000"),
+            lot_url="https://example.test/procedures/190/1",
+            cadastral_number="76:23:010101:101",
             auction_status="active",
             duplicate_of_id=primary.id,
         )
@@ -115,6 +119,18 @@ def test_map_payload_lists_every_publication_merged_into_primary_lot() -> None:
 
         response = build_map_lots_response(session, city_slug=None, include_archived=False, limit=100)
         detail = build_map_lot_detail(session, primary_id)
+        duplicate_detail = build_map_lot_detail(session, duplicate_id)
+        assert duplicate_detail is not None and detail is not None
+        assert duplicate_detail["publication_identity_key"] == detail["publication_identity_key"]
+        assert len(detail["publication_identity_key"]) == 64
+        # Even a persisted duplicate link must not put another lot's card in the UI.
+        duplicate.lot_url = "https://example.test/procedures/190/1#different-lot"
+        duplicate.cadastral_numbers = ["76:23:010101:101", "76:23:010101:102"]
+        hidden = build_map_lot_detail(session, primary_id)
+        other = build_map_lot_detail(session, duplicate_id)
+        assert hidden is not None and other is not None
+        assert [item["processed_lot_id"] for item in hidden["sources"]] == [primary_id]
+        assert other["publication_identity_key"] != hidden["publication_identity_key"]
 
     assert response["total"] == 1
     assert detail is not None

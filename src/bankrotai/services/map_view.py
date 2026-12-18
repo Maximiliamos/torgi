@@ -14,6 +14,7 @@ from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.linked_timing import evidence
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 
 
 def extract_map_image_urls(raw_data: object) -> list[str]:
@@ -135,6 +136,7 @@ def _map_lot_payload(
     return {
         "id": lot.id,
         "external_id": lot.external_id,
+        "publication_identity_key": sale_projection_key(lot),
         "title": lot.title,
         "description": lot.description,
         "address": lot.address,
@@ -407,4 +409,11 @@ def build_map_lot_detail(session: Session, lot_id: int) -> dict | None:
             .order_by(ProcessedLot.id, SourceLot.id)
         )
     )
+    # A legacy projection or a stale CanonicalLot relation is not evidence
+    # that these publications describe the same sale. Validate even on reads.
+    source_rows = [
+        (processed, source) for processed, source in source_rows
+        if (processed.source_system, processed.external_id) == (source.source_system, source.external_id)
+        and (processed.id == lot_id or valid_duplicate_target(processed, lot))
+    ]
     return _map_lot_payload(lot, latest_geo, source_rows)

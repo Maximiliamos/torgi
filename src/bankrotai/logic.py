@@ -147,36 +147,37 @@ def _titles_identify_same_lot(left: str | None, right: str | None) -> bool:
     return score >= 0.92
 
 
-def _same_published_sale_url(left: Any, right: Any) -> bool:
-    """Require exactly the same lot-specific publication URL, not asset similarity."""
+def _published_sale_url(lot: Any) -> tuple[str, int, str, str, str] | None:
+    """Canonical lot-specific URL proof; never use a general catalogue page."""
     from urllib.parse import urlsplit
 
-    def published_url(lot: Any) -> tuple[str, int, str, str, str] | None:
-        for raw in (getattr(lot, "lot_url", None), getattr(lot, "source_url", None)):
-            if not isinstance(raw, str) or not raw.strip():
+    for raw in (getattr(lot, "lot_url", None), getattr(lot, "source_url", None)):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        url = raw.strip()
+        if re.search(r"\s", url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None):
                 continue
-            url = raw.strip()
-            if re.search(r"\s", url):
-                continue
-            try:
-                parsed = urlsplit(url)
-                if (parsed.scheme != "https" or not parsed.hostname
-                        or parsed.username is not None or parsed.password is not None):
-                    continue
-                port = parsed.port if parsed.port is not None else 443
-            except ValueError:
-                continue
-            path = parsed.path.rstrip("/")
-            # Generic paths such as /catalog/real-estate are not publication
-            # IDs. Query-only schemes need source-specific identity evidence.
-            if not re.search(r"[0-9]", path.rsplit("/", 1)[-1]):
-                continue
-            # Some platforms use a fragment to select the lot within a sale.
-            # Never discard that evidence or equate separate endpoints/ports.
-            return (parsed.hostname.lower(), port, path, parsed.query, parsed.fragment)
-        return None
+            port = parsed.port if parsed.port is not None else 443
+        except ValueError:
+            continue
+        path = parsed.path.rstrip("/")
+        # Generic paths such as /catalog/real-estate are not publication
+        # IDs. Query-only schemes need source-specific identity evidence.
+        if not re.search(r"[0-9]", path.rsplit("/", 1)[-1]):
+            continue
+        # Some platforms use a fragment to select the lot within a sale.
+        # Never discard that evidence or equate separate endpoints/ports.
+        return (parsed.hostname.lower(), port, path, parsed.query, parsed.fragment)
+    return None
 
-    one, two = published_url(left), published_url(right)
+
+def _same_published_sale_url(left: Any, right: Any) -> bool:
+    one, two = _published_sale_url(left), _published_sale_url(right)
     return one is not None and one == two
 
 
