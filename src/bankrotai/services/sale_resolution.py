@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
-from bankrotai.db import ProcessedLot, SaleObjectWork, SourceLot, utc_now
+from bankrotai.db import AppSetting, ProcessedLot, SaleObjectWork, SourceLot, utc_now
 from bankrotai.extractors import extract_cadastral_numbers
 from bankrotai.geo import resolve_lot_geo, validate_geocoding_result
 from bankrotai.services.geo_feature_precision import address_precision_rejection, property_street
@@ -198,6 +198,17 @@ async def advance(connector, card, facts, outcome):
     return state
 
 
+def paused_stage(session, stage: str) -> bool:
+    """Keep deferred stages resumable. Document access requires explicit opt-in."""
+    key = {"detail": "catalogue_paused", "document": "document_review_paused"}.get(stage)
+    if not key:
+        return False
+    value = session.scalar(select(AppSetting.value).where(AppSetting.key == key))
+    if stage == "document":
+        return value != "false"
+    return str(value).strip().casefold() in {"1", "true", "yes", "on"}
+
+
 async def run_shadow(factory, source: str, limit: int):
     """At most one card, document page or object per work item per invocation."""
     from bankrotai.connectors.registry import connector_registry
@@ -235,6 +246,9 @@ async def run_shadow(factory, source: str, limit: int):
             version, stamp, facts = work.version, work.updated_at, work.facts
             outcome: dict[str, Any] = deepcopy(work.resolution)
             facts = resolution_inputs(facts, outcome)
+            if paused_stage(session, next_step(facts, outcome)):
+                counts["paused"] = counts.get("paused", 0) + 1
+                continue
             card_stamp = card.last_seen_at
             session.expunge(card)
         state = await advance(connector, card, facts, outcome)

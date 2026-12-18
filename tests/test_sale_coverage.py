@@ -30,7 +30,18 @@ A, B = "76:23:050309:1108", "76:23:050309:2209"
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    def reject(*args, **kwargs):
+    import socket
+    import sys
+
+    connect = socket.socket.connect
+
+    def reject(sock, address):
+        # Windows implements asyncio's internal socketpair via loopback TCP.
+        fallback = getattr(socket, "_fallback_socketpair", None)
+        if (sys.platform == "win32" and fallback is not None
+                and sys._getframe(1).f_code is fallback.__code__
+                and address[0] in ("127.0.0.1", "::1")):
+            return connect(sock, address)
         pytest.fail("Внешний запрос запрещён в этом наборе проверок")
 
     monkeypatch.setattr("socket.socket.connect", reject)
@@ -529,3 +540,19 @@ def test_historical_seeding_requires_source_evidence_and_preserves_live_data(mon
         assert all("lat" not in old and new["lat"] == 57.7 for old, new in pairs[1:])
         assert db.query(ProcessedLot).one().current_geo_lat == 57.6
         assert db.query(SourceLot).one().cadastral_number is None
+
+
+def test_shadow_respects_document_and_catalogue_controls():
+    from unittest.mock import Mock
+    from bankrotai.services.sale_resolution import paused_stage
+
+    session = Mock()
+    for setting in (None, "true", "1", "unknown"):
+        session.scalar.return_value = setting
+        assert paused_stage(session, "document")
+        assert not paused_stage(session, "object")
+    session.scalar.return_value = "true"
+    assert paused_stage(session, "detail")
+    session.scalar.return_value = "false"
+    assert not paused_stage(session, "detail")
+    assert not paused_stage(session, "document")
