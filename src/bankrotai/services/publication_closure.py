@@ -1,5 +1,5 @@
 """Retire only an exact publication freshly reported closed by its connector."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 
@@ -7,14 +7,14 @@ from sqlalchemy import select
 
 from bankrotai.db import ProcessedLot, SourceLot
 from bankrotai.logic import log_action
-from bankrotai.services.map_payload import ENDED_STATUSES
+from bankrotai.services.stale_status_review import status_observation
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 
 
 def apply_observed_closure(session, *, source_id, detail, fetched_at, run_id):
     # This is deliberately separate from apply_dates: its default contract
     # remains date-only. Never infer closure from elapsed application dates.
-    if str(detail.auction_status or "").strip().casefold() not in ENDED_STATUSES:
+    if status_observation(detail) != "terminal":
         return False
     if fetched_at.tzinfo is None:
         raise ValueError("Closure observation requires an explicit timezone")
@@ -36,6 +36,11 @@ def apply_observed_closure(session, *, source_id, detail, fetched_at, run_id):
     if any(t is not None and (t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t) > fetched_at
            for t in observation_times):
         raise ValueError("A newer primary observation already exists")
+    # Stale replay cannot certify removal, even if the lot's last observation
+    # is older. Allow minor wall-clock skew, not future evidence.
+    age = datetime.now(timezone.utc) - fetched_at
+    if not -timedelta(seconds=5) <= age <= timedelta(hours=12):
+        raise ValueError("Closure observation is outside the freshness window")
     if lot.is_archived and source.is_archived and not source.is_active:
         return False
     url = source.source_url or source.lot_url

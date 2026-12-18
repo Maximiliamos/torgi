@@ -123,6 +123,8 @@ def test_catalogue_sync_does_not_reopen_exact_closed_publication(monkeypatch, us
         source = db.scalar(select(SourceLot))
         detail = observation()
         detail.auction_status = "closed"
+        detail.raw_data.update({"auction_status": "closed", "detail_identity_verified": True,
+                                "detail_external_id": id_})
         assert apply_observed_closure(db, source_id=source.id, detail=detail,
                                      fetched_at=datetime.now(timezone.utc), run_id="exact")
         db.commit()
