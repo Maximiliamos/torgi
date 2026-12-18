@@ -193,7 +193,10 @@ def test_bulk_resolver_uses_cadastral_provider_address_when_geometry_is_missing(
             cadastral_number=cad,
             address="Ярославская область, город Ярославль, улица Свободы, дом 10",
             source="nspd",
-            confidence="high",
+            confidence="low",
+            error="Объект найден в НСПД, но координаты не получены",
+            raw={"properties": {"cad_num": cad, "address":
+                 "Ярославская область, город Ярославль, улица Свободы, дом 10"}},
         ),
     )
 
@@ -260,3 +263,28 @@ def test_cadastral_provider_address_hint_is_ignored_for_wrong_cadastral_number(m
     assert result.status == "GEOCODING_FAILED"
     assert all("Молодежная" not in call for call in calls)
 
+
+
+def test_multi_asset_resolver_will_not_locate_first_component(monkeypatch):
+    a, b = "76:23:010101:77", "76:23:010102:78"
+    def fail(*args, **kwargs):
+        raise AssertionError("an ambiguous lot must not invoke a provider")
+    monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "_search_nspd_geoportal", fail)
+    monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "search_by_address", fail)
+    for components in ([a, b], [b, a]):
+        result = resolve_lot_geo(a, "Ярославль, улица Свободы, дом 10", cadastral_numbers=components)
+        assert result.lat is result.lon is None
+        assert result.attempts[0]["reason"] == "ambiguous_cadastral_identity"
+    malformed = resolve_lot_geo("invalid", cadastral_numbers=[a])
+    assert malformed.attempts[0]["reason"] == "malformed_cadastral_identity"
+
+
+def test_cache_guard_rejects_point_for_one_member_of_an_ambiguous_lot():
+    from types import SimpleNamespace
+    from bankrotai.services.geo_save_guard import final_geo_result_allowed
+    a, b = "76:23:010101:77", "76:23:010102:78"
+    lot = SimpleNamespace(cadastral_number=a, cadastral_numbers=[a, b], needs_geo_check=False)
+    result = CadastralObjectResult(query=a, cadastral_number=a, source="nspd", confidence="high",
+                                   lat=57.62, lon=39.88)
+    assert final_geo_result_allowed(lot, result) is False
+    assert lot.needs_geo_check and result.attempts[-1]["reason"] == "ambiguous_cadastral_identity"

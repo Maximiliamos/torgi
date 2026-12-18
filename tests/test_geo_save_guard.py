@@ -36,7 +36,7 @@ def test_final_persistence_rejects_invalid_cached_or_fallback_result(invalid):
     engine.dispose()
 
 
-def test_a_confirmed_second_cadastre_in_a_multi_property_lot_remains_eligible():
+def test_unproven_primary_in_a_multi_property_lot_is_not_mapped():
     from bankrotai.geo import apply_lot_geo_result
     engine=create_engine('sqlite:///:memory:');Base.metadata.create_all(engine)
     with Session(engine) as s:
@@ -46,13 +46,15 @@ def test_a_confirmed_second_cadastre_in_a_multi_property_lot_remains_eligible():
         s.add(p);s.commit()
         result=CadastralObjectResult(query='76:23:010101:2',cadastral_number='76:23:010101:2',
             address='г. Ярославль, ул. Победы, д. 12',lat=57.6261,lon=39.8845,source='nspd',confidence='high')
-        assert apply_lot_geo_result(s,p,result)
+        assert not apply_lot_geo_result(s,p,result)
+        assert p.current_geo_lat is None
+        assert s.scalar(select(LotGeoSnapshot)) is None
         assert p.cadastral_number=='76:23:010101:1'
     engine.dispose()
 
 
 @pytest.mark.parametrize("isolated", [False, True])
-@pytest.mark.parametrize("change", ["address", "cadastres", "archived", "price"])
+@pytest.mark.parametrize("change", ["address", "cadastres", "archived", "source_identity", "price"])
 def test_source_changes_during_lookup_cannot_attach_stale_coordinates(monkeypatch, isolated, change):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
@@ -82,6 +84,8 @@ def test_source_changes_during_lookup_cannot_attach_stale_coordinates(monkeypatc
                 lot.cadastral_numbers = ["76:13:031301:92"]
             elif change == "archived":
                 lot.is_archived = True
+            elif change == "source_identity":
+                lot.external_id = "geo-race-corrected"
             else:
                 lot.start_price = 100000
             session.commit()

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.services.torgi_russia_fields import (CADASTRAL_RE, canonical_lot_id, checked_page_metadata, structured_cadastres, primary_cadastral_number, normalize_cadastral_number)
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.asset_category import explicit_nonproperty_category
 from bankrotai.regions import normalize_region_code
@@ -43,12 +44,12 @@ PUBLIC_REGION_FILTER_EXPECTATIONS: dict[int, str | None] = {
 }
 PUBLIC_REGION_FILTER_IDS = tuple(PUBLIC_REGION_FILTER_EXPECTATIONS)
 PUBLIC_OTHER_REGION_TITLE = "Иные территории, включая город и космодром Байконур"
-CADASTRAL_RE = re.compile(r"\b\d{2}\s*:\s*\d{2}\s*:\s*\d{5,7}\s*:\s*\d+\b")
+
+
 LOT_OBJECT_START_RE = re.compile(r'\{"id":\d+,"title":')
 TORGI_RUSSIA_RETRY_DELAYS_SECONDS = (1, 2, 4, 8)
 TORGI_RUSSIA_RETRY_STATUS_CODES = frozenset({502, 503, 504})
-def normalize_cadastral_number(value: str) -> str:
-    return re.sub(r"\s+", "", value or "")
+
 
 
 @dataclass(slots=True)
@@ -202,7 +203,6 @@ class TorgiRussiaClient:
 
         transport = "public-nextjs-html"
         api_payload: dict | None = None
-        api_meta: dict | None = None
         if page == 1:
             response = self._get_with_retry(
                 urljoin(BASE_URL, PUBLIC_SEARCH_PATH),
@@ -255,20 +255,8 @@ class TorgiRussiaClient:
                     f"Torgi Russia public page API pagination schema is invalid; page={page}"
                 )
             api_meta = candidate_meta
-            observed_page = int(api_meta.get("current_page") or 0)
-            if observed_page != page:
-                raise RuntimeError(
-                    "Torgi Russia public page API returned the wrong page; "
-                    f"requested={page} observed={observed_page}"
-                )
             records = candidate["data"]
-            last_page = max(page, int(api_meta.get("last_page") or page))
-            page_meta = {
-                "has_more": page < last_page,
-                "total_pages": last_page,
-                "total": api_meta.get("total"),
-                "per_page": api_meta.get("per_page"),
-            }
+            page_meta = checked_page_metadata(api_meta, page, transport="public page API")
             transport = "public-first-party-json"
 
         # Do not accept a 200 interstitial, unrecognised SSR schema or
@@ -276,7 +264,7 @@ class TorgiRussiaClient:
         # A legitimate empty region still carries explicit initialLots=[] and
         # initialMeta with total=0. Never publish missing-lot archival evidence
         # after parsing a page whose data contract cannot be proven.
-        if not records and transport == "public-nextjs-html":
+        if transport == "public-nextjs-html":
             flight = self._extract_next_flight_text(response.text)
             initial_lots = self._extract_named_json_value(flight, "initialLots")
             initial_meta = self._extract_named_json_value(flight, "initialMeta")
@@ -288,20 +276,18 @@ class TorgiRussiaClient:
                     f"html_sha256_prefix={fingerprint} "
                     "(possible upstream layout change or access interstitial)"
                 )
-            if initial_lots:
+            if not records and initial_lots:
                 raise RuntimeError(
                     "Torgi Russia public search lost records while parsing nonempty initialLots; "
                     f"page={page} region_id={filters.region_id}"
                 )
-            reported_total = initial_meta.get("total")
-            if page == 1 and str(reported_total or "0").isdigit() and int(reported_total or 0) > 0:
+            reported_total = page_meta.get("total")
+            if not records and page_meta.get("total") != 0:
                 raise RuntimeError(
                     "Torgi Russia public search reported positive total but parsed zero lots; "
                     f"page={page} region_id={filters.region_id} total={reported_total}"
                 )
-        elif not records and api_payload is not None and api_meta is not None and page <= int(
-            api_meta.get("last_page") or page
-        ):
+        elif not records and api_payload is not None:
             raise RuntimeError(
                 "Torgi Russia public page API returned an empty advertised page; "
                 f"page={page} region_id={filters.region_id}"
@@ -320,10 +306,9 @@ class TorgiRussiaClient:
                     or ""
                 ).strip()
                 for item in records
-                if item.get("region_title")
-                or (
-                    isinstance(item.get("region"), dict)
-                    and item.get("region", {}).get("title")
+                if isinstance(item, dict) and (
+                    item.get("region_title")
+                    or (isinstance(item.get("region"), dict) and item.get("region", {}).get("title"))
                 )
             }
             if source_region_id not in PUBLIC_REGION_FILTER_EXPECTATIONS:
@@ -352,6 +337,10 @@ class TorgiRussiaClient:
                         f"observed={sorted(observed_codes)} titles={sorted(raw_titles)}"
                     )
 
+        row_ids = [canonical_lot_id(item.get("id")) for item in records if isinstance(item, dict)]
+        valid_ids = [item for item in row_ids if item is not None]
+        if len(valid_ids) != len(set(valid_ids)):
+            raise RuntimeError(f"Torgi Russia repeated lot identity within page; page={page}")
         recovered_records: list = []
         recovery_failures: dict[str, str] = {}
         for item in records:
@@ -399,13 +388,15 @@ class TorgiRussiaClient:
             "total_pages": page_meta["total_pages"],
             "total": page_meta.get("total"),
             "per_page": page_meta.get("per_page"),
+            "catalogue_rows": len(records),
+            "catalogue_ids": valid_ids,
             "raw_endpoint": response.url,
             "region_id": filters.region_id,
             "transport": transport,
             "quarantined_records": sum(rejection_counts.values()),
             "quarantine_reasons": rejection_counts,
             "quarantine_samples": quarantine_samples,
-            "complete_source_inventory": not rejection_counts,
+            "complete_source_inventory": False,
             "safe_for_archival": False,
         }
 
@@ -458,7 +449,7 @@ class TorgiRussiaClient:
         initial_lots = cls._extract_named_json_value(flight, "initialLots")
         records: dict[int, dict] = {}
         def add_record(item) -> None:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), int):
+            if not isinstance(item, dict) or (key := canonical_lot_id(item.get("id"))) is None:
                 return
             if not isinstance(item.get("title"), str):
                 return
@@ -466,11 +457,15 @@ class TorgiRussiaClient:
             if not isinstance(region, dict) and not isinstance(region_title, str):
                 return
             if "start_price" in item or "current_price" in item:
-                records[item["id"]] = item
+                records.setdefault(key, item)
+        # The explicitly named catalogue array owns this page. Do not erase
+        # bad rows before quarantine or replace them with recommendation data.
+        if require_linked and isinstance(initial_lots, list):
+            return initial_lots
         if isinstance(initial_lots, list):
             for item in initial_lots:
-                if isinstance(item, dict) and isinstance(item.get("id"), int):
-                    records[item["id"]] = item
+                if isinstance(item, dict) and (key := canonical_lot_id(item.get("id"))) is not None:
+                    records.setdefault(key, item)
         cursor, marker = 0, '"lot":'
         while (start := flight.find(marker, cursor)) >= 0:
             value_start = start + len(marker)
@@ -505,13 +500,7 @@ class TorgiRussiaClient:
         flight = TorgiRussiaClient._extract_next_flight_text(html)
         initial_meta = TorgiRussiaClient._extract_named_json_value(flight, "initialMeta")
         if isinstance(initial_meta, dict):
-            last_page = max(current_page, int(initial_meta.get("last_page") or current_page))
-            return {
-                "has_more": current_page < last_page,
-                "total_pages": last_page,
-                "total": initial_meta.get("total"),
-                "per_page": initial_meta.get("per_page"),
-            }
+            return checked_page_metadata(initial_meta, current_page, transport="public search SSR")
 
         last_page_match = re.search(r'"(?:last_page|lastPage)"\s*:\s*(\d+)', flight)
         total_match = re.search(r'"total"\s*:\s*(\d+)', flight)
@@ -577,11 +566,16 @@ class TorgiRussiaClient:
     def parse_detail_payload(cls, data: dict) -> dict:
         information_html = str(data.get("information") or "")
         description = BeautifulSoup(information_html, "html.parser").get_text("\n", strip=True)
-        raw_cadastrals = data.get("cadastrals")
-        cadastral_values: list = raw_cadastrals if isinstance(raw_cadastrals, list) else []
-        cadastres = [normalize_cadastral_number(str(value)) for value in cadastral_values if value]
+        cadastres = structured_cadastres(data.get("cadastrals"))
         if not cadastres:
-            cadastres = [normalize_cadastral_number(value) for value in CADASTRAL_RE.findall(description)]
+            # Stop at separately labelled contact/instructions sections: their
+            # cadastral identifiers do not belong to this lot.
+            property_text = re.split(
+                r"(?:^|[;\n]|\.\s+)\s*(?:организатор торгов|арбитражный управляющий|"
+                r"порядок ознакомления|адрес осмотра|контактные данные)\b",
+                description, maxsplit=1, flags=re.I,
+            )[0]
+            cadastres = [normalize_cadastral_number(value) for value in CADASTRAL_RE.findall(property_text)]
         address = cls._property_address_from_description(description)
         raw_pictures = data.get("pictures")
         pictures: list = raw_pictures if isinstance(raw_pictures, list) else []
@@ -609,15 +603,8 @@ class TorgiRussiaClient:
         for item in payload["data"]:
             if not isinstance(item, dict):
                 continue
-            raw_id = item.get("id")
-            # Laravel may serialize an otherwise valid bigint identifier as a
-            # JSON string for individual rows. Accept only its canonical
-            # unsigned decimal representation; booleans, signs and arbitrary
-            # strings remain malformed and fail the page cardinality gate.
-            if isinstance(raw_id, bool) or not (
-                isinstance(raw_id, int)
-                or (isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdigit())
-            ):
+            raw_id = canonical_lot_id(item.get("id"))
+            if raw_id is None:
                 continue
             external_id = str(raw_id)
             title = str(item.get("title") or "").strip()
@@ -643,7 +630,10 @@ class TorgiRussiaClient:
                 if isinstance(picture, dict)
                 and (picture.get("url") or picture.get("link") or picture.get("thumb_link"))
             ]
-            cadastres = [normalize_cadastral_number(value) for value in CADASTRAL_RE.findall(title)]
+            explicit_cadastres = structured_cadastres(item.get("cadastrals"))
+            cadastres = explicit_cadastres or [
+                normalize_cadastral_number(value) for value in CADASTRAL_RE.findall(title)
+            ]
             address = property_location(title)
             lot_url = urljoin(BASE_URL, f"/lot/{external_id}")
             start_price = parse_money(str(item.get("start_price") or ""))
@@ -670,7 +660,7 @@ class TorgiRussiaClient:
                     region_slug=normalize_region_code(region_name),
                     region_name=region_name,
                     address=address,
-                    cadastral_number=cadastres[0] if cadastres else None,
+                    cadastral_number=primary_cadastral_number(cadastres),
                     vin=None,
                     area=None,
                     start_price=start_price,
@@ -688,6 +678,10 @@ class TorgiRussiaClient:
                         "raw_endpoint": urljoin(BASE_URL, PUBLIC_SEARCH_PATH),
                         "image_urls": list(dict.fromkeys(photos)),
                         "cadastral_numbers": list(dict.fromkeys(cadastres)),
+                        "property_address_evidence": "catalogue" if address else "unobserved",
+                        "property_cadastre_evidence": (
+                            "catalogue_structured" if explicit_cadastres else "catalogue" if cadastres else "unobserved"
+                        ),
                         "source_status": status,
                         "trade_link": item.get("trade_link"),
                         "category_ids": item.get("category_ids"),
@@ -732,8 +726,9 @@ class TorgiRussiaClient:
                 normalize_cadastral_number(value)
                 for value in CADASTRAL_RE.findall(str(item.get("title") or ""))
             }
-            if expected in observed and isinstance(item.get("id"), int):
-                return urljoin(BASE_URL, f"/lot/{item['id']}")
+            identity = canonical_lot_id(item.get("id"))
+            if expected in observed and identity is not None:
+                return urljoin(BASE_URL, f"/lot/{identity}")
         return None
 
     @staticmethod
@@ -792,7 +787,7 @@ class TorgiRussiaClient:
                     region_slug=region_code,
                     region_name=region_name,
                     address=address,
-                    cadastral_number=cadastres[0] if cadastres else None,
+                    cadastral_number=primary_cadastral_number(cadastres),
                     vin=None,
                     area=None,
                     start_price=start_price,

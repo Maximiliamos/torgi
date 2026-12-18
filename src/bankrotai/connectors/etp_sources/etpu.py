@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -81,6 +82,7 @@ class EtpuCataloguePage:
     items: tuple[NormalizedLot, ...]
     next_page: int | None
     fingerprint: str
+    pagination: str = "unknown"
 
 @dataclass(frozen=True, slots=True)
 class EtpuPostbackRequest:
@@ -962,6 +964,7 @@ class EtpuClient:
             items=items,
             next_page=parse_next_page(response.content, page=page),
             fingerprint=fingerprint,
+            pagination=page_evidence("etpu.ru", response.content, page, str(page+1) if parse_next_page(response.content, page=page) else None, None, len(items)),
         )
 
     def fetch_detail(self, external_id: str) -> NormalizedLot:

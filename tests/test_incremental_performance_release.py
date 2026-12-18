@@ -9,7 +9,9 @@ import requests
 import pytest
 
 from bankrotai.connectors.registry.cdtrf_sync import CdtrfSourceCrawler
-from bankrotai.connectors.registry.mets_public import APARTMENTS_URL, MetsPublicPilot
+from bankrotai.connectors.registry.mets_public import (
+    APARTMENTS_URL, METS_AUCTION_DATES_CONTRACT_VERSION, MetsPublicPilot,
+)
 from bankrotai.connectors.registry.mets_sync import MetsSourceCrawler, MetsSyncFilters
 from bankrotai.services.incremental_detail_cache import (
     catalogue_fingerprint,
@@ -81,8 +83,11 @@ def test_mets_changed_detail_only_and_checkpoint_round_trip() -> None:
     item = ("242937-2", Decimal("100"), "Торги в стадии приема заявок", "Объект")
     snap = _snapshot()
     snap["external_id"] = "242937-2"
+    snap["auction_dates_contract_version"] = METS_AUCTION_DATES_CONTRACT_VERSION
     crawler.set_detail_cache({"242937-2": snap})
     assert crawler._can_reuse_detail(item) is True
+    crawler._detail_cache["242937-2"]["auction_dates_contract_version"] = 1
+    assert crawler._can_reuse_detail(item) is False
     crawler._detail_cache["242937-2"].pop("auction_dates_contract_version")
     assert crawler._can_reuse_detail(item) is False
 
@@ -228,7 +233,7 @@ def test_mets_catalogue_first_reuses_unchanged_without_detail(monkeypatch) -> No
             "detail_verified_at": now,
             "bootstrap_verified_at": now,
             "catalogue_fingerprint": None,
-            "auction_dates_contract_version": 1,
+            "auction_dates_contract_version": METS_AUCTION_DATES_CONTRACT_VERSION,
         }
     crawler.set_detail_cache(snapshots)
 

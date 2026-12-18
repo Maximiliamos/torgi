@@ -377,7 +377,7 @@ def test_bulk_pipeline_passes_alternate_cadastral_numbers_to_resolver(monkeypatc
     monkeypatch.setattr(geo_backfill, "resolve_lot_geo", resolve)
     result = geo_backfill.geocode_pending_lots(scope, limit=1)
 
-    assert result["geocoded"] == 1
+    assert result["geocoded"] == 0
     assert captured == [[primary, alternate]]
 
 

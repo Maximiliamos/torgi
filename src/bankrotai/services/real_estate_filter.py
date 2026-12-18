@@ -33,10 +33,11 @@ RENTAL_TERMS = tuple(term.lower() for term in (
     "право заключения договора аренды", "договор найма", "право пользования",
 ))
 
-_DISALLOWED_SHARE_RE = re.compile(r"\bдол(?:я|и|ю|ей|е)\b", re.IGNORECASE)
+_DISALLOWED_SHARE_RE = re.compile(r"\b(?:дол(?:я|и|ю|ей|е|ями|ях)|долев\w*\s+собственност\w*|"
+    r"\d+\s*/\s*\d+\s+(?:част[ьи]\s+)?(?:в\s+праве|квартир\w*|здания|дома|земельного участка))\b", re.IGNORECASE)
 _DISALLOWED_HERITAGE_RE = re.compile(
     r"\b(?:объект(?:ом|а|ы)?\s+культурного\s+наследия|культурного\s+наследия|"
-    r"выявленн(?:ый|ого|ому)\s+объект|ансамбл(?:ь|я|ем|и)|"
+    r"культурное\s+наследие|выявленн(?:ый|ого|ому)\s+объект|ансамбл(?:ь|я|ем|и)|"
     r"памятник(?:ом|а|и)?\s+(?:архитектуры|истории)|ОКН)\b",
     re.IGNORECASE,
 )
@@ -45,6 +46,7 @@ _DISALLOWED_HERITAGE_RE = re.compile(
 def has_disallowed_real_estate_terms(*values: object) -> bool:
     """Reject partial ownership and heritage assets from search and maps."""
     text = " ".join(str(value) for value in values if value).casefold()
+    text = re.sub(r"\b(?:доли\s+отсутствуют|долей\s+нет|без\s+долей|нет\s+долей)\b", " ", text)
     return bool(_DISALLOWED_SHARE_RE.search(text) or _DISALLOWED_HERITAGE_RE.search(text))
 
 
@@ -115,22 +117,42 @@ def is_sale_real_estate_lot(lot: NormalizedLot) -> bool:
         r"(?:право\s+(?:на\s+)?заключени[ея]\s+договора\s+аренды|"
         r"(?:предоставлен\w*|передач\w*)\s+в\s+аренду|"
         r"(?:вид\s+торгов|предмет\s+аукциона)\s*[:–—-]\s*аренд|"
-        r"к\s+аренде\s+предлага|размер[^.]{0,100}\s+арендн\w*\s+плат)",
+        r"к\s+аренде\s+предлага)",
         text, re.IGNORECASE,
     )
     from bankrotai.services.asset_category import primary_object_title
 
+    # An amount in a registered lease is often an encumbrance, not the
+    # transaction being sold. For unlabelled notices, keep the conservative
+    # rental-price inference unless ownership sale or existing lease evidence
+    # is explicit. Structured and explicit lease transactions still win.
+    rent_price = re.search(r"размер[^.]{0,100}\s+арендн\w*\s+плат", text, re.I)
+    primary_title = primary_object_title(lot.title or "")
+    sale_title = re.search(
+        r"\b(?:прода[еёю]тся|продажа|купл[ия][ -]продаж[аи])\b", primary_title, re.I,
+    )
+    lease_encumbrance = re.search(
+        r"\bобременени\w*\s*[:–—-]?\s*(?:договор\s+)?аренд",
+        lot.description or "", re.I,
+    )
+    explicit_sale = any(
+        str((value.get("code") if isinstance(value, dict) else value) or "").strip().upper() == "SALE"
+        for value in (raw.get("typeTransaction"), original.get("typeTransaction"))
+    )
     title_is_lease = re.match(
         r"\s*(?:аренда|арендный|субаренда|(?:продажа\s+)?прав[оа]\s+аренды)\b",
-        primary_object_title(lot.title or ""), re.IGNORECASE,
+        primary_title, re.IGNORECASE,
     )
     share_is_lease = re.match(
         r"\s*(?:продажа\s+)?(?:\d+\s*/\s*\d+\s*)?дол(?:я|и|ю|ей|е)\s+"
         r"(?:\d+\s*/\s*\d+\s*)?(?:в\s+)?прав[оеа]\s+аренды\b",
-        primary_object_title(lot.title or ""), re.IGNORECASE,
+        primary_title, re.IGNORECASE,
     )
-    ownership_allowed = (
-        getattr(lot, "source_system", None) == "fedresurs.ru"
-        or not has_disallowed_real_estate_terms(text)
+    ownership_allowed = not has_disallowed_real_estate_terms(text) and not any(
+        value is True for data in (raw, original)
+        for value in (data.get("is_cultural_heritage"), data.get("isCulturalHeritage"), data.get("is_share"))
     )
-    return not lease_transaction and not title_is_lease and not share_is_lease and ownership_allowed
+    return (
+        not lease_transaction and not title_is_lease and not share_is_lease
+        and not (rent_price and not (explicit_sale or sale_title or lease_encumbrance)) and ownership_allowed
+    )

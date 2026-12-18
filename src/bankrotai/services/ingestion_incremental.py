@@ -26,7 +26,7 @@ SAFE_RESUME_ERROR_CATEGORIES = frozenset({
 def filter_signature(spec: Any) -> str:
     """Stable crawl-contract signature used to reject stale/incompatible checkpoints."""
     payload = (
-        spec.source_id,
+        "whole-property-v2", spec.source_id,
         repr(spec.filters),
         spec.archive_region_code,
         spec.reconcile_missing,
@@ -102,7 +102,12 @@ def resume_checkpoint_for_source(
             checkpoint = row.checkpoint_json if isinstance(row.checkpoint_json, dict) else {}
             if checkpoint.get("filter_signature") != expected_filter_signature:
                 continue
-            if fedresurs and row.status == "success":
+            if fedresurs and (
+                row.status == "success" or (
+                    row.status == "partial" and checkpoint.get("phase") == "complete_with_quarantine"
+                    and not checkpoint.get("resume_cursor")
+                )
+            ):
                 return None
             planned = fedresurs and row.status == "partial" and checkpoint.get("phase") == "continuation_required"
             classification = classify_source_error(row.error_message)
@@ -299,6 +304,10 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "filter_signature": result.filter_signature,
         "resumed_from_run_id": result.resumed_from_run_id,
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
+        "review_pending": getattr(result, "review_pending", 0),
+        "full_walk_requested": getattr(result, "full_walk_requested", False),
+        "catalogue_walk_complete": bool(getattr(result, "full_walk_requested", False)
+            and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
         "detail_attempts": result.detail_attempts,

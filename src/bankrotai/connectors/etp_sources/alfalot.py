@@ -177,6 +177,7 @@ class AlfalotConnector(HtmlEtpConnector):
                 lots.append(lot)
         more = (page-1)*PAGE_SIZE+len(rows) < total
         return ConnectorPage(items=lots, next_cursor=str(page+1) if more else None, metadata={
+            "raw_ids": ["alfalot.ru:" + str(lot_entity_from_url(row["lotLink"])) for row in rows],
             "source": self.source_id, "page": page, "catalogue_items": len(rows), "total_items": total,
             "items_on_page": len(lots), "complete_source_inventory": False, "safe_for_archival": False,
             "reconcile_missing": False, "catalogue_scope": "public_GD_SALE_DEBTOR_SALE",

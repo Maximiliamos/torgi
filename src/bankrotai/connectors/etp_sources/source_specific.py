@@ -120,6 +120,14 @@ def apply_detail(lot: NormalizedLot, detail: NormalizedLot, *, version: int) -> 
     lot.procedure_number = detail.procedure_number or lot.procedure_number
     lot.detail_level = "detail"
     raw = dict(lot.raw_data or {})
+    for name in ("published_at", "deposit_deadline", "public_offer_schedule", "next_price_reduction_at"):
+        if getattr(detail, name, None) is not None:
+            setattr(lot, name, getattr(detail, name))
+    for name in ("cadastral_numbers", "typeTransaction", "detail_external_id"):
+        if (detail.raw_data or {}).get(name):
+            raw[name] = detail.raw_data[name]
+    if len(set(raw.get("cadastral_numbers") or [])) > 1:
+        lot.cadastral_number = None
     raw.update({
         "detail_enrichment_status": "success",
         "detail_enrichment_version": version,

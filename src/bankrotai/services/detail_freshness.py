@@ -28,6 +28,10 @@ def without_failed_etp_details(lots: list[Any], source_system: str) -> list[Any]
     """A failed mandatory ETP card cannot refresh facts from its unproven listing."""
     from bankrotai.services.etp_incremental_specs import ADDITIONAL_ETP_SOURCE_IDS
     # NISTP already has an independent rejection stage with its own counters.
+    if source_system == "torgi-russia.ru":
+        # A real location contradiction is not the same as a temporary
+        # network failure, which may safely reuse prior exact detail fields.
+        return [lot for lot in lots if not (lot.raw_data or {}).get("detail_enrichment_quarantined")]
     if source_system not in ADDITIONAL_ETP_SOURCE_IDS or source_system == "nistp.ru":
         return lots
     return [lot for lot in lots if (lot.raw_data or {}).get("detail_enrichment_status") != "failed"]
@@ -42,12 +46,21 @@ def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_r
     for field in ("application_start_at", "application_deadline", "auction_at"):
         setattr(lot, field, getattr(lot, field, None) or getattr(existing, field, None))
     for field in ("start_price", "current_price"):
-        if getattr(lot, field) is None:
-            setattr(lot, field, getattr(existing, field))
+        if getattr(lot, field) is not None:
+            continue
+        if (getattr(lot, "source_system", None) == "lot-online.ru" and field not in (
+            previous_raw.get("detail_observed_fields") or ()
+        )):
+            continue  # Legacy RAD copied the same unlabelled display amount into both fields.
+        setattr(lot, field, getattr(existing, field))
+    if not getattr(lot, "public_offer_schedule", None) and getattr(existing, "public_offer_schedule", None):
+        lot.public_offer_schedule = deepcopy(existing.public_offer_schedule)
     lot.detail_level = "detail"
     lot.raw_data = {**previous_raw, **current_raw}
     if not current_raw.get("cadastral_numbers") and previous_raw.get("cadastral_numbers"):
         lot.raw_data["cadastral_numbers"] = previous_raw["cadastral_numbers"]
+    if len(set(lot.raw_data.get("cadastral_numbers") or [])) > 1:
+        lot.cadastral_number = None
 
 
 async def refresh_detail_evidence(lot: Any, connector: Any, semaphore: Any, refused: Any = None) -> None:
@@ -56,7 +69,9 @@ async def refresh_detail_evidence(lot: Any, connector: Any, semaphore: Any, refu
     async with semaphore:
         if refused is not None and refused.is_set():
             raise RuntimeError("Detail source access was refused earlier in this page")
-        await connector.enrich_lot(candidate)
+        returned = await connector.enrich_lot(candidate)
+        if returned is not None:
+            candidate = returned
     if (candidate.external_id, candidate.source_system) != (lot.external_id, lot.source_system):
         raise ValueError("Detail enrichment changed the exact source identity")
     raw = dict(candidate.raw_data or {})

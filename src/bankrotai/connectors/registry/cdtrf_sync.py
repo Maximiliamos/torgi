@@ -223,7 +223,10 @@ class CdtrfSourceCrawler:
                 raise CdtrfCatalogueScanError(
                     "CDTRF incomplete page / unsupported server PageSize"
                 )
-            seen.update(str(value) for value in data["observed_lot_ids"])
+            ids = set(data["observed_lot_ids"])
+            if ids and not ids.difference(seen):
+                raise CdtrfCatalogueScanError(f"CDTRF catalogue repeated every lot on page {page_no}")
+            seen.update(ids)
             prepared[page_no] = {"data": data, "retry_count": page_retries}
             page_no += 1
         self._prepared_pages = prepared
@@ -351,6 +354,8 @@ class CdtrfSourceCrawler:
         ids = set(data["observed_lot_ids"])
         overlapping_ids = ids & self._seen
         new_ids = ids - self._seen
+        if ids and not new_ids:
+            raise CdtrfCatalogueScanError(f"CDTRF catalogue repeated every lot on page {page_no}")
         self._seen.update(ids)
 
         accepted = []
@@ -449,6 +454,8 @@ class CdtrfSourceCrawler:
             items=accepted,
             next_cursor=next_cursor,
             metadata={
+                "catalogue_pagination": "more" if next_cursor else "terminal",
+                "raw_ids": sorted(ids),
                 "pages_fetched": 1,
                 "total_pages": pages_total,
                 "progress_current": page_no,

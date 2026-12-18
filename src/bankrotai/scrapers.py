@@ -21,6 +21,7 @@ from openpyxl import load_workbook
 from sqlalchemy.orm import Session
 from datetime import datetime
 
+from bankrotai.services.public_listing import PublicRealEstateLot, _normalize_address_for_search, _parse_public_date, _public_lot_from_payload
 from bankrotai.domain import NormalizedLot
 from bankrotai.scraper_contracts import (
     ParsedLotData,
@@ -344,7 +345,7 @@ class TorgiGovClient:
 
         items, total, structure_warning = self._extract_items(payload)
         if structure_warning:
-            warnings.append(structure_warning)
+            raise TorgiGovClientError(f"GIS catalogue schema is unverified: {structure_warning}")
         total_pages = self._extract_total_pages(payload)
         page_info = self._extract_page_info(payload)
 
@@ -390,7 +391,25 @@ class TorgiGovClient:
 
         page = max(1, int(filters.page or 1))
         page_size = max(1, min(int(filters.page_size or 100), 100))
-        has_more = self._has_more(payload, page, page_size, len(lots), total)
+        terminal_votes = []
+        if type(page_info.get("last")) is bool:
+            terminal_votes.append(page_info["last"])
+        if type(page_info.get("hasNext")) is bool:
+            terminal_votes.append(not page_info["hasNext"])
+        if total_pages is not None and total_pages >= 0:
+            terminal_votes.append(page >= total_pages)
+        if len(set(terminal_votes)) > 1 or (items and total == 0):
+            raise TorgiGovClientError("GIS contradictory catalogue pagination")
+        if not terminal_votes and total is not None and total >= 0:
+            terminal_votes.append(page * page_size >= total)
+        has_more = not terminal_votes[0] if terminal_votes else len(items) >= page_size
+        if not items and (has_more or (page == 1 and total is not None and total > 0)):
+            raise TorgiGovClientError("GIS empty catalogue page contradicts provider count")
+        pagination = "more" if has_more else (
+            "terminal" if terminal_votes and (items or page == 1) else "unknown"
+        )
+        raw_ids = sorted({base for item in items if (base := self._external_base_from_payload(item))})
+        raw_signature = hashlib.sha256(json.dumps(raw_ids).encode()).hexdigest() if raw_ids else None
         if skipped_without_id:
             warnings.append(f"{skipped_without_id} лотов пропущено: API не вернул стабильный ID.")
         if normalization_errors:
@@ -409,6 +428,14 @@ class TorgiGovClient:
             "total": total,
             "total_pages": total_pages,
             "has_more": has_more,
+            "catalogue_pagination": pagination,
+            "raw_page_signature": raw_signature,
+            "raw_ids": raw_ids,
+            "raw_page_identities": [hashlib.sha256(value.encode()).hexdigest() for value in raw_ids],
+            "quarantined_records": skipped_without_id + normalization_errors,
+            "quarantine_reasons": {key: count for key, count in (
+                ("missing_external_id", skipped_without_id), ("normalization_error", normalization_errors),
+            ) if count},
             "loaded": len(lots),
             "items_on_page": len(items),
             "duplicates": duplicates,
@@ -1048,7 +1075,7 @@ class TorgiGovClient:
             region_slug=self._region_slug(region_name),
             region_name=region_name or None,
             address=address or None,
-            cadastral_number=cadastral_numbers[0] if cadastral_numbers else None,
+            cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
             vin=None,
             area=extract_area(combined_text) or extract_land_area(combined_text),
             start_price=start_price,
@@ -1118,6 +1145,7 @@ class TorgiGovClient:
             "location_filtered": location_filtered,
             "text_filtered": text_filtered,
             "has_more": False,
+            "catalogue_pagination": "unknown",
             "source": "torgi.gov.ru",
             "raw_endpoint": raw_endpoint,
             "raw_params": dict(params),
@@ -1160,7 +1188,7 @@ class TorgiGovClient:
                 region_slug=self._region_slug(region_name),
                 region_name=region_name,
                 address=extract_address(text),
-                cadastral_number=cadastral_numbers[0] if cadastral_numbers else None,
+                cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
                 vin=None,
                 area=extract_area(text) or extract_land_area(text),
                 start_price=extract_price(text),
@@ -1223,7 +1251,7 @@ class TorgiGovClient:
             address or None,
             title=title,
             description=description,
-            cadastral_number=cadastral_numbers[0] if cadastral_numbers else None,
+            cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
         )
         start_price = self._pick_price(payload, "priceMin", "initialPrice", "startPrice", "price", "lotPrice")
         current_price = self._pick_price(payload, "currentPrice", "priceFin", "finalPrice", "actualPrice")
@@ -1315,7 +1343,7 @@ class TorgiGovClient:
             region_slug=self._region_slug(region_name),
             region_name=region_name or None,
             address=address or None,
-            cadastral_number=cadastral_numbers[0] if cadastral_numbers else None,
+            cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
             vin=None,
             area=self._pick_area(payload, combined_text),
             start_price=start_price,
@@ -1343,18 +1371,18 @@ class TorgiGovClient:
 
     def _extract_items(self, payload: Any) -> tuple[list[dict[str, Any]], int | None, str | None]:
         if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)], None, None
+            return [item if isinstance(item, dict) else {} for item in payload], None, None
         if not isinstance(payload, dict):
             return [], None, "JSON API вернул неожиданный тип ответа."
 
         for key in ("content", "items", "data", "results", "lotCards", "lots", "records"):
             value = payload.get(key)
             if isinstance(value, list):
-                return [item for item in value if isinstance(item, dict)], self._extract_total(payload), None
+                return [item if isinstance(item, dict) else {} for item in value], self._extract_total(payload), None
             if isinstance(value, dict):
                 nested_items, nested_total, warning = self._extract_items(value)
-                if nested_items:
-                    return nested_items, nested_total or self._extract_total(payload), warning
+                if warning is None:
+                    return nested_items, nested_total if nested_total is not None else self._extract_total(payload), None
 
         return [], self._extract_total(payload), "JSON API доступен, но список лотов в ответе не найден."
 
@@ -1393,7 +1421,7 @@ class TorgiGovClient:
             return {}
         source = payload.get("page") if isinstance(payload.get("page"), dict) else payload
         info: dict[str, Any] = {}
-        for key in ("number", "size", "last", "first", "totalPages", "totalElements"):
+        for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
             if isinstance(source, dict) and key in source:
                 info[key] = source.get(key)
             elif key in payload:
@@ -1610,27 +1638,32 @@ class ManualHtmlParser:
     def __init__(self, config: ParserConfig | None = None): 
         self.config = config or ParserConfig() 
  
-    def parse_file(self, file_path: str) -> list[ParsedLotData]: 
-        """Надёжное чтение с приоритетом Windows-1251""" 
-        encodings = ['cp1251', 'windows-1251', 'utf-8', 'latin1'] 
-        html = None 
-        
-        for enc in encodings: 
-            try: 
-                with open(file_path, "r", encoding=enc) as f: 
-                    html = f.read() 
-                logger.info(f"✅ Файл успешно прочитан в кодировке {enc}") 
-                break 
-            except UnicodeDecodeError: 
-                continue 
-        
-        if html is None: 
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f: 
-                html = f.read() 
-            logger.warning("⚠️ Файл прочитан с заменой символов (utf-8 errors=replace)") 
-        
-        return self.parse_html(html) 
- 
+    def parse_file(self, file_path: str) -> list[ParsedLotData]:
+        """Decode a saved page using BOM, a supported declaration, then UTF-8 and CP1251."""
+        data = Path(file_path).read_bytes()
+        if data.startswith(b"\xef\xbb\xbf"):
+            candidates = ("utf-8-sig",)
+        elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            candidates = ("utf-16",)
+        else:
+            meta = re.search(
+                rb"<meta\b[^>]*?charset\s*=\s*[\x22\x27\s]*([A-Za-z0-9_-]+)",
+                data[:8192], flags=re.I,
+            )
+            declaration = meta.group(1).decode("ascii").lower() if meta else ""
+            declared = {
+                "utf-8": "utf-8", "utf8": "utf-8", "windows-1251": "cp1251", "cp1251": "cp1251",
+            }.get(declaration)
+            candidates = tuple(dict.fromkeys(codec for codec in (declared, "utf-8", "cp1251") if codec))
+        for codec in candidates:
+            try:
+                html = data.decode(codec)
+            except UnicodeDecodeError:
+                continue
+            return self.parse_html(html)
+        logger.warning("HTML import could not decode the declared/expected encoding")
+        return self.parse_html(data.decode(candidates[0], errors="replace"))
+
     def parse_html(self, html: str) -> list[ParsedLotData]: 
         soup = BeautifulSoup(html, "lxml") 
  
@@ -1779,7 +1812,7 @@ class ManualHtmlParser:
             description=description[:5000],
             status=extract_status_from_raw_payload(raw_payload),
             address=address,
-            cadastral_number=cadastral_numbers[0] if cadastral_numbers else "",
+            cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else "",
             cadastral_numbers=cadastral_numbers,
             area=main_area,
             building_area=building_area,
@@ -1862,8 +1895,11 @@ def import_manual_html(
         existing_review = existing_map.get(ext_id)
         
         normalized = _normalize_manual_lot(city_slug, p)
+        if not is_sale_real_estate_lot(normalized):
+            skip_cnt += 1
+            continue
         processed = persist_lot(session, normalized)
-        
+
         if not skip_geo:
             upsert_lot_events_from_raw(session, processed, normalized.raw_data)
         else:
@@ -1933,76 +1969,13 @@ def _normalize_manual_lot(city_slug: str, p: ParsedLotData) -> NormalizedLot:
 
 DEFAULT_CATEGORY_SLUGS = ("realizaciya-imuschestva-dolzhnikov",)
 
-@dataclass
-class PublicRealEstateLot:
-    source: str
-    category: str
-    published_at: str
-    asset_type: str
-    status: str
-    price: str
-    title: str
-    location: str
-    url: str
-    reference_url: str
-    source_label: str
-    tbankrot_status: str | None = None
-    tbankrot_status_note: str | None = None
-    tbankrot_status_checked_at: str | None = None
 
-def _normalize_address_for_search(address: str, region_slug: str) -> str:
-    return address
-
-def _parse_public_date(date_text: str) -> datetime | None:
-    # Очистка и замена русских месяцев
-    # Сначала удаляем запятые, чтобы они не мешали парсингу
-    clean_text = date_text.replace(",", "").lower().strip()
-    
-    months = {
-        "января": "january", "февраля": "february", "марта": "march",
-        "апреля": "april", "мая": "may", "июня": "june",
-        "июля": "july", "августа": "august", "сентября": "september",
-        "октября": "october", "ноября": "november", "декабря": "december"
-    }
-    for ru, en in months.items():
-        clean_text = clean_text.replace(ru, en)
-    
-    # Пытаемся разные форматы
-    for fmt in ("%d %B %Y", "%d %b %Y", "%d %m %Y"):
-        try:
-            return datetime.strptime(clean_text, fmt)
-        except ValueError:
-            continue
-            
-    # Если английский формат (напр. "16 April 2026")
-    try:
-        return datetime.strptime(clean_text, "%d %B %Y")
-    except ValueError:
-        pass
-        
-    return None
-
-def _public_lot_from_payload(payload: dict) -> PublicRealEstateLot:
-    return PublicRealEstateLot(
-        source=payload.get("source", ""),
-        category=payload.get("categorySlug", ""),
-        published_at=payload.get("published_at_text", ""),
-        asset_type=payload.get("asset_type", ""),
-        status=payload.get("status", ""),
-        price=payload.get("price_text", ""),
-        title=payload.get("title", ""),
-        location=payload.get("location", ""),
-        url=payload.get("url", ""),
-        reference_url=payload.get("reference_url", ""),
-        source_label=payload.get("sourceLabel", ""),
-        tbankrot_status=payload.get("tbankrot_status"),
-        tbankrot_status_note=payload.get("tbankrot_status_note"),
-        tbankrot_status_checked_at=payload.get("tbankrot_status_checked_at")
-    )
 
 class GorodTorgiClient:
     def __init__(self, city_slug: str, **kwargs):
         self.city_slug = city_slug
+        self.failed_pages: list[str] = []
+        self._discovered_last = 1
         self.enrich_details = bool(kwargs.get("enrich_details", True))
         self.resolve_tbankrot = bool(kwargs.get("resolve_tbankrot", True))
         self.session = requests.Session()
@@ -2029,6 +2002,8 @@ class GorodTorgiClient:
             if m:
                 last_page = max(last_page, int(m.group(1)))
         
+        if last_page > 10000:
+            raise RuntimeError("GorodTorgi pagination limit")
         for p in range(2, last_page + 1):
             pages.append(f"{base_url}/p-{p}")
         return pages
@@ -2036,6 +2011,10 @@ class GorodTorgiClient:
     def _parse_page(self, url: str, category_slug: str) -> list[PublicRealEstateLot]:
         html = self._get_html(url)
         soup = BeautifulSoup(html, "lxml")
+        for link in soup.select("a[href]"):
+            match = re.fullmatch(rf"/cat/{re.escape(category_slug)}/p-(\d+)/?", str(link["href"]))
+            if match:
+                self._discovered_last = max(self._discovered_last, int(match[1]))
         containers = soup.select(".card-box, .blog-style-right-card, .lot-item, .item, div[class*='card']")
         lots: list[PublicRealEstateLot] = []
         seen_urls: set[str] = set()
@@ -2050,6 +2029,8 @@ class GorodTorgiClient:
                 continue
 
             item_url = urljoin(f"https://{self.city_slug}.gorod-torgi.ru", link_tag.get("href", ""))
+            if not item_url.startswith(f"https://{self.city_slug}.gorod-torgi.ru/"):
+                continue
             if item_url in seen_urls:
                 continue
             seen_urls.add(item_url)
@@ -2081,10 +2062,14 @@ class GorodTorgiClient:
         lots: list[PublicRealEstateLot] = []
         seen_urls: set[str] = set()
 
+        self.failed_pages.clear()
         for category_slug in DEFAULT_CATEGORY_SLUGS:
+            self._discovered_last = 1
+            signatures = set()
             try:
                 pages = self._iter_category_pages(category_slug)
             except requests.RequestException as exc:
+                self.failed_pages.append(category_slug)
                 logger.warning("GorodTorgi: failed to load category %s: %s", category_slug, exc)
                 continue
 
@@ -2092,9 +2077,18 @@ class GorodTorgiClient:
                 try:
                     page_lots = self._parse_page(page_url, category_slug)
                 except requests.RequestException as exc:
+                    self.failed_pages.append(page_url)
                     logger.warning("GorodTorgi: skipped page %s: %s", page_url, exc)
                     continue
 
+                signature = frozenset(row.url for row in page_lots)
+                if not signature or signature in signatures:
+                    self.failed_pages.append(page_url)
+                    continue
+                signatures.add(signature)
+                if self._discovered_last > 10000:
+                    raise RuntimeError("GorodTorgi pager exceeds the safety limit")
+                pages.extend(f"{pages[0]}/p-{i}" for i in range(len(pages)+1, self._discovered_last+1))
                 for lot in page_lots:
                     if lot.url in seen_urls:
                         continue
@@ -2125,52 +2119,16 @@ class GorodTorgiClient:
         return lot
 
     def fetch_lots(self) -> list[dict]:
-        try:
-            url = f"https://{self.city_slug}.gorod-torgi.ru/cat/realizaciya-imuschestva-dolzhnikov"
-            logger.info(f"GorodTorgi: запрос к {url}")
-            html = self._get_html(url)
-            soup = BeautifulSoup(html, "lxml")
-            # Обновленные селекторы для GorodTorgi
-            containers = soup.select(".card-box, .blog-style-right-card, .lot-item, .item, div[class*='card']")
-            base_lots = []
-            for item in containers:
-                title_tag = item.find("a", href=True)
-                if not title_tag: continue
-                
-                title = title_tag.get_text(strip=True)
-                if not title or len(title) < 5: continue
-                
-                link = title_tag.get("href") or ""
-                if link and not link.startswith("http"): 
-                    link = f"https://{self.city_slug}.gorod-torgi.ru" + link
-                
-                price_text = ""
-                price_tag = item.find(string=re.compile(r"[\d\s\xa0]+(?:₽|руб|р\.)", re.IGNORECASE))
-                if price_tag: 
-                    price_text = price_tag.strip()
-                
-                # Избегаем дублей по ссылке
-                if any(l["url"] == link for l in base_lots): continue
-                
-                base_lots.append({"title": title, "price_text": price_text, "url": link, "raw": {"source": "gorod-torgi"}})
-            
-            logger.info(f"GorodTorgi: найдено {len(base_lots)} уникальных лотов для {self.city_slug}. Загружаем детали...")
-            
-            detailed = []
-            # Ограничиваем количество лотов для детального парсинга, чтобы избежать бесконечного ожидания
-            target_lots = base_lots[:60]  # можно увеличить
-            
-            with ThreadPoolExecutor(max_workers=12) as executor:   # было 5
-                futures = {executor.submit(self._fetch_detail, lot): lot for lot in target_lots}
-                for future in as_completed(futures):
-                    result = future.result()
-                    if result:
-                        detailed.append(result)
-            
-            return detailed
-        except Exception as e:
-            logger.error(f"GorodTorgi error: {e}")
-            return []
+        rows = self.fetch_listing_lots()
+        if self.failed_pages:
+            raise RuntimeError(f"GorodTorgi incomplete catalogue: {len(self.failed_pages)} failed pages")
+        cards = [{"title": lot.title, "price_text": lot.price, "url": lot.url,
+                  "address": lot.location, "raw": {"source": "gorod-torgi", "category": lot.category}}
+                 for lot in rows]
+        if not self.enrich_details:
+            return cards
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            return [card for card in executor.map(self._fetch_detail, cards) if card]
 
     def _fetch_detail(self, lot: dict) -> dict | None:
         try:
@@ -2186,7 +2144,9 @@ class GorodTorgiClient:
             # Применяем экстракторы
             lot['description'] = full_text[:2000] # Увеличим лимит описания
             lot['address'] = extract_address(full_text) or ""
-            lot['cadastral_number'] = extract_cadastral(full_text) or ""
+            numbers = extract_cadastral_numbers(full_text)
+            lot["cadastral_numbers"] = numbers
+            lot["cadastral_number"] = numbers[0] if len(numbers) == 1 else None
             lot['area'] = extract_area(full_text)
             lot['land_area'] = extract_land_area(full_text)
             lot['floors'] = extract_floors(full_text)
@@ -2197,6 +2157,7 @@ class GorodTorgiClient:
             return lot
         except Exception as e:
             logger.warning(f"Ошибка при загрузке деталей лота {lot.get('url')}: {e}")
+            lot["detail_pending"] = True
             return lot # Возвращаем хотя бы базовую информацию
 
 
@@ -2515,9 +2476,17 @@ class TBankrotClient:
         This method is deliberately not enabled as nationwide bulk enrichment: the
         source may require a paid/authenticated export for complete automated access.
         """
-        response = self.session.get(lot_url, timeout=self.timeout)
+        from bankrotai.tbankrot_detail import tbankrot_detail_id
+
+        requested = tbankrot_detail_id(lot_url)
+        if requested is None:
+            raise ValueError("TBankrot detail identity mismatch")
+        response = self.session.get(lot_url, timeout=self.timeout, allow_redirects=False)
         response.raise_for_status()
-        return self.parse_detail_html(response.text, response.url or lot_url)
+        final_url = response.url or lot_url
+        if 300 <= response.status_code < 400 or tbankrot_detail_id(final_url) != requested:
+            raise ValueError("TBankrot detail identity mismatch")
+        return self.parse_detail_html(response.text, final_url)
 
     @staticmethod
     def parse_detail_html(html: str, page_url: str) -> dict[str, Any]:
@@ -2568,6 +2537,16 @@ class TBankrotClient:
             if isinstance(lot.raw_data, dict):
                 lot.raw_data["passes_investment_real_estate_filter"] = passes_screen
         pagination = self._extract_pagination_meta(resp.text)
+        from bankrotai.connectors.etp_sources.pagination import page_evidence
+        more = bool(pagination.get("total_pages") and filters.page < pagination["total_pages"])
+        if site_total is not None and filters.page * filters.page_size < site_total:
+            more = True
+        if not more and not pagination.get("total_pages") and site_total is None:
+            more = raw_count >= filters.page_size
+        proof = page_evidence("tbankrot.ru", resp.text, filters.page,
+                              str(filters.page + 1) if more else None, None, raw_count)
+        if not more and site_total and raw_count and (filters.page - 1) * filters.page_size + raw_count == site_total:
+            proof = "terminal"
         meta = {
             "source": "tbankrot.ru",
             "mode": "page",
@@ -2575,7 +2554,7 @@ class TBankrotClient:
             "loaded": len(lots),
             "raw_endpoint": resp.url or endpoint,
             "raw_params": params,
-            "has_more": bool(pagination.get("total_pages") and filters.page < pagination["total_pages"]) or raw_count >= filters.page_size,
+            "has_more": more, "catalogue_pagination": proof,
             "total_pages": pagination.get("total_pages"),
             "total": site_total,
             "page_size": filters.page_size,
@@ -2914,8 +2893,9 @@ class TBankrotClient:
         })
         region_code = filters.region if filters else None
         region_name = self.REGION_LABELS.get(str(region_code)) if region_code else None
-        cadastral_hint = item.cadastral_number or (item.cadastral_numbers[0] if item.cadastral_numbers else None)
+        cadastral_hint = item.cadastral_number or (item.cadastral_numbers[0] if len(item.cadastral_numbers or []) == 1 else None)
         official_region_code = self._official_region_code(region_name, cadastral_hint)
+        raw_payload["cadastral_numbers"] = item.cadastral_numbers
         raw_payload["region_code"] = official_region_code
         raw_payload["region_name"] = region_name
         description = item.description or ""

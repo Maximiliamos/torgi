@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -73,10 +74,8 @@ _FIELD_BOUNDARY = re.compile(
     re.I,
 )
 
-
 class VertradesCardError(ValueError):
     """Provider HTML does not prove the requested individual lot."""
-
 
 @dataclass(frozen=True, slots=True)
 class VertradesLotSection:
@@ -95,7 +94,6 @@ class VertradesLotSection:
     application_start_at: datetime | None
     application_deadline: datetime | None
     auction_at: datetime | None
-
 
 def _clean(value: str) -> str:
     return re.sub(r"\s+", " ", value.replace("\xa0", " ")).strip()
@@ -951,6 +949,7 @@ def connector_type(profile: "EtpSourceProfile") -> type["HtmlEtpConnector"]:
                 items=lots,
                 next_cursor=str(page + 1) if has_next else None,
                 metadata={
+                "catalogue_pagination": page_evidence(SOURCE_ID, response.content, page, str(page+1) if has_next else None, None, len(lots)),
                     "source": SOURCE_ID,
                     "page": page,
                     "items_on_page": len(lots),

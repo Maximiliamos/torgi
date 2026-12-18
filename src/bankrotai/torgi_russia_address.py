@@ -60,15 +60,28 @@ def property_location(text: str) -> str | None:
             r"[а-яё -]{2,45},\s*[а-яё .-]{2,56},\s*(?:дом|д\.)\s*\d{1,5}[а-яё]?(?:/\d+)?)"
             r"(?=$|[;.]|\s+границы\b|,\s*(?:кв\.|кадастров))", value, re.I)
         return rural[1] if rural and not _NON_ASSET.search(rural[1]) else None
-    if len(labels) != 1:
-        return None
-    label = labels[0]
-    if _NON_ASSET.search(value[max(0, label.start() - 120):label.start()]):
-        return None
+    # Find exactly one property candidate, not exactly one occurrence of the
+    # word "address". A separate contacts/inspection clause is not an asset.
+    candidates = []
+    for index, label in enumerate(labels):
+        prefix = value[max(0, label.start() - 160):label.start()]
+        prefix = re.split(r";|(?<!\b[гдпс])\.\s+(?=[А-ЯЁ])", prefix)[-1]
+        if _NON_ASSET.search(prefix):
+            continue
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(value)
+        candidate = _candidate_address(value, label, end)
+        if candidate:
+            candidates.append(candidate)
+    unique = list(dict.fromkeys(candidates))
+    return unique[0] if len(unique) == 1 else None
+
+
+def _candidate_address(value: str, label: re.Match[str], end: int) -> str | None:
     tail = re.split(
         r";|\s+(?:общей площадью|площадью|в залоге|назначение|телефон|контакт|собственник|"
-        r"начальная цена|обременени\w*|кадастров\w*|ознаком\w*)\b",
-        value[label.end():], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+        r"начальная цена|обременени\w*|кадастров\w*|ознаком\w*|"
+        r"адрес\s+(?:организатора|управляющего|осмотра)|организатор|управляющий|осмотр)\b",
+        value[label.end():end], maxsplit=1, flags=re.I)[0].strip(" ,.;")
     if not tail or len(tail) > 400 or _NON_ASSET.search(tail) or re.search(r"@|https?://", tail):
         return None
     if not re.search(r"[:–—]", label.group()):

@@ -51,6 +51,7 @@ class SourceSyncResult:
     error: str | None = None
     filter_signature: str | None = None
     resumed_from_run_id: str | None = None
+    full_walk_requested: bool = False
     catalogue_end_reached: bool = False
     resume_cursor: str | None = None
     connector_checkpoint: dict[str, Any] | None = None
@@ -68,3 +69,5 @@ class SourceSyncResult:
     regions_total: int = 0
     overlapping_procedures_skipped: int = 0
     seen_external_ids: set[str] = field(default_factory=set, repr=False)
+    page_evidence: dict[str, Any] = field(default_factory=dict, repr=False)
+    review_pending: int = 0

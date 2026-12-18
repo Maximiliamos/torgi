@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from bankrotai.db import LotSyncRun, utc_now
 from bankrotai.services.ingestion import SyncAlreadyRunningError
-from bankrotai.services.map_auction_dates import MAX_AGE, MapAuctionDateRefresh, date_refresh_specs
+from bankrotai.services.map_auction_dates import MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs
 from bankrotai.services.map_publication_job import GEO_YIELD_KEY
 
 AUTO = "scheduled_auction_dates"
@@ -21,6 +21,8 @@ _CLOSURE_WINDOW_SECONDS = 12 * 60
 
 def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str] | None]:
     """Full sweep after a catalogue, or recover an interrupted continuation once idle."""
+    if catalogue_on_hold(session):
+        return False, None
     run = LotSyncRun
     if session.scalar(select(run.id).where(run.status.in_(("running", "queued"))).limit(1)):
         return False, None
@@ -60,7 +62,7 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
     specs = date_refresh_specs(factory, sources=sources, include_unmapped=include_unmapped)
     if not specs:
         return {"status": "skipped", "reason": "no_active_publication_sources"}
-    service = MapAuctionDateRefresh(factory, include_unmapped=include_unmapped,
+    service = MapAuctionDateRefresh(factory, scheduled=scheduled, include_unmapped=include_unmapped,
                                     refresh_closures=True, refresh_geo_inputs=True)
     try:
         run_id = service.create_run(triggered_by=AUTO if scheduled else "map_auction_dates",

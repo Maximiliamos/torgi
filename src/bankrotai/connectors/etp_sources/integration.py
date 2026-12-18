@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from bankrotai.connectors.etp_sources.pagination import page_evidence
 from typing import Any, cast
 from urllib.parse import urljoin, urlparse
 
@@ -200,6 +201,7 @@ class CenterRConnector(HtmlEtpConnector):
             items=lots,
             next_cursor=str(page + 1) if has_next else None,
             metadata={
+                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if has_next else None, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),
@@ -277,6 +279,7 @@ class EtpuConnector(AuctionConnector):
             items=list(result.items),
             next_cursor=str(result.next_page) if result.next_page is not None else None,
             metadata={
+                "catalogue_pagination": getattr(result, "pagination", "unknown"),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(result.items),
@@ -433,6 +436,7 @@ class UtplConnector(HtmlEtpConnector):
             items=lots,
             next_cursor=None if is_terminal_page(response.content, page) else str(page + 1),
             metadata={
+                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if not is_terminal_page(response.content, page) else None, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),
@@ -553,6 +557,7 @@ class AukcionCenterConnector(HtmlEtpConnector):
             items=lots,
             next_cursor=str(page + 1) if has_next_page(response.content, page) else None,
             metadata={
+                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if has_next_page(response.content, page) else None, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),
@@ -670,6 +675,7 @@ class SistematorgConnector(AuctionConnector):
             items=lots,
             next_cursor=str(page + 1) if has_next else None,
             metadata={
+                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if has_next else None, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),

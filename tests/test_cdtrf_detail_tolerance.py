@@ -207,3 +207,27 @@ def test_live_catalogue_total_drift_and_shifted_rows_are_nonfatal(monkeypatch):
     assert second.metadata["catalogue_total_changes"] == 1
     assert second.metadata["catalogue_overlap_rows_skipped"] == 1
     assert second.metadata["safe_for_archival"] is False
+
+
+@pytest.mark.parametrize("use_preparation", [True, False])
+def test_totally_repeated_page_never_proves_catalogue_end(monkeypatch, use_preparation):
+    import bankrotai.connectors.registry.cdtrf_sync as module
+
+    class RepeatingSession:
+        def get(self, *args, **kwargs):
+            response = _Reply()
+            response.json = lambda: {**_Reply().json(), "totalCount": 40}
+            return response
+
+    monkeypatch.setattr(module, "fetch_verified_cdtrf_lot", lambda trade, lot, *, session: _lot(trade, lot))
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    crawler = CdtrfSourceCrawler(RepeatingSession())
+    filters = CdtrfSyncFilters(page_size=20)
+    if use_preparation:
+        with pytest.raises(CdtrfCatalogueScanError, match="repeated every lot on page 2"):
+            crawler.prepare_catalogue(filters)
+    else:
+        first = asyncio.run(crawler.search(filters, None))
+        assert first.next_cursor is not None
+        with pytest.raises(CdtrfCatalogueScanError, match="repeated every lot on page 2"):
+            asyncio.run(crawler.search(filters, first.next_cursor))

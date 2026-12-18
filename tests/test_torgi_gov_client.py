@@ -612,7 +612,7 @@ def test_torgi_gov_reported_dates_and_nested_cadastres_use_moscow_clock() -> Non
     assert lot.auction_at == datetime(2026, 11, 19, 10, 0)
     assert lot.auction_timezone == "Europe/Moscow"
 
-    assert lot.cadastral_number == "76:23:050206:1348"
+    assert lot.cadastral_number is None
     assert lot.raw_data["cadastral_numbers"] == [
         "76:23:050206:1348",
         "76:23:050206:1382",

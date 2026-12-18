@@ -216,6 +216,11 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     return output
 
 
+def catalogue_on_hold(session) -> bool:
+    value = session.scalar(select(AppSetting.value).where(AppSetting.key == "catalogue_paused"))
+    return str(value).strip().casefold() in {"1", "true", "yes", "on"}
+
+
 def source_access_error(session, source: str) -> str | None:
     paused = session.scalar(select(AppSetting.value).where(AppSetting.key == f"source_paused:{source}"))
     if paused is None:
@@ -465,7 +470,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "evidence_kind": "parsed_exact_source_dates",
         }
     if (row.source_system == "torgi-russia.ru"
-            and detail_raw.get("detail_enrichment_version") == 7
+            and detail_raw.get("detail_enrichment_version") in (7, 8)
             and detail_raw.get("detail_identity_verified") is True
             and detail_raw.get("detail_external_id") == row.external_id
             and _torgi_russia_url_matches(detail_raw.get("torgi_russia_url"), row.external_id)):
@@ -503,7 +508,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
 
     def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200,
                  include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False,
-                 exact_torgi_russia_ids=None, **kwargs):
+                 exact_torgi_russia_ids=None, scheduled=False, **kwargs):
+        self.scheduled = scheduled
         super().__init__(session_factory, **kwargs)
         if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
@@ -531,6 +537,11 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         payload["outcomes"] = {name: counts.get(name, 0) for name in DATE_REFRESH_OUTCOMES}
         return payload
 
+    def _access_error(self, session, source):
+        if self.scheduled and catalogue_on_hold(session):
+            return "Catalogue paused; scheduled date refresh deferred"
+        return source_access_error(session, source)
+
     async def _run_active(self, run_id, specs):
         self.deadline = time.monotonic() + self.max_seconds
         if self.exact_ids is not None:
@@ -547,7 +558,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             with self.session_factory() as session:
                 rows = _candidate_rows(session, None, "torgi-russia.ru")
                 groups = pending(rows, now)
-            count = await refresh_links(self, run_id, groups, now, source_access_error)
+            count = await refresh_links(self, run_id, groups, now, self._access_error)
             if count:
                 self.field_counts["linked_timing"] += count
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
@@ -573,7 +584,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 ).order_by(SourceLot.id)).all()
             else:
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures)
-            error = source_access_error(session, spec.source_id) if ids else None
+            error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
         if error:
@@ -605,7 +616,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             # A pause, provider circuit or network hold may be activated
             # while a long wave is running. Recheck before every request.
             with self.session_factory() as session:
-                error = source_access_error(session, spec.source_id)
+                error = self._access_error(session, spec.source_id)
             if error:
                 outcomes["source_access_error"] += 1
                 result.error, result.phase = error, "access_deferred"

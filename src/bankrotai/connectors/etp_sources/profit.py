@@ -30,6 +30,7 @@ def _periods(soup, start, deadline):
     periods: list[dict[str, str | float]] = []
     previous = start
     overlap = False
+    gap = False
     for table in soup.select("table"):
         labels = [_clean(x.get_text(" ", strip=True)) for x in table.select("th")]
         if labels[:4] != ["№", "Начало периода", "Окончание периода", "Цена на периоде, руб."]:
@@ -46,6 +47,7 @@ def _periods(soup, start, deadline):
             if begin >= end or begin < start or end > deadline:
                 raise SourceSchemaError("Invalid Profit period boundaries")
             overlap |= begin < previous
+            gap |= begin > previous
             previous = end
             periods.append({"starts_at": begin.replace(tzinfo=MOSCOW).isoformat(),
                             "ends_at": end.replace(tzinfo=MOSCOW).isoformat(),
@@ -53,9 +55,9 @@ def _periods(soup, start, deadline):
                             "source_timezone": "Europe/Moscow"})
     if not periods or previous != deadline:
         raise SourceSchemaError("Missing or incomplete Profit schedule")
-    # Keep independently labelled application dates. An overlapping table
-    # cannot authorize either live pricing or automatic expiry.
-    return None if overlap else periods
+    # Keep independently labelled dates. A table with overlaps or missing
+    # coverage cannot authorize live pricing, next transitions, or expiry.
+    return (None if overlap or gap else periods), overlap, gap
 
 
 def parse_profit(profile, content, url, external_id):
@@ -85,14 +87,14 @@ def parse_profit(profile, content, url, external_id):
     if not title or status == "unknown":
         raise SourceSchemaError("Unverified Profit subject or status")
     price = _amount(fields.get("Начальная цена продажи имущества", ""))
-    periods = _periods(soup, start, deadline) if offer else None
+    periods, overlap, gap = _periods(soup, start, deadline) if offer else (None, False, False)
     active = active_schedule_period(periods, now=datetime.now(timezone.utc).replace(tzinfo=None)) if periods else None
     numbers = list(dict.fromkeys(re.findall(r"(?<![\d:])\d{2}:\d{2}:\d{6,7}:\d{1,10}\b", title)))
     return NormalizedLot(
         external_id=external_id, source="etp-profit", source_system=profile.source_id,
         title=title[:500], description=title, category=_category(kind + " " + title),
         address=extract_address(title) if len(numbers) <= 1 else None,
-        cadastral_number=numbers[0] if numbers else None, region_slug=None, region_name=None,
+        cadastral_number=numbers[0] if len(numbers) == 1 else None, region_slug=None, region_name=None,
         area=None, vin=None, start_price=price, current_price=float(active[0]) if active else None,
         auction_status=status, application_start_at=start, application_deadline=deadline, auction_at=auction,
         auction_type="public_offer" if offer else "auction", auction_timezone="Europe/Moscow",
@@ -103,6 +105,6 @@ def parse_profit(profile, content, url, external_id):
         raw_data={"detail_identity_verified": True, "detail_external_id": external_id,
                   "detail_evidence_sha256": hashlib.sha256(content).hexdigest(),
                   "cadastral_numbers": numbers, "source_status": fields["Статус торгов по лоту"],
-                  "schedule_overlap": offer and periods is None,
+                  "schedule_overlap": overlap, "schedule_gap": gap,
                   "detail_enrichment_status": "success", "detail_enrichment_version": 2,
                   "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False})

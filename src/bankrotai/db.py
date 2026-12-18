@@ -36,6 +36,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.pool import NullPool
 
 from bankrotai.core import get_settings
+from bankrotai.sale_models import Base, utc_now, naming_convention as naming_convention, SalePage as SalePage, SaleObjectWork as SaleObjectWork
 
 logger = logging.getLogger(__name__)
 
@@ -53,26 +54,6 @@ def _register_sqlite_unicode_functions(connection, _record) -> None:
 
 
 # --- Models ---
-
-# Recommended naming convention for SQLite to ensure all constraints have names
-# https://alembic.sqlalchemy.org/en/latest/batch.html#conntrol-of-naming-conventions
-naming_convention = {
-    "ix": "ix_%(column_0_label)s",
-    "uq": "uq_%(table_name)s_%(column_0_name)s",
-    "ck": "ck_%(table_name)s_%(constraint_name)s",
-    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
-    "pk": "pk_%(table_name)s",
-}
-
-
-class Base(DeclarativeBase):
-    metadata = MetaData(naming_convention=naming_convention)
-    pass
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
 
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Haversine formula to calculate distance between two points on Earth."""
@@ -795,7 +776,7 @@ def _migration_root() -> Path:
 
 
 REPO_ROOT = _migration_root()
-SCHEMA_REVISION = "60b7c8d9e0f1"
+SCHEMA_REVISION = "71c8d9e0f1a2"
 _SCHEMA_LOCK = Lock()
 DB_WRITE_LOCK = RLock()
 _SCHEMA_READY = False

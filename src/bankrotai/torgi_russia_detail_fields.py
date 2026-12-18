@@ -7,13 +7,27 @@ from bs4 import BeautifulSoup
 from bankrotai.torgi_russia_address import property_location
 
 
+def is_public_offer(*values: object) -> bool:
+    for value in values:
+        if isinstance(value, dict):
+            if is_public_offer(value.get("title"), value.get("name"), value.get("code")):
+                return True
+            continue
+        if re.search(r"публичн\w*\s+предложен|public[ _-]?offer|closepublicoffer", str(value or ""), re.I):
+            return True
+    return False
+
+
 def detail_stage_fields(data: dict) -> dict:
     value = data.get("stages")
     stages = value if isinstance(value, dict) else {}
     return {
         "application_start_at": stages.get("begin_bid_time"),
         "application_deadline": stages.get("end_bid_time"),
-        "auction_at": stages.get("begin_offer_time") or data.get("begin_offer_time"),
+        "auction_at": (
+            None if is_public_offer(data.get("trade_form"), data.get("trade_type"), data.get("trade_type_title"))
+            else stages.get("begin_offer_time") or data.get("begin_offer_time")
+        ),
         "auction_end_at": stages.get("end_offer_time"),
     }
 
@@ -31,9 +45,9 @@ def _is_auxiliary_lot_card(node) -> bool:
     return False
 
 
-def collect_primary_detail_labels(soup: BeautifulSoup) -> dict[str, str]:
-    """Read labels from the exact detail document, excluding recommendation cards."""
-    labels: dict[str, str] = {}
+def collect_primary_detail_labels(soup: BeautifulSoup) -> list[tuple[str, str]]:
+    """Keep duplicate statements, so conflicts are visible rather than overwritten."""
+    labels: list[tuple[str, str]] = []
     for row in soup.select(".lot-data__text"):
         if _is_auxiliary_lot_card(row):
             continue
@@ -52,14 +66,17 @@ def collect_primary_detail_labels(soup: BeautifulSoup) -> dict[str, str]:
             label = label.strip().casefold()
             value = value.strip()
         if label and value:
-            labels[label] = value
-    for label, value in collect_timeline_labels(soup).items():
-        labels.setdefault(label, value)
+            labels.append((label, value))
+    labels.extend(_timeline_entries(soup))
     return labels
 
 
 def collect_timeline_labels(soup: BeautifulSoup) -> dict[str, str]:
-    labels: dict[str, str] = {}
+    return dict(reversed(_timeline_entries(soup)))
+
+
+def _timeline_entries(soup: BeautifulSoup) -> list[tuple[str, str]]:
+    labels: list[tuple[str, str]] = []
     timeline_date = re.compile(
         r"^\d{2}\.\d{2}\.\d{4}\s*,?\s*\d{1,2}:\d{2}$"
     )
@@ -84,7 +101,7 @@ def collect_timeline_labels(soup: BeautifulSoup) -> dict[str, str]:
             timeline_date.fullmatch(value)
             and any(marker in label for marker in lifecycle_markers)
         ):
-            labels.setdefault(label, value)
+            labels.append((label, value))
 
     return labels
 
@@ -121,12 +138,10 @@ def parse_detail_datetime(value: str | None) -> datetime | None:
     normalized = re.sub(r"\s+[вВ]\s*", " ", normalized)
     normalized = re.sub(r"\s+", " ", normalized).strip()
 
-    for pattern in ("%d.%m.%Y %H:%M", "%d.%m.%Y"):
-        try:
-            return datetime.strptime(normalized, pattern)
-        except ValueError:
-            pass
-    return None
+    try:
+        return datetime.strptime(normalized, "%d.%m.%Y %H:%M")
+    except ValueError:
+        return None  # A date without time is not proof of a midnight deadline.
 
 
 

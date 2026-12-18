@@ -106,7 +106,7 @@ def test_source_only_sync_mode_uses_a_single_source_spec(monkeypatch) -> None:
     tasks.nationwide_lot_sync_task.run("run-123", "source:bidexpert.ru")
     assert len(captured["specs"]) == 1
     assert captured["specs"][0].source_id == "bidexpert.ru"
-    assert captured["specs"][0].reconcile_missing is True
+    assert captured["specs"][0].reconcile_missing is False
 
 
 def test_completed_ingestion_survives_map_dirty_mark_failure(monkeypatch) -> None:

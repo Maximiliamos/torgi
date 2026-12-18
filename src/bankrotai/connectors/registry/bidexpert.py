@@ -11,6 +11,7 @@ from bankrotai.scraper_contracts import BidExpertSearchFilters
 
 class BidExpertConnector(AuctionConnector):
     source_id = "bidexpert.ru"
+    safe_for_reconciliation = False
     # Exact-ID detail is available for bounded GEO recovery. Do not advertise
     # detail_enrichment until source-wide canary acceptance is complete.
     capabilities = frozenset({"search", "detail"})

@@ -194,7 +194,7 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
                "complete_source_inventory": False, "safe_for_archival": False}
         item = NormalizedLot(external_id=external_id, source="ausib", source_system="ausib.ru",
             title=subject[:500], description=own_text, category=category, region_slug=None,
-            region_name=None, address=property_address, cadastral_number=cadastres[0] if cadastres else None, vin=None, area=None,
+            region_name=None, address=property_address, cadastral_number=cadastres[0] if len(cadastres) == 1 else None, vin=None, area=None,
             start_price=price, current_price=float(active[0]) if active else None, auction_status=status,
             lot_url=detail_url(trade, number), source_url=detail_url(trade, number), detail_level="detail",
             application_start_at=start, application_deadline=deadline, auction_at=auction,

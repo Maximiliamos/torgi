@@ -310,7 +310,7 @@ def test_previous_property_policy_checkpoint_replays_the_first_slice(monkeypatch
     assert resumed.restore_resume_checkpoint(checkpoint) is None
     replayed = asyncio.run(resumed.search(filters))
     assert replayed.items[0].external_id == page.items[0].external_id
-    assert is_sale_real_estate_lot(replayed.items[0])
+    assert not is_sale_real_estate_lot(replayed.items[0])
     assert replayed.metadata["resume_checkpoint"]["version"] == full.CHECKPOINT_VERSION
 
 
@@ -457,3 +457,38 @@ def test_http_date_retry_after_reaches_source_backoff_without_truncation():
     with pytest.raises(FedresursPublicError):
         client._get("biddings")
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["PublicOffer", "ClosePublicOffer"])
+def test_scheduled_public_offer_does_not_invent_price_or_auction_clock(kind):
+    card = dict(CARD, type={"code": kind})
+    first = FedresursBiddingsConnector._normalize(GUID, {}, card, LOT)
+    assert first.current_price is None and first.auction_at is None
+    assert first.application_deadline is not None
+    assert first.raw_data["auction_at_applicable"] is False
+
+
+def test_checked_lifecycle_clocks_respect_offset_and_never_assume_midnight():
+    card = dict(CARD, applicationPeriod={
+        "startDate": "2027-01-10", "endDate": "2027-01-11T20:59:00Z",
+    }, biddingPeriod={"startDate": "2027-01-14 09:00:00+29:00"})
+    lot = FedresursBiddingsConnector._normalize(GUID, {}, card, LOT)
+    assert lot.application_start_at is None and lot.auction_at is None
+    assert lot.application_deadline.isoformat() == "2027-01-11T23:59:00"
+    card["applicationPeriod"]["startDate"] = "2027-01-12T00:00:00"
+    inverted = FedresursBiddingsConnector._normalize(GUID, {}, card, LOT)
+    assert inverted.application_start_at is inverted.application_deadline is None
+    assert len(inverted.raw_data["date_conflicts"]) == 2
+
+
+def test_boolean_price_is_not_a_ruble_and_bad_peer_does_not_stop_national_page():
+    with pytest.raises(FedresursPublicError, match="Invalid Fedresurs lot price"):
+        FedresursBiddingsConnector._normalize(GUID, {}, CARD, dict(LOT, startPrice=True))
+    value = FedresursBiddingsConnector._normalize(GUID, {}, CARD, dict(LOT, currentPrice=True))
+    assert value.current_price is None and value.raw_data["current_price_evidence"] == "invalid_lot_field"
+    conn = connector(Session(lots=[deepcopy(LOT), dict(LOT, number=2, startPrice=True)]))
+    page = asyncio.run(conn.search(FedresursBiddingsFilters(full_catalogue=True)))
+    assert {row.external_id for row in page.items} == {f"{GUID}:1", f"{OTHER_GUID}:1"}
+    assert page.metadata["quarantine_reasons"] == {"fedresurs_invalid_start_price": 2}
+    assert page.metadata["cycle_quarantined_lots"] == 2
+    assert page.metadata["archival_enabled"] is False

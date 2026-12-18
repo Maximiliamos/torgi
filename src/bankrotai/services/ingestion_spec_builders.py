@@ -14,6 +14,9 @@ from bankrotai.services.ingestion import SourceSyncSpec
 
 
 def core_source_specs() -> tuple[SourceSyncSpec, ...]:
+    # Reaching the connector's last scheduled page does not independently
+    # prove coverage for these legacy catalogues. Keep ingesting observations
+    # without using an unobserved lot as evidence for missing-lot archival.
     core_specs = (
         SourceSyncSpec(
             "torgi.gov.ru",
@@ -24,6 +27,7 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
                 page=1,
                 page_size=100,
             ),
+            reconcile_missing=False, require_source_end=True,
         ),
         SourceSyncSpec(
             "tbankrot.ru",
@@ -32,6 +36,7 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
                 page=1,
                 page_size=100,
             ),
+            reconcile_missing=False, require_source_end=True,
         ),
         SourceSyncSpec(
             "lot-online.ru",
@@ -41,6 +46,7 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
                 page=1,
                 page_size=96,
             ),
+            reconcile_missing=False, require_source_end=True,
         ),
         SourceSyncSpec(
             "torgi-russia.ru", TorgiRussiaSearchFilters(),
@@ -53,6 +59,7 @@ def core_source_specs() -> tuple[SourceSyncSpec, ...]:
         SourceSyncSpec(
             "bidexpert.ru",
             BidExpertSearchFilters(category="all", page=1),
+            reconcile_missing=False, require_source_end=True,
         ),
     )
     return core_specs

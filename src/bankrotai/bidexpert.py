@@ -14,6 +14,7 @@ from bankrotai.extractors import extract_address, extract_cadastral_numbers
 from bankrotai.logic import classify_category
 from bankrotai.regions import REGIONS_BY_CODE, region_code_from_text
 from bankrotai.scraper_contracts import BidExpertSearchFilters, parse_money
+from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.property_address_evidence import extract_asset_property_address
 
 
@@ -32,6 +33,7 @@ class BidExpertClient:
 
     def __init__(self, *, timeout: tuple[float, float] | float = (10, 45), session: requests.Session | None = None) -> None:
         self.timeout = timeout
+        self._catalogue_signatures = CataloguePageSignatures("BidExpert")
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": "BankrotAI/1.0 (+https://sterdez.online)", "Accept-Language": "ru-RU,ru;q=0.9"})
 
@@ -164,7 +166,7 @@ class BidExpertClient:
         # unrelated addresses and cadastral numbers.
         address = extract_asset_property_address(
             title=title, description=description,
-            cadastral_number=numbers[0] if numbers else None,
+            cadastral_number=numbers[0] if len(numbers) == 1 else None,
         ) or (
             " ".join(location.split()).strip(" ,.;:-") if location else None
         )
@@ -226,7 +228,7 @@ class BidExpertClient:
             region_slug=region_code,
             region_name=region_name,
             address=address,
-            cadastral_number=numbers[0] if numbers else None,
+            cadastral_number=numbers[0] if len(numbers) == 1 else None,
             vin=None,
             area=None,
             start_price=price,
@@ -268,9 +270,45 @@ class BidExpertClient:
         )
 
     def search_lots(self, filters: BidExpertSearchFilters) -> tuple[list[NormalizedLot], dict[str, Any]]:
-        response = self._get_with_retry(params=self._params(filters))
+        params = self._params(filters)
+        response = self._get_with_retry(params=params)
+        page = int(params["p"])
+        soup = BeautifulSoup(response.text, "lxml")
+        page_pairs = {
+            tuple(map(int, matched.groups())) for node in soup.select(".pages")
+            if (matched := re.fullmatch(r"Страница\s+([0-9]+)\s+из\s+([0-9]+)",
+                                        node.get_text(" ", strip=True), re.I))
+        }
+        if len(page_pairs) > 1:
+            raise RuntimeError("BidExpert contradictory catalogue pagination")
+        observed, total = next(iter(page_pairs), (None, None))
+        if observed is not None and (observed != page or total is None or (total < observed and (observed, total) != (1, 0))):
+            raise RuntimeError("BidExpert returned the wrong catalogue page")
+        ids = frozenset(
+            match[1] for node in soup.select('.bid-item a[href*="/bids/lot/?n="]')
+            if (match := re.search(r'[?&]n=([0-9]+)(?:&|$)', str(node.get("href") or "")))
+        )
+        explicit_empty = page == 1 and (
+            (observed, total) == (1, 0) or any(
+                re.fullmatch(r"(?:Лотов не найдено|По вашему запросу ничего не найдено)[.!]?",
+                             node.get_text(" ", strip=True), re.I)
+                for node in soup.select(".no-results, .no-items, .lots-empty")
+            )
+        )
+        if (not ids and not explicit_empty) or (ids and explicit_empty):
+            raise RuntimeError("BidExpert catalogue schema/empty result is unverified")
+        scope = tuple(sorted((key, value) for key, value in params.items() if key != "p"))
+        overlap = self._catalogue_signatures.observe(scope, page, ids, ids)
+        more = total is not None and page < total
         lots = self.parse_listing_html(response.text, filters=filters, endpoint=response.url)
-        return lots, {"source": "bidexpert.ru", "page": filters.page, "total_pages": self._total_pages(response.text), "has_more": filters.page < self._total_pages(response.text), "raw_endpoint": response.url}
+        return lots, {
+            "raw_ids": sorted("bidexpert:" + key for key in ids),
+            "source": "bidexpert.ru", "page": page, "total_pages": total, "has_more": more,
+            "raw_endpoint": response.url,
+            "catalogue_pagination": "unknown" if overlap else (
+                "more" if more else "terminal" if explicit_empty or total is not None else "unknown"
+            ),
+        }
 
     def parse_listing_html(self, html: str, *, filters: BidExpertSearchFilters, endpoint: str = "fixture") -> list[NormalizedLot]:
         soup = BeautifulSoup(html, "lxml")
@@ -303,14 +341,6 @@ class BidExpertClient:
             numbers = extract_cadastral_numbers(title)
             price_node = card.select_one(".start-price")
             price = parse_money(price_node.get_text(" ", strip=True) if price_node else None)
-            if price is None:
-                money = re.search(
-                    r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|"
-                    r"\d{4,14}(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:\.|лей)?)",
-                    text,
-                    re.IGNORECASE,
-                )
-                price = parse_money(money.group(0)) if money else None
             deadline_node = card.select_one(".application-submit-end span")
             deadline = self._parse_moscow_datetime(deadline_node.get_text(" ", strip=True) if deadline_node else "")
             address = extract_address(title)
@@ -329,7 +359,7 @@ class BidExpertClient:
                 title=title[:500], description=title[:5000], category=classify_category(title, title),
                 region_slug=region_code, region_name=region_name,
                 address=address,
-                cadastral_number=numbers[0] if numbers else None, vin=None, area=None,
+                cadastral_number=numbers[0] if len(numbers) == 1 else None, vin=None, area=None,
                 start_price=price, current_price=None,
                 auction_status="active", lot_url=href, source_url=href, detail_level="search",
                 raw_data={"cadastral_numbers": numbers, "region_code": region_code, "application_deadline": deadline.isoformat() if deadline else None, "raw_endpoint": endpoint, "source_category": filters.category},
@@ -344,7 +374,11 @@ class BidExpertClient:
 
     @staticmethod
     def _parse_moscow_datetime(value: str) -> datetime | None:
-        match = re.search(r"(\d{2})-(\d{2})-(\d{4}),\s*(\d{2}):(\d{2})", value)
+        match = re.search(r"\b(\d{1,2})([-.])(\d{1,2})\2(\d{4})\s*,?\s*(\d{1,2}):(\d{2})\b", value)
         if not match:
             return None
-        return datetime(int(match.group(3)), int(match.group(2)), int(match.group(1)), int(match.group(4)), int(match.group(5)))
+        day, _, month, year, hour, minute = match.groups()
+        try:
+            return datetime(int(year), int(month), int(day), int(hour), int(minute))
+        except ValueError:
+            return None

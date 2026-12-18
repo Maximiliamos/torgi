@@ -13,7 +13,7 @@ def final_geo_result_allowed(lot, result):
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
-    from bankrotai.geo import validate_geocoding_result
+    from bankrotai.geo import single_cadastral_identity, validate_geocoding_result
 
     if result.source == "photon_locality":
         from sqlalchemy.orm import object_session
@@ -22,11 +22,12 @@ def final_geo_result_allowed(lot, result):
         session = object_session(lot)
         if session is None or not can_save_center(session, lot, result):
             return False
-    cadastre = lot.cadastral_number
-    if result.cadastral_number and result.cadastral_number in (lot.cadastral_numbers or []):
-        cadastre = result.cadastral_number
-    valid, reason = validate_geocoding_result(result, cadastral_number=cadastre,
-        address=lot.address, region_name=lot.region_name, region_code=lot.region_code)
+    cadastre, identity_error = single_cadastral_identity(lot.cadastral_number, lot.cadastral_numbers)
+    if identity_error:
+        valid, reason = False, identity_error
+    else:
+        valid, reason = validate_geocoding_result(result, cadastral_number=cadastre,
+            address=lot.address, region_name=lot.region_name, region_code=lot.region_code)
     if not valid:
         lot.needs_geo_check = True
         result.attempts = list(result.attempts or []) + [
@@ -41,10 +42,13 @@ def _same_inputs(lot, item, expected_key):
     current = GeoWorkItem(
         lot.id, lot.cadastral_number, lot.cadastral_numbers, lot.address,
         lot.title, lot.description, lot.region_name, lot.region_code,
+        source_system=lot.source_system, external_id=lot.external_id,
     )
     return (
         lot.id == item.lot_id and not lot.is_archived
-        and lot.duplicate_of_id is None and _work_key(current) == expected_key
+        and lot.duplicate_of_id is None
+        and (lot.source_system, lot.external_id) == (item.source_system, item.external_id)
+        and _work_key(current) == expected_key
     )
 
 

@@ -81,7 +81,7 @@ class FakeConnector(AuctionConnector):
         index = int(cursor or "1") - 1
         items = self.pages[index] if index < len(self.pages) else []
         next_cursor = str(index + 2) if index + 1 < len(self.pages) else None
-        return ConnectorPage(items=items, next_cursor=next_cursor)
+        return ConnectorPage(items=items, next_cursor=next_cursor, metadata={"catalogue_pagination": "more" if next_cursor else "terminal"})
 
 
 @pytest.fixture
@@ -1095,11 +1095,12 @@ def test_fast_source_specs_are_bounded_and_gis_uses_overlap_date() -> None:
     assert specs[0].filters.publish_date_from == "2026-08-22"
 
 
-def test_source_full_specs_preserve_complete_reconciliation() -> None:
+def test_source_full_specs_walk_bidexpert_without_missing_reconciliation() -> None:
     specs = source_full_specs("bidexpert.ru")
     assert len(specs) == 1
     assert specs[0].source_id == "bidexpert.ru"
-    assert specs[0].reconcile_missing is True
+    assert specs[0].reconcile_missing is False
+    assert specs[0].require_source_end is True
     assert specs[0].max_batches is None
 
 
@@ -2094,7 +2095,7 @@ def test_fedresurs_public_asset_region_reaches_both_database_projections(session
 
 
 
-def test_fedresurs_imports_property_shares_and_heritage_but_not_lease(sessions, monkeypatch):
+def test_fedresurs_excludes_property_shares_heritage_and_lease(sessions, monkeypatch):
     from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
     from bankrotai.services.fedresurs_access import APPROVAL_ENV
 
@@ -2106,14 +2107,15 @@ def test_fedresurs_imports_property_shares_and_heritage_but_not_lease(sessions, 
         "Доля 1/2 в квартире, Ярославская область",
         "Здание — объект культурного наследия, Ярославская область",
         "Право аренды земельного участка, Ярославская область",
+        "Квартира целиком, Ярославская область",
     ), 1)]
     service = NationwideIngestionService(sessions, connector_factory=lambda _: FakeConnector([incoming]))
     run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
     result = asyncio.run(service.run(run_id, (SourceSyncSpec("fedresurs.ru", {}, reconcile_missing=False),)))
     assert result["status"] == "success"
     with sessions() as session:
-        assert {row.external_id for row in session.scalars(select(SourceLot))} == {incoming[0].external_id, incoming[1].external_id}
-        assert {row.external_id for row in session.scalars(select(ProcessedLot))} == {incoming[0].external_id, incoming[1].external_id}
+        assert {row.external_id for row in session.scalars(select(SourceLot))} == {incoming[3].external_id}
+        assert {row.external_id for row in session.scalars(select(ProcessedLot))} == {incoming[3].external_id}
 @pytest.mark.parametrize('batch_writer', [True, False])
 def test_failed_etp_detail_cannot_create_or_overwrite_lot_facts(sessions, batch_writer):
     sid = 'vertrades.ru'
@@ -2205,3 +2207,48 @@ def test_isolated_bad_detail_allows_next_page_only_for_content_errors(sessions, 
         assert list(session.scalars(select(SourceLot.external_id))) == (
             [items[1].external_id] if expected == "partial" else []
         )
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_journal_commit_exclusions_and_shadow_queue(sessions, batch, monkeypatch):
+    monkeypatch.setattr("bankrotai.services.ingestion.trusted_utc_now", utc_now)
+    from bankrotai.db import SalePage, SaleObjectWork
+    from bankrotai.services.sale_audit import survey, snapshot_pairs, seed_history
+    from bankrotai.services import sale_resolution
+    from bankrotai.connectors.registry import connector_registry
+    service = NationwideIngestionService(sessions, use_gis_batch_persistence=batch)
+    a, b, c = lot("all"), lot("partial"), lot("heritage")
+    b.title = "Доля 1/2 в квартире"
+    c.title = "Здание — объект культурного наследия"
+    a.source_system = b.source_system = c.source_system = "bidexpert.ru"
+    a.raw_data = {"cadastral_numbers": ["76:23:010101:1", "76:23:010101:2"]}
+    a.cadastral_number = None
+    a.application_start_at = datetime(2027, 1, 2)
+    a.application_deadline = datetime(2027, 1, 3)
+    a.auction_at = datetime(2027, 1, 4)
+    service.connector_factory = lambda _: FakeConnector([[a, b, c]])
+    for _ in range(2):
+        run_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+        result = asyncio.run(service.run(run_id, (SourceSyncSpec("bidexpert.ru", {}, reconcile_missing=False),)))
+        assert result["status"] == "success", result
+    with sessions() as session:
+        pages = list(session.scalars(select(SalePage)))
+        assert len(pages) == 2
+        assert pages[0].evidence["counts"] == {"accepted": 1, "excluded_share_or_heritage": 2}
+        assert len(list(session.scalars(select(SaleObjectWork)))) == 1
+        assert len(list(snapshot_pairs(session, a.source_system))) == 2
+        assert survey(session)["sources"][a.source_system]["counters"]["objects"] == 2
+        session.delete(session.scalar(select(SaleObjectWork)))
+        session.commit()
+        assert seed_history(session, a.source_system, 1) == 1
+        session.commit()
+    monkeypatch.setattr(sale_resolution, "source_access_error", lambda *args: None)
+    monkeypatch.setattr(sale_resolution, "is_geocoding_paused", lambda session: False)
+    monkeypatch.setattr(connector_registry, "create", lambda source: object())
+    monkeypatch.setattr(sale_resolution, "locate", lambda asset, facts:
+                        {"state": "matched_number", "point": [57.65, 39.83]})
+    assert asyncio.run(sale_resolution.run_shadow(sessions, a.source_system, 2)) == {"continue": 1}
+    assert asyncio.run(sale_resolution.run_shadow(sessions, a.source_system, 2)) == {"matched": 1}
+    with sessions() as session:
+        assert session.scalar(select(ProcessedLot)).current_geo_lat is None
+        assert session.scalar(select(SaleObjectWork)).state == "matched"

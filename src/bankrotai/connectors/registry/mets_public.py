@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from bankrotai.connectors.registry.mets_sync import MetsSourceCrawler
 
 BASE = "https://m-ets.ru"
+METS_AUCTION_DATES_CONTRACT_VERSION = 2
 # Official public detail mirror: allow a single exact-identity HTTPS hop only.
 # The source/system identifier and normalized canonical URL remain m-ets.ru.
 DETAIL_MIRROR = "https://meetings.m-ets.ru"
@@ -612,7 +613,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             "complete_search_pagination": False,
             "detail_html_truncated": truncated_detail,
             "detail_procedure_scope_complete": complete_procedure,
-            "auction_dates_contract_version": 2,
+            "auction_dates_contract_version": METS_AUCTION_DATES_CONTRACT_VERSION,
         },
         application_start_at=application_start,
         application_deadline=deadline,

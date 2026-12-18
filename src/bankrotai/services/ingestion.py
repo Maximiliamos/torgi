@@ -28,12 +28,9 @@ from bankrotai.logic import (
     persist_lot,
     reconcile_cross_source_duplicates,
 )
-from bankrotai.scraper_contracts import (
-    LotOnlineSearchFilters, TBankrotSearchFilters, TorgiGovSearchFilters,
-)
-from bankrotai.scrapers import (
-    LotOnlineClient, TBankrotClient, TorgiGovClient, is_sale_real_estate_lot,
-)
+from bankrotai.services.sale_evidence import Walk, record_page, candidate_for_detail
+from bankrotai.services.regional_specs import regional_source_specs as regional_source_specs
+from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
 from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
@@ -86,47 +83,6 @@ def source_full_specs(source_id: str) -> tuple[SourceSyncSpec, ...]:
     return operator_source_full_specs(source_id, default_source_specs())
 
 
-def regional_source_specs(
-    *,
-    region_code: str,
-    region_name: str,
-) -> tuple[SourceSyncSpec, ...]:
-    """Build a complete regional pilot without reconciling other regions."""
-    return (
-        SourceSyncSpec(
-            "torgi.gov.ru",
-            TorgiGovSearchFilters(
-                type_transaction="SALE",
-                category_code=TorgiGovClient.REAL_ESTATE_ROOT_CATEGORY_CODES,
-                lot_status=TorgiGovClient.DEFAULT_LOT_STATUS,
-                subject_rf=region_code,
-                page=1,
-                page_size=100,
-            ),
-            archive_region_code=region_code,
-        ),
-        SourceSyncSpec(
-            "tbankrot.ru",
-            TBankrotSearchFilters(
-                category_codes=TBankrotClient.REAL_ESTATE_CATEGORY_CODES,
-                region=TBankrotClient.normalize_region_filter(region_code),
-                page=1,
-                page_size=100,
-            ),
-            archive_region_code=region_code,
-        ),
-        SourceSyncSpec(
-            "lot-online.ru",
-            LotOnlineSearchFilters(
-                category_id=LotOnlineClient.DEFAULT_CATEGORY_ID,
-                region_feature=region_name,
-                archive_mode="false",
-                page=1,
-                page_size=96,
-            ),
-            archive_region_code=region_code,
-        ),
-    )
 
 
 class SyncAlreadyRunningError(RuntimeError):
@@ -383,6 +339,11 @@ class NationwideIngestionService:
 
     async def _sync_source(self, run_id: str, spec: SourceSyncSpec) -> SourceSyncResult:
         result = SourceSyncResult(source_system=spec.source_id)
+        result.full_walk_requested = bool(
+            spec.require_source_end and not spec.archive_region_code
+            and spec.max_detail_attempts_per_page is None
+            and any(s.source_id == spec.source_id and s.filters == spec.filters for s in default_source_specs())
+        )
         started = utc_now()
         wall_started = time.perf_counter()
         active_baseline = self._active_source_count(spec.source_id, region_code=spec.archive_region_code)
@@ -409,11 +370,17 @@ class NationwideIngestionService:
             if spec.reconcile_missing and not connector.safe_for_reconciliation:
                 raise ConnectorCapabilityError(f"{spec.source_id}: missing-lot reconciliation is forbidden")
             page_limit = min(self.max_pages_per_source, spec.max_batches or self.max_pages_per_source)
+            source_cycle_quarantined = 0
+            catalogue_unproven = False
+            walk = Walk(spec.source_id)
             for _page_number in range(1, page_limit + 1):
                 page = await self._await_with_lease_heartbeat(
                     run_id,
                     connector.search(spec.filters, cursor),
                 )
+                result.page_evidence = walk.page(cursor, page)
+                if spec.require_source_end and result.page_evidence["pagination"] == "unknown":
+                    catalogue_unproven = True
                 pages_fetched = max(1, int(page.metadata.get("pages_fetched") or 1))
                 result.pages_scanned += pages_fetched
                 result.current_category = page.metadata.get("current_category") or page.metadata.get(
@@ -426,6 +393,7 @@ class NationwideIngestionService:
                 if page.metadata.get("progress_total") is not None:
                     result.progress_total = int(page.metadata["progress_total"])
                 apply_page_metadata(result, page.metadata, page.next_cursor)
+                catalogue_unproven = catalogue_unproven or page.metadata.get("catalogue_pagination") == "unknown"
                 if self.profile_timings:
                     for key, value in page.metadata.get("timings", {}).items():
                         if isinstance(value, (int, float)):
@@ -444,6 +412,8 @@ class NationwideIngestionService:
                     group = str(category_group)
                     result.category_pages[group] = result.category_pages.get(group, 0) + 1
                 merge_page_quarantine(result, page.metadata)
+                if spec.source_id == "fedresurs.ru":
+                    source_cycle_quarantined = int(page.metadata.get("cycle_quarantined_lots") or 0)
                 mark_reused_rows(self.session_factory, run_id, result, page.metadata)
                 await self._persist_page(
                     run_id, result, page.items, connector=connector,
@@ -464,20 +434,30 @@ class NationwideIngestionService:
                     self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
                     return result
                 if page.next_cursor is None:
-                    result.catalogue_end_reached = True
+                    result.catalogue_end_reached = not catalogue_unproven
                     result.resume_cursor = None
                     result.connector_checkpoint = None
                     break
                 cursor = page.next_cursor
+            if catalogue_unproven:
+                result.complete_source_run = False
+                result.status = "partial"
+                result.phase = "catalogue_end_unproven"
+                result.error = "catalogue terminal evidence missing; archival forbidden"
+                result.elapsed_seconds = time.perf_counter() - wall_started
+                self._upsert_source_run(run_id, result, started_at=started, finished_at=utc_now())
+                self._record_source_resilience_outcome(result)
+                return result
             if not spec.reconcile_missing:
                 result.complete_source_run = False
                 if spec.require_source_end and not result.catalogue_end_reached:
                     raise RuntimeError("operator source page limit exhausted before last page")
-                if result.quarantined_records:
+                quarantined = max(result.quarantined_records, source_cycle_quarantined)
+                if quarantined:
                     result.status = "partial"
                     result.phase = "complete_with_quarantine"
                     result.error = (
-                        f"source completed with {result.quarantined_records} "
+                        f"source completed with {quarantined} "
                         "quarantined malformed record(s); archival forbidden"
                     )
                 else:
@@ -665,6 +645,7 @@ class NationwideIngestionService:
         max_detail_attempts_per_page: int | None = None,
     ) -> None:
         batch_started = time.perf_counter()
+        previous_ids = {getattr(item, "external_id", None) for item in lots if getattr(item, "external_id", None) in result.seen_external_ids}
         if max_detail_attempts_per_page is not None and not (
             type(max_detail_attempts_per_page) is int
             and 1 <= max_detail_attempts_per_page <= 5
@@ -690,7 +671,7 @@ class NationwideIngestionService:
                     result.items_seen += 1
                     result.seen_external_ids.add(lot.external_id)
                 continue
-            if not is_sale_real_estate_lot(lot):
+            if not is_sale_real_estate_lot(lot) and not (connector and "detail_enrichment" in connector.capabilities and candidate_for_detail(lot)):
                 observe_rejection(result, lot.external_id)
                 continue
             if result.source_system == "nistp.ru" and not catalogue_row_eligible_for_detail(lot):
@@ -750,6 +731,7 @@ class NationwideIngestionService:
                         if getattr(getattr(exc, "response", None), "status_code", None) in {401, 403, 429}:
                             provider_refused.set()
                         if quarantine_detail_error(result, lot, exc):
+                            current_raw["detail_enrichment_quarantined"] = True
                             lot.raw_data = current_raw
                             return
                         if result.source_system != "nistp.ru" or not isinstance(exc, ValueError):
@@ -791,6 +773,7 @@ class NationwideIngestionService:
             if self.profile_timings:
                 event.listen(bind, "before_cursor_execute", count_statement)
             accepted = resolve_mets_alias_lots(session, accepted)
+            record_page(session, run_id, result, accepted, excluded, normalized_lots, previous_ids)
             if not self.use_gis_batch_persistence:
                 self._persist_page_legacy(session, run_id, result, accepted)
                 commit_started = time.perf_counter()

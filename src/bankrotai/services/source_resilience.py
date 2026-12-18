@@ -107,6 +107,15 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    # These diagnostics may contain a requested page such as 429. That
+    # number is not an HTTP response or a reason to open a provider circuit.
+    if any(marker in message for marker in (
+        "catalogue terminal evidence missing", "contradictory catalogue pagination",
+        "catalogue schema is unverified", "catalogue schema/empty result is unverified",
+        "empty catalogue page contradicts provider count", "repeated catalogue page",
+        "returned the wrong catalogue page", "gis returned the wrong page for category",
+    )):
+        return SourceFailureClassification("parser_contract", False, True, raw[:1000])
     if (
         "automatic bulk access not approved" in message
         or "provider refused access; renewed operator approval required" in message

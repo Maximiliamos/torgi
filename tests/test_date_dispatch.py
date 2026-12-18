@@ -123,3 +123,16 @@ def test_closures_allow_publication_before_next_wave(monkeypatch):
             assert result["continuation_task_id"] == task.apply_async.return_value.id
         else:
             task.apply_async.assert_not_called()
+
+
+def test_catalogue_pause_blocks_scheduled_date_requests_including_continuations():
+    from bankrotai.db import AppSetting
+    factory = sessions()
+    service = dispatch.MapAuctionDateRefresh(factory, scheduled=True)
+    with factory() as session:
+        assert dispatch.scheduled_plan(session, now=utc_now()) == (True, None)
+        session.add(AppSetting(key="catalogue_paused", value="true"))
+        session.commit()
+        assert dispatch.scheduled_plan(session, now=utc_now()) == (False, None)
+        assert dispatch.scheduled_plan(session, now=utc_now(), parent_run_id="prior") == (False, None)
+        assert "paused" in service._access_error(session, "torgi-russia.ru")
