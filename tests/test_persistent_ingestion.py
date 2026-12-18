@@ -922,7 +922,7 @@ def test_public_offer_is_not_archived_at_intermediate_stage_boundary(sessions) -
         assert row is not None and row.is_active is True and row.is_archived is False
 
 
-def test_public_offer_archives_only_after_final_schedule_period(sessions) -> None:
+def test_elapsed_public_offer_schedule_requires_terminal_source_status(sessions) -> None:
     now = datetime(2026, 9, 29, 12, 0)
     with sessions() as session:
         processed = ProcessedLot(
@@ -976,11 +976,17 @@ def test_public_offer_archives_only_after_final_schedule_period(sessions) -> Non
         assert row is not None and row.is_active
         row.public_offer_schedule = complete
         session.commit()
+    assert service._expire_elapsed_auctions(now=now) == 0
+    with sessions() as session:
+        row = session.scalar(select(SourceLot))
+        assert row is not None and row.is_active and not row.is_archived
+        row.source_status = "closed"
+        session.commit()
     assert service._expire_elapsed_auctions(now=now) == 1
     with sessions() as session:
         row = session.scalar(select(SourceLot))
         assert row is not None and row.is_archived is True
-        assert row.archive_reason == "public_offer_schedule_ended"
+        assert row.archive_reason == "explicit_source_status_closed"
 
 
 def test_source_fingerprint_detects_schedule_and_gallery_changes() -> None:
@@ -2252,3 +2258,50 @@ def test_journal_commit_exclusions_and_shadow_queue(sessions, batch, monkeypatch
     with sessions() as session:
         assert session.scalar(select(ProcessedLot)).current_geo_lat is None
         assert session.scalar(select(SaleObjectWork)).state == "matched"
+
+
+def test_exact_torgi_russia_refusal_does_not_persist_tentative_page_or_stop_other_source(sessions, monkeypatch):
+    from dataclasses import replace
+    import requests
+    from bankrotai.services.source_resilience import source_circuit_blocks
+    from bankrotai.services.torgi_russia_access import APPROVAL_ENV, SOURCE, TorgiRussiaAccessRefused
+
+    monkeypatch.delenv(APPROVAL_ENV, raising=False)
+    original = replace(lot("torgi-russia:1"), source_system=SOURCE, source="torgi-russia")
+    with sessions() as session:
+        persist_lot(session, original)
+        session.commit()
+    calls = []
+
+    class Refusing(FakeConnector):
+        source_id = SOURCE
+        capabilities = frozenset({"search", "detail_enrichment"})
+        detail_enrichment_version = 1
+
+        async def search(self, filters, cursor=None):
+            calls.append("catalogue")
+            return await super().search(filters, cursor)
+
+        async def enrich_lot(self, item):
+            calls.append("detail")
+            answer = requests.Response()
+            answer.status_code = 403
+            raise TorgiRussiaAccessRefused(answer)
+
+    refuser = Refusing([[replace(original, auction_status="closed", start_price=333_000)]])
+    peer = FakeConnector([[lot("peer")]])
+    service = NationwideIngestionService(sessions, connector_factory=lambda source: refuser if source == SOURCE else peer)
+    russia = SourceSyncSpec(SOURCE, {}, reconcile_missing=False)
+    other = SourceSyncSpec("test-source", {}, reconcile_missing=False)
+    first_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=2)
+    first = asyncio.run(service.run(first_id, (russia, other)))
+    outcomes = {entry["source_system"]: entry for entry in first["sources"]}
+    assert outcomes[SOURCE]["status"] == "failed" and outcomes["test-source"]["status"] == "success"
+    with sessions() as session:
+        still = session.scalar(select(ProcessedLot).where(ProcessedLot.external_id == original.external_id))
+        assert still.auction_status == "active" and not still.is_archived
+        assert still.start_price == original.start_price
+        assert source_circuit_blocks(session, SOURCE)
+    second_id = service.create_run(triggered_by=None, trigger_type="test", total_sources=1)
+    asyncio.run(service.run(second_id, (russia,)))
+    assert calls == ["catalogue", "detail"]

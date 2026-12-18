@@ -231,6 +231,7 @@ def mutable_raw_evidence(raw: dict[str, Any]) -> tuple[Any, ...]:
         "next_interval_price",
         "next_price_reduction_at",
         "minimal_blocks",
+        "catalogue_date_evidence",
         "dates",
     )
     return tuple((key, raw.get(key)) for key in keys if key in raw)

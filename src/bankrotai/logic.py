@@ -147,25 +147,37 @@ def _titles_identify_same_lot(left: str | None, right: str | None) -> bool:
     return score >= 0.92
 
 
-def _same_published_sale_url(left: Any, right: Any) -> bool:
-    """Require exactly the same lot-specific publication URL, not asset similarity."""
+def _published_sale_url(lot: Any) -> tuple[str, int, str, str, str] | None:
+    """Canonical lot-specific URL proof; never use a general catalogue page."""
     from urllib.parse import urlsplit
 
-    def published_url(lot: Any) -> tuple[str, str, str] | None:
-        for raw in (getattr(lot, "lot_url", None), getattr(lot, "source_url", None)):
-            if not isinstance(raw, str) or not raw.strip():
+    for raw in (getattr(lot, "lot_url", None), getattr(lot, "source_url", None)):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        url = raw.strip()
+        if re.search(r"\s", url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username is not None or parsed.password is not None):
                 continue
-            parsed = urlsplit(raw.strip())
-            if parsed.scheme != "https" or not parsed.hostname:
-                continue
-            path = parsed.path.rstrip("/")
-            # Never use a generic catalogue/homepage as proof of sale identity.
-            if len(path.strip("/")) < 8:
-                continue
-            return (parsed.hostname.lower(), path, parsed.query)
-        return None
+            port = parsed.port if parsed.port is not None else 443
+        except ValueError:
+            continue
+        path = parsed.path.rstrip("/")
+        # Generic paths such as /catalog/real-estate are not publication
+        # IDs. Query-only schemes need source-specific identity evidence.
+        if not re.search(r"[0-9]", path.rsplit("/", 1)[-1]):
+            continue
+        # Some platforms use a fragment to select the lot within a sale.
+        # Never discard that evidence or equate separate endpoints/ports.
+        return (parsed.hostname.lower(), port, path, parsed.query, parsed.fragment)
+    return None
 
-    one, two = published_url(left), published_url(right)
+
+def _same_published_sale_url(left: Any, right: Any) -> bool:
+    one, two = _published_sale_url(left), _published_sale_url(right)
     return one is not None and one == two
 
 
@@ -176,9 +188,10 @@ def _same_cross_source_lot(existing: ProcessedLot, normalized: NormalizedLot) ->
     # identify an ASSET, not the same sale. Only matching original lot URLs
     # together with cadastral evidence qualify for automatic cross-source merge.
     # Other pairs require reviewed manual merge, preserving provenance.
-    if not (_processed_lot_cadastral_numbers(existing) & _normalized_lot_cadastral_numbers(normalized)):
-        return False
-    return _same_published_sale_url(existing, normalized)
+    existing_assets = _processed_lot_cadastral_numbers(existing)
+    incoming_assets = _normalized_lot_cadastral_numbers(normalized)
+    return bool(existing_assets and existing_assets == incoming_assets
+                and _same_published_sale_url(existing, normalized))
 
 
 def _find_cross_source_processed_lot(session: Session, normalized: NormalizedLot) -> ProcessedLot | None:
@@ -369,7 +382,16 @@ def _sync_source_lot(
     source_lot.platform_name = normalized.platform_name or _raw_value(raw, "etp", "platform_name", "trade_place")
     source_lot.platform_code = normalized.platform_code or _raw_value(raw, "etp_code", "platform_code")
     source_lot.procedure_number = normalized.procedure_number or _raw_value(raw, "procedure_number", "trade_number")
-    source_lot.notice_number = normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber")
+    from bankrotai.services.bidexpert_gis_evidence import preserve_bidexpert_notice
+    if normalized.source_system == "bidexpert.ru":
+        from bankrotai.services.source_verification_metadata import preserve_verification_metadata
+        source_lot.notice_number = preserve_bidexpert_notice(
+            normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber"),
+            preserve_verification_metadata(raw, source_lot.raw_data),
+            normalized.source_system, normalized.external_id, source_lot,
+        )
+    else:
+        source_lot.notice_number = normalized.notice_number or _raw_value(raw, "notice_number", "noticeNumber")
     source_lot.efresb_message_number = normalized.efresb_message_number or _raw_value(
         raw, "efresb_message_number", "fedresurs_message_number"
     )
@@ -889,9 +911,9 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
 def _same_processed_cross_source_lot(left: ProcessedLot, right: ProcessedLot) -> bool:
     if (left.source_system or "").casefold() == (right.source_system or "").casefold():
         return False
-    return bool(
-        _processed_lot_cadastral_numbers(left) & _processed_lot_cadastral_numbers(right)
-    ) and _same_published_sale_url(left, right)
+    left_assets = _processed_lot_cadastral_numbers(left)
+    right_assets = _processed_lot_cadastral_numbers(right)
+    return bool(left_assets and left_assets == right_assets and _same_published_sale_url(left, right))
 
 
 def reconcile_cross_source_duplicates(session: Session) -> int:

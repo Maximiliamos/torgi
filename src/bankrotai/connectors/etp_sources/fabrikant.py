@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from bankrotai.connectors.etp_sources.common import (
     EtpSearchFilters,
     HtmlEtpConnector,
+    SourceAccessError,
     SourceSchemaError,
     _safe_provider_url,
 )
@@ -43,7 +44,9 @@ _RUBLE_RE = r"(?:(?:российск\w*\s+)?рубл\w*\s*\(RUB\)|₽|руб(?:\
 
 _STATUS_RE = re.compile(
     r"лот\s*№\s*\d+\s*\.?.{0,1200}?\s+-\s+"
-    r"(ожидается\s+начало\s+при[её]ма\s+заявок|при[её]м\s+заявок(?:\s+(?:заверш[её]н|окончен))?|закончено(?:\s*\([^)]*\))*|"
+    r"(ожидается\s+начало\s+(?:при[её]ма\s+заявок|нового\s+этапа)|при[её]м\s+заявок"
+    r"(?:\s*\(?(?:заверш[её]н\w*|окончен\w*|закрыт\w*|приостановлен\w*)\)?)?|"
+    r"закончено(?:\s*\([^)]*\))*|"
     r"отказ\s+организатора(?:\s*\([^)]*\))*|"
     r"приостановлено|рассмотрение\s+заявок(?:\s+и\s+подведение\s+итогов)?)",
     re.I,
@@ -337,12 +340,23 @@ def _label_segment(text: str, label: str, stops: tuple[str, ...], limit: int = 8
     return value or None
 
 
+def _before_offer_schedule(text: str) -> str:
+    # Per-stage prices are not the aggregate lot's price, even in an offer
+    # that currently has only one published stage.
+    marker = re.search(
+        r"\b(?:этап\s+понижения|дата\s+(?:начала|завершения)\s+этапа\s+при[её]ма\s+заявок)",
+        text, re.I,
+    )
+    return text[:marker.start()] if marker else text
+
+
 def fabrikant_initial_money(text: str) -> float | None:
     """Read only an explicitly labelled lot initial price.
 
     Deposits, auction steps and public-offer stage values are never used as
     fallback initial prices.
     """
+    text = _before_offer_schedule(text)
     preferred = re.search(
         r"(?:начальная\s+цена\s+(?:предмета\s+договора|договора)|"
         r"начальная\s+цена\s+лота)"
@@ -357,12 +371,11 @@ def fabrikant_initial_money(text: str) -> float | None:
     # Some bankruptcy templates label the top-level field simply
     # "Начальная цена". Use it only when it occurs before an explicit public-
     # offer schedule and can be tied to a RUB currency marker.
-    prefix = text.split("Этап понижения", 1)[0]
     matches = list(re.finditer(
         r"начальная\s+цена\b"
         r"(?:(?!размер\s+задатка|шаг\s+аукциона).){0,160}?"
         + _NUMBER_RE + r"\s*" + _RUBLE_RE,
-        prefix,
+        text,
         re.I,
     ))
     if len(matches) == 1:
@@ -375,7 +388,7 @@ def fabrikant_current_money(text: str) -> float | None:
         r"текущая\s+цена\b"
         r"(?:(?!размер\s+задатка|шаг\s+аукциона).){0,120}?"
         + _NUMBER_RE + r"\s*" + _RUBLE_RE,
-        text,
+        _before_offer_schedule(text),
         re.I,
     )
     return _money_number(match.group(1)) if match else None
@@ -389,12 +402,12 @@ def fabrikant_status(text: str) -> tuple[str, str | None]:
     lowered = raw.lower()
     if "ожидается начало" in lowered:
         return "scheduled", raw
-    if "завершен" in lowered or "завершён" in lowered or "окончен" in lowered:
+    if "приостанов" in lowered:
+        return "paused", raw
+    if any(marker in lowered for marker in ("завершен", "завершён", "окончен", "закрыт")):
         return "unknown", raw
     if re.search(r"при[её]м\s+заявок", lowered):
         return "active", raw
-    if "приостанов" in lowered:
-        return "paused", raw
     if "закончено" in lowered or "отказ организатора" in lowered:
         return "closed", raw
     # "Рассмотрение заявок" means application intake ended, but does not by
@@ -404,19 +417,18 @@ def fabrikant_status(text: str) -> tuple[str, str | None]:
 
 def _parse_date_after(text: str, label: str) -> datetime | None:
     match = re.search(
-        label + r"[^\d]{0,80}(\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2})?)",
+        label + r"\s*[:–—-]?\s*(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?)(?![\d:])",
         text,
         re.I,
     )
     if not match:
         return None
-    raw = match.group(1)
-    for fmt in ("%d.%m.%Y %H:%M", "%d.%m.%Y"):
-        try:
-            return datetime.strptime(raw, fmt)
-        except ValueError:
-            pass
-    return None
+    try:
+        value = _clean(match[1])
+        fmt = "%d.%m.%Y %H:%M:%S" if value.count(":") == 2 else "%d.%m.%Y %H:%M"
+        return datetime.strptime(value, fmt)
+    except ValueError:
+        return None
 
 
 def _stage_window(text: str) -> tuple[datetime | None, datetime | None]:
@@ -716,6 +728,84 @@ class FabrikantConnector(HtmlEtpConnector):
             )
         except FabrikantContractError as exc:
             raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+
+    async def audit_sample(
+        self, *, detail: bool = True, before_request: Callable[[], None] | None = None,
+    ) -> ConnectorPage:
+        """Resolve one scoped lot with 1 catalogue, ≤1 procedure and ≤1 detail GET."""
+        if self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason)
+
+        def once(url: str):
+            # Production search may retry and walk procedure pagination; an
+            # observation with a hard request ceiling must do neither.
+            checked_url = _safe_provider_url(self.profile, url)
+            if before_request is not None:
+                before_request()
+            return self._check_response(self.session.get(
+                checked_url, timeout=self.timeout, allow_redirects=False,
+            ))
+
+        def run() -> ConnectorPage:
+            response = once(self.profile.listing_url)
+            base_url = response.url or self.profile.listing_url
+            try:
+                contract = parse_catalogue_page(response.content, base_url=base_url, page=1)
+            except FabrikantContractError as exc:
+                raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+            direct = lot_urls(response.content, base_url=base_url)
+            if not direct and not contract.procedure_urls:
+                raise SourceSchemaError("fabrikant.ru: no scoped candidate in audit catalogue")
+            request_count = 1
+            lots = []
+            procedure = None
+            expected_id = None
+            choices = direct
+            if detail:
+                if not choices:
+                    procedure = contract.procedure_urls[0]
+                    parent = PROCEDURE_PATH_RE.search(urlparse(procedure).path)
+                    if parent is None:
+                        raise SourceSchemaError("fabrikant.ru: no selected procedure identity")
+                    request_count += 1
+                    procedure_response = once(procedure)
+                    choices = [
+                        url for url in lot_urls(procedure_response.content, base_url=procedure)
+                        if (identity := lot_identity(url)) is not None and identity[0] == parent[1]
+                    ]
+                if choices:
+                    url = choices[0]
+                    expected_id = external_id_from_lot_url(url)
+                    if expected_id is None:
+                        raise SourceSchemaError("fabrikant.ru: no scoped detail identity")
+                    request_count += 1
+                    response_detail = once(url)
+                    if response_detail.url != url:
+                        raise SourceSchemaError("fabrikant.ru: audit detail response URL changed")
+                    try:
+                        candidate = parse_detail_lot(
+                            self.profile, response_detail.content, detail_url=url, external_id=expected_id,
+                        )
+                    except FabrikantContractError as exc:
+                        raise SourceSchemaError(f"fabrikant.ru: {exc}") from exc
+                    candidate.raw_data.update({
+                        "listing_page": 1, "catalogue_procedure_url": procedure,
+                        "trade_level_listing": False,
+                    })
+                    lots.append(candidate)
+            next_cursor = "2" if contract.has_next_page else None
+            return ConnectorPage(items=lots, next_cursor=next_cursor, metadata={
+                "source": self.source_id, "page": 1, "response_url": response.url,
+                "catalogue_items": len(contract.procedure_urls) + len(direct),
+                "items_on_page": len(lots), "sample_only": True,
+                "audit_detail_observed": bool(lots), "audit_request_count": request_count,
+                "audit_detail_external_id": expected_id,
+                "audit_catalogue_rows": len(contract.procedure_urls) + len(direct),
+                "audit_candidate_count": len(choices),
+                "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False,
+            })
+
+        return await asyncio.to_thread(run)
 
     async def search(
         self, filters: Any, cursor: str | None = None

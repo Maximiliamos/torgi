@@ -23,7 +23,14 @@ _MAX_ACCEPTED_SKEW_SECONDS = 300.0
 
 def _probe() -> tuple[float, str]:
     samples: list[tuple[float, str]] = []
-    with httpx.Client(timeout=2.5, follow_redirects=True) as client:
+    try:
+        client = httpx.Client(timeout=2.5, follow_redirects=True)
+    except (ImportError, ValueError):
+        # System proxy config can be unsupported or malformed before the
+        # first request; time verification must degrade as if unreachable.
+        # Don't log an exception that may include a proxy URL or credentials.
+        raise RuntimeError("HTTPS time client is unavailable") from None
+    with client:
         for url in _SOURCES:
             started = datetime.now(timezone.utc)
             try:

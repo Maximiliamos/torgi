@@ -79,10 +79,24 @@ def address_fields(address: str) -> str:
     return head if property_number(head) and property_street(head) else address
 
 
+def locality_context(address: str) -> str:
+    """Stop before marketplace metadata, travel directions and object attributes."""
+    head = re.split(
+        r"(?:\.\s+|,\s*|\s+)(?:сбербанк[- ]аст\b|росэлторг\b|расположение\s*:|"
+        r"особые отметки\s*:|ограничения\s*:|площадь\s*:?\s*\d|"
+        r"земельный участок\s+(?:полностью\b|№?\s*\d)|ознакомление с имуществом\b|"
+        r"по предварительной записи\b|в соответствии с федеральным законом\b)",
+        address, maxsplit=1, flags=re.I,
+    )[0]
+    head = re.sub(r"\bпос[её]лок\s+городского\s+типа\s+", "поселок ", head, flags=re.I)
+    head = re.sub(r"(?:^|,\s*)д\.\s*(?:б/н|з/у)\b", ", ", head, flags=re.I)
+    return head.rstrip(" (")
+
+
 def expected_locality_name(address: str | None) -> str:
     if not address:
         return ""
-    address = address_fields(address)
+    address = locality_context(address_fields(address))
     full = list(re.finditer(
         r"(?:^|[,;]\s*)(?:город|деревня|село|пос[её]лок|хутор|станица|ст-ца)\s+([^,;]+)",
         address, re.IGNORECASE,

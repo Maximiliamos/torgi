@@ -196,3 +196,31 @@ def requeue_localities_once(session):
     session.add(AppSetting(key=key, value=str(count)))
     session.commit()
     return count
+
+
+def requeue_locality_repairs(session):
+    """Recheck only earlier name mismatches affected by address boundary changes."""
+    from bankrotai.core import utc_now
+    from bankrotai.db import AppSetting, GeoFailure, ProcessedLot as Lot
+    from bankrotai.services.geo_feature_precision import locality_context
+    from bankrotai.services.map_lifecycle import active_map_condition
+
+    key = "geo_locality_context_v1"
+    if session.scalar(select(AppSetting.id).where(AppSetting.key == key)):
+        return 0
+    query = (select(GeoFailure, Lot.address).join(Lot, Lot.id == GeoFailure.lot_id)
+             .where(GeoFailure.status == "deferred_validation",
+                    GeoFailure.error_message.contains("locality_name_mismatch"),
+                    Lot.current_geo_lat.is_(None), Lot.current_geo_lon.is_(None),
+                    Lot.duplicate_of_id.is_(None), Lot.cadastral_number.is_not(None),
+                    Lot.address.is_not(None), active_map_condition()))
+    count = 0
+    for failure, address in session.execute(query):
+        if address and locality_context(address) != address and expected_locality_name(address):
+            failure.status = "queued"
+            failure.next_retry_at = utc_now()
+            failure.attempt_count = 0
+            count += 1
+    session.add(AppSetting(key=key, value=str(count)))
+    session.commit()
+    return count

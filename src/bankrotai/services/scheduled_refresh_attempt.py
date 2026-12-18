@@ -124,6 +124,11 @@ class ScheduledRefreshAttempt:
             )
             run.checkpoint_json = checkpoint
             run.heartbeat_at = now
+            from bankrotai.services.torgi_russia_access import SOURCE, refusal_status
+            observed = (preflight.get("results") or {}).get(SOURCE)
+            if isinstance(observed, dict) and not observed.get("success") and refusal_status(observed.get("error")):
+                from bankrotai.services.source_resilience import record_source_probe
+                record_source_probe(session, SOURCE, success=False, error=observed["error"])
             session.commit()
 
     def finalize_skip(

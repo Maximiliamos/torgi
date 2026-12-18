@@ -148,3 +148,75 @@ def test_current_labelled_russian_months_and_nested_auction_settings_are_parsed(
     assert lot.application_start_at == datetime(2026, 11, 18, 15)
     assert lot.application_deadline == datetime(2026, 12, 16, 15)
     assert lot.auction_at == datetime(2026, 12, 18, 14)
+
+
+def test_malformed_calendar_values_do_not_kill_alfa_lot():
+    record = row()
+    record["gdStartDate"] = "31.02.2026 10:00"
+    record["gdEndDate"] = "20.12.2026 18:00"
+    detail = html().replace(b"</table>", (
+        "<tr><td>Дата окончания подачи заявок</td><td>31.02.2026 18:30 МСК</td></tr>"
+        "<tr><td>Дата и время начала торгов</td><td>31.02.2026 10:00 МСК</td></tr></table>"
+    ).encode())
+    lot = normalize_detail(record, detail, checked_at=datetime.now(timezone.utc))
+    assert lot.application_start_at is None
+    assert lot.application_deadline == datetime(2026, 12, 20, 18)
+    assert lot.auction_at is None
+
+
+@pytest.mark.parametrize(("given","expected"), [
+    ("Идет прием заявок (приостановлены)", "paused"),
+    ("Прием заявок отменен", "unknown"),
+    ("Торги отменены", "closed"),
+    ("Торги объявлены", "scheduled"),
+    ("Идет прием заявок", "active"),
+])
+def test_alfa_lot_distinguishes_sale_status_from_application_stage(given, expected):
+    lot = normalize_detail(row(), html(status=given), checked_at=datetime.now(timezone.utc))
+    assert lot.auction_status == expected
+
+
+def test_multiple_cadastres_do_not_select_an_arbitrary_alfa_lot_asset():
+    detail = html().replace(b"76:23:010101:1", b"76:23:010101:1, 76:23:010101:2")
+    lot = normalize_detail(row(), detail, checked_at=datetime.now(timezone.utc))
+    assert lot.cadastral_number is None
+    assert lot.raw_data["cadastral_numbers"] == ["76:23:010101:1", "76:23:010101:2"]
+    assert "cadastral_number" not in lot.raw_data["verified_source_fields"]
+
+
+def test_audit_requests_one_catalogue_one_detail_and_rechecks_guard():
+    class Session(FakeSession):
+        def get(self, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            self.calls.append(url)
+            response = requests.Response()
+            response.status_code, response.url = 200, url
+            if url == API_URL:
+                rows = [row(n) for n in range(1, 21)]
+                response._content = json.dumps({"count": 20, "totalCount": 40, "list": rows}).encode()
+            else:
+                response._content = html(1)
+            return response
+
+    session = Session()
+    checks = []
+    connector = Connector(session=session)
+    page = asyncio.run(connector.audit_sample(before_request=lambda: checks.append(len(session.calls))))
+    assert len(page.items) == 1 and page.items[0].raw_data["detail_identity_verified"]
+    assert checks == [0, 1] and len(session.calls) == 2 and page.next_cursor == "2"
+    assert not page.metadata.get("source_end_verified")
+    assert page.metadata["audit_request_count"] == 2
+    assert page.metadata["audit_catalogue_rows"] == page.metadata["audit_candidate_count"] == 20
+    assert page.metadata["audit_detail_observed"]
+    session.calls.clear()
+    assert not asyncio.run(connector.audit_sample(detail=False)).items
+    assert session.calls == [API_URL]
+
+    session.calls.clear()
+    def stop_before_detail():
+        if session.calls:
+            raise RuntimeError("guard revoked")
+
+    with pytest.raises(RuntimeError, match="guard revoked"):
+        asyncio.run(connector.audit_sample(before_request=stop_before_detail))
+    assert session.calls == [API_URL]

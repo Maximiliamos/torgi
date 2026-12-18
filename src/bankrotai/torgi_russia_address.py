@@ -3,17 +3,30 @@ from __future__ import annotations
 import re
 
 
+# Free-text lot cards often put the legal notice immediately after the
+# property location (including in the same sentence or HTML text node).
+_LEGAL_TAIL = re.compile(
+    r"(?:^|\s|[,.;:()])(?:"
+    r"в\s+залоге\b|(?:ипотека|арест|обременени\w*)\s*:|"
+    r"(?:является|предмет)\s+(?:предметом\s+)?залога\b|"
+    r"заложен\w*\s+(?:в|у)\b|"
+    r"зарегистрирован\w*\s*(?:лица\b|\d+|нет\b|:|граждан\w*\b)|"
+    r"(?:в\s+(?:квартире|помещении|доме)\s+)?"
+    r"(?:зарегистрирован\w*|прожива\w*|прописан\w*)\s+(?:\d+|лиц\w*|граждан\w*|семья)\b|"
+    r"(?:собств(?:енник\w*)?|взыск(?:атель)?|залогодержатель|зарегистрированные лица)\s*[:.—–-]|"
+    r"(?:сведения|информация)\s+(?:о\s+залоге|об\s+обременени\w*|о\s+собственник\w*|"
+    r"о\s+зарегистрирован\w*)\b|"
+    r"дата\s+(?:окончания|начала|проведения|подведения|завершения)\b"
+    r")", re.I,
+)
+
+
 def extract_catalogue_address(value: str) -> str | None:
     """Keep an explicit street/building address and drop apartment/unit tails."""
     match = re.search(r"(?:\bпо\s+адресу|\bадрес)\s*:\s*(.+)", value or "", re.IGNORECASE)
     if not match:
         return None
-    address = re.split(
-        r"\.\s+(?=В\s+залоге\b)",
-        match.group(1),
-        maxsplit=1,
-        flags=re.IGNORECASE,
-    )[0]
+    address = _LEGAL_TAIL.split(match.group(1), maxsplit=1)[0]
     address = re.split(
         r",?\s*(?:кадастров(?:ый|ые)\s*(?:\([^)]{1,30}\)\s*)?"
         r"номер(?:а)?|к\s*[\\/]\s*н)\s*:?",
@@ -77,11 +90,12 @@ def property_location(text: str) -> str | None:
 
 
 def _candidate_address(value: str, label: re.Match[str], end: int) -> str | None:
+    scoped_value = _LEGAL_TAIL.split(value[label.end():end], maxsplit=1)[0]
     tail = re.split(
         r";|\s+(?:общей площадью|площадью|в залоге|назначение|телефон|контакт|собственник|"
         r"начальная цена|обременени\w*|кадастров\w*|ознаком\w*|"
         r"адрес\s+(?:организатора|управляющего|осмотра)|организатор|управляющий|осмотр)\b",
-        value[label.end():end], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+        scoped_value, maxsplit=1, flags=re.I)[0].strip(" ,.;")
     if not tail or len(tail) > 400 or _NON_ASSET.search(tail) or re.search(r"@|https?://", tail):
         return None
     if not re.search(r"[:–—]", label.group()):

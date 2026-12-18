@@ -79,3 +79,19 @@ def test_button_cursor_is_zero_based_and_bound_to_current_page():
         has_next(html.encode(), 2)
     with pytest.raises(SourceSchemaError):
         has_next(html.replace("page=1", "page=4").encode(), 1)
+
+
+@pytest.mark.parametrize(("label", "expected"), [
+    ("Прием заявок приостановлен", "paused"),
+    ("Прием заявок окончен", "unknown"),
+    ("Торги завершены", "unknown"),
+])
+def test_appearance_of_acceptance_badge_cannot_override_its_status_text(monkeypatch, label, expected):
+    detail = fetch(monkeypatch, card().replace(">Прием заявок</div>", f">{label}</div>"))
+    assert detail.auction_status == expected
+    assert detail.raw_data["source_status_text"] == label
+
+
+def test_invalid_calendar_clock_is_a_scoped_schema_error(monkeypatch):
+    with pytest.raises(SourceSchemaError, match="calendar clock"):
+        fetch(monkeypatch, card().replace("25.01.27", "31.02.27"))

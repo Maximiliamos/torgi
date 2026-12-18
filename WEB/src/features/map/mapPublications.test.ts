@@ -7,24 +7,28 @@ const lot = (id: number, patch: Partial<MapLot> = {}) => ({
   title: "Нежилое помещение площадью 4,4 кв.м., кадастровый номер 76:23:010101:144018, кладовая 306",
   cadastral_number: "76:23:010101:144018", start_price: 111666.67, current_price: 111666.67,
   auction_at: "2026-12-17T10:00:00Z", application_deadline: "2026-12-14T23:55:00Z",
-  is_archived: false, sources: [], source_url: `https://example.test/lot/${id}`, ...patch,
+  is_archived: false, sources: [], source_url: `https://example.test/lot/${id}`,
+  publication_identity_key: "a".repeat(64), ...patch,
 } as MapLot);
 
 describe("cross-source map publications", () => {
-  it("recognizes the reported rounded-price copy with a consistent Moscow time offset", () => {
-    expect(sameMapPublication(lot(1, {start_price: 111667, current_price: null,
-      auction_at: "2026-12-17T07:00:00Z", application_deadline: "2026-12-14T20:55:00Z"}), lot(2))).toBe(true);
+  it("never guesses identity from matching cadastral, price and a three-hour offset", () => {
+    expect(sameMapPublication(lot(1, {publication_identity_key: null, start_price: 111667,
+      auction_at: "2026-12-17T07:00:00Z", application_deadline: "2026-12-14T20:55:00Z"}),
+    lot(2, {publication_identity_key: null}))).toBe(false);
+  });
+  it("recognizes exact server-side identity regardless of a missing display clock", () => {
+    expect(sameMapPublication(lot(1), lot(2, {application_deadline: null}))).toBe(true);
   });
   it.each([
-    { cadastral_number: "76:23:010101:111", title: "Помещение площадью 4,4 кв.м. 76:23:010101:111" },
-    { title: "Нежилое помещение площадью 5,4 кв.м., кладовая 306" },
-    { title: "Нежилое помещение площадью 4,4 кв.м., кладовая 307" },
-    { title: "1/2 доля в праве на нежилое помещение площадью 4,4 кв.м., кладовая 306" },
-    { source: "bidexpert.ru" }, { start_price: 120000 },
-    { auction_at: "2027-01-17T10:00:00Z" }, { application_deadline: null },
-    { auction_at: "2026-12-17T07:00:00Z" },
-  ])("keeps different sales/units separate: %j", patch => {
+    { publication_identity_key: "b".repeat(64) }, { publication_identity_key: null },
+    { publication_identity_key: "same-CAD" }, { source: "bidexpert.ru" }, { is_archived: true },
+  ])("keeps unmatched sales separate: %j", patch => {
     expect(sameMapPublication(lot(1), lot(2, patch))).toBe(false);
+  });
+  it("does not attach a former display group if fresh details disagree", () => {
+    const group = publicationSources(lot(2), [lot(1, {publication_identity_key: "b".repeat(64)})]);
+    expect(group.sources.map(source => source.processed_lot_id)).toEqual([2]);
   });
   it("preserves source links and their independent record IDs", () => {
     const merged = publicationSources(lot(2), [lot(1)]);

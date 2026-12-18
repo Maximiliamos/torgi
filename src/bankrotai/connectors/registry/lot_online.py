@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from bankrotai.connectors.base import AuctionConnector, ConnectorPage, json_safe_value
+from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.scraper_contracts import LotOnlineSearchFilters
 
 
@@ -49,7 +50,9 @@ class LotOnlineConnector(AuctionConnector):
         lot.current_price = detail.get("current_price")
         lot.application_start_at = detail.get("application_start_at") or lot.application_start_at
         lot.application_deadline = detail.get("application_deadline") or lot.application_deadline
-        lot.auction_at = detail.get("auction_at") or lot.auction_at
+        lot.auction_at = None if rad_minimum_price_form(detail.get("auction_type")) else (
+            detail.get("auction_at") or lot.auction_at
+        )
         lot.auction_type = detail.get("auction_type") or lot.auction_type
         lot.auction_timezone = lot.auction_timezone or "Europe/Moscow"
         lot.detail_level = "detail"

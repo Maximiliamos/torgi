@@ -28,7 +28,12 @@ def queries(address, variants, city, street, house, region):
             and re.fullmatch(r"[0-9а-яёa-z/-]{1,22}", house)):
         kind, name = street
         number = house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
-        yield "structured", dict(base, city=city, street=f"{name} {kind}", housenumber=number)
+        # Photon structured search rejects fractional numbers as search syntax.
+        # Keep the complete number for free text and exact result validation.
+        if "/" not in number:
+            yield "structured", dict(base, city=city, street=f"{name} {kind}", housenumber=number)
+        else:
+            yield "api", dict(base, q=f"{city}, {kind} {name}, дом {number}", layer="house")
         yield "api", dict(base, q=f"{city}, {name} {kind}, {number}", layer="house")
         return
 

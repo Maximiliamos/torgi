@@ -1257,13 +1257,13 @@ class TorgiGovClient:
         current_price = self._pick_price(payload, "currentPrice", "priceFin", "finalPrice", "actualPrice")
         if current_price is None:
             current_price = start_price
-        raw_status = self._clean_text(self._pick(
-            payload,
-            "lotStatus", "status", "statusCode", "lotStatusName", "statusName", "state",
-        ))
+        from bankrotai.services.torgi_gov_normalization import torgi_gov_form_label, torgi_gov_root_status
+        raw_status = self._clean_text(torgi_gov_root_status(payload))
         published_text = self._pick(payload, "firstVersionPublicationDate", "noticeFirstVersionPublicationDate", "publishDate", "publicationDate", "publishedAt")
-        bidd_end_text = self._pick(payload, "biddEndTime", "biddEndDate", "applicationEndDate", "applicationsEndDate")
-        auction_start_text = self._pick(payload, "auctionStartDate", "biddingDate", "tradeDate")
+        from bankrotai.services.torgi_gov_normalization import torgi_gov_schedule
+        schedule, schedule_literals, schedule_conflicts = torgi_gov_schedule(payload, external_id=external_id)
+        bidd_end_text = schedule_literals.get("application_deadline")
+        auction_start_text = schedule_literals.get("auction_at")
         lot_url = self._clean_text(self._pick(payload, "lotUrl", "url", "href", "link"))
         if not lot_url:
             lot_url = f"{self.BASE_URL}/new/public/lots/lot/{external_base}/(lotInfo:info)?fromRec=false"
@@ -1328,8 +1328,11 @@ class TorgiGovClient:
             # lot merely to populate the gallery.
             "image_url": image_urls[0] if image_urls else None,
             "image_urls": image_urls,
-            "bidd_end_time": self._clean_text(bidd_end_text),
-            "auction_start_date": self._clean_text(auction_start_text),
+            # Persistence uses these aliases as a fallback. Never emit a raw
+            # clock here that failed scope, precision, or conflict checks.
+            "bidd_end_time": schedule["application_deadline"].isoformat() if schedule["application_deadline"] else None,
+            "auction_start_date": schedule["auction_at"].isoformat() if schedule["auction_at"] else None,
+            "date_conflicts": sorted(schedule_conflicts),
             "raw": payload,
         }
 
@@ -1355,16 +1358,13 @@ class TorgiGovClient:
             raw_data=raw_data,
             published_at=self._parse_date(published_text),
             notice_number=self._clean_text(notice_number) or None,
-            application_start_at=self._parse_date(self._pick(payload, "biddStartTime", "applicationStartDate")),
+            application_start_at=schedule["application_start_at"],
             deposit_amount=self._pick_price(payload, "deposit", "depositAmount"),
             auction_step_amount=self._pick_price(payload, "priceStep", "auctionStepAmount"),
-            application_deadline=self._parse_date(bidd_end_text),
-            auction_at=self._parse_date(auction_start_text),
-            auction_timezone=(
-                "Europe/Moscow"
-                if bidd_end_text or auction_start_text
-                else None
-            ),
+            application_deadline=schedule["application_deadline"],
+            auction_at=schedule["auction_at"],
+            auction_timezone="Europe/Moscow" if any(schedule.values()) else None,
+            auction_type=torgi_gov_form_label(payload, external_id),
             land_area=extract_land_area(combined_text),
             total_area_gba=extract_building_area(combined_text) or extract_room_area(combined_text),
         )

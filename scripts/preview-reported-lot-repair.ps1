@@ -1,27 +1,30 @@
 param(
   [string]$Evidence = '.artifacts/finish/reports-fresh-details.json',
-  [string]$Output = '.artifacts/finish/repair-preview.json'
+  [string]$Output = '.artifacts/finish/repair-preview.json',
+  [ValidateRange(1, 2147483647)][int]$FirstReport = 1,
+  [ValidateRange(1, 2147483647)][int]$LastReport = 44,
+  [string]$SQLiteCopy,
+  [switch]$PostgresEnv,
+  [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
+if ($FirstReport -gt $LastReport) { throw 'FirstReport cannot exceed LastReport' }
+if (([bool]$SQLiteCopy) -eq ([bool]$PostgresEnv)) {
+    throw 'Specify exactly one: -SQLiteCopy or -PostgresEnv (approved read-only role)'
+}
 $root = Split-Path $PSScriptRoot -Parent
-$module64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'src/bankrotai/services/reported_lot_repair.py')))
-$filter64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'src/bankrotai/services/real_estate_filter.py')))
-$evidence64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root $Evidence)))
-$code = @'
-import types,sys,base64,json
-from sqlalchemy import text
-from bankrotai.db import SessionLocal
-for name,payload in [('bankrotai.services.real_estate_filter','FILTER64'),('bankrotai.services.reported_lot_repair','MODULE64')]:
- module=types.ModuleType(name)
- sys.modules[name]=module
- exec(compile(base64.b64decode(payload),name,'exec'),module.__dict__)
-evidence=json.loads(base64.b64decode('EVIDENCE64'))['items']
-with SessionLocal() as session:
- session.execute(text('SET TRANSACTION READ ONLY'))
- plan=module.repair_reported_lots(session,evidence=evidence)
- print(json.dumps(plan,ensure_ascii=True,default=str))
-'@
-$result = $code.Replace('FILTER64', $filter64).Replace('MODULE64', $module64).Replace('EVIDENCE64', $evidence64) | docker exec -i bankrotai-home-ingestion-worker python -
+$env:PYTHONPATH = (Join-Path $root 'src')
+$cli = @(
+    (Join-Path $root 'scripts/preview_reported_lot_repair.py'),
+    '--evidence', $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Evidence),
+    '--first-report', [string]$FirstReport, '--last-report', [string]$LastReport
+)
+if ($SQLiteCopy) {
+    $cli += @('--sqlite-copy', $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SQLiteCopy))
+} else {
+    $cli += '--postgres-env'
+}
+$result = & $Python @cli
 if ($LASTEXITCODE -ne 0) { throw 'Read-only exact report preview failed' }
-$result | Set-Content -LiteralPath (Join-Path $root $Output) -Encoding utf8
+$result | Set-Content -LiteralPath $Output -Encoding utf8
 Write-Output "Read-only repair preview saved: $Output"

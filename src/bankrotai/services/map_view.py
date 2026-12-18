@@ -14,6 +14,8 @@ from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.linked_timing import evidence
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.stale_status_review import status_review_indicator
+from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 
 
 def extract_map_image_urls(raw_data: object) -> list[str]:
@@ -77,6 +79,8 @@ def _map_lot_payload(
     lot: ProcessedLot,
     geo: LotGeoSnapshot | None,
     source_rows: list[tuple[ProcessedLot, SourceLot]],
+    *,
+    linked_gis: tuple[SourceLot, str, dict[str, datetime]] | None = None,
 ) -> dict:
     sources = [source for _processed, source in source_rows]
     primary = next(
@@ -99,7 +103,12 @@ def _map_lot_payload(
         etp_url = etp_url or raw.get("etp_url") or (source.source_url if "lot-online" in system else None)
         russia_url = russia_url or raw.get("torgi_russia_url")
 
-    auction_at = source_auction_date(primary, "auction_at")
+    timing_source, linked_key, linked_dates = linked_gis or (primary, None, {})
+    if linked_gis is not None:
+        gis_url = timing_source.source_url or timing_source.lot_url if timing_source else None
+    def timing(field: str) -> datetime | None:
+        return linked_dates[field] if field in linked_dates else source_auction_date(primary, field)
+
     price_field = "current_price" if lot.current_price is not None else "start_price"
     price_observed_at = source_price_checked_at(primary, price_field, getattr(lot, price_field))
     primary_raw = primary.raw_data if primary and isinstance(primary.raw_data, dict) else {}
@@ -135,6 +144,7 @@ def _map_lot_payload(
     return {
         "id": lot.id,
         "external_id": lot.external_id,
+        "publication_identity_key": linked_key or sale_projection_key(lot),
         "title": lot.title,
         "description": lot.description,
         "address": lot.address,
@@ -142,6 +152,7 @@ def _map_lot_payload(
         "category": lot.category,
         "region": lot.region_name or lot.region_slug,
         "status": lot.auction_status,
+        "status_verification": status_review_indicator(primary),
         "is_archived": lot.is_archived,
         "review_status": lot.review_status,
         "current_price": float(lot.current_price) if lot.current_price is not None else None,
@@ -168,12 +179,12 @@ def _map_lot_payload(
         "image_url": images[0] if images else None,
         "image_urls": images,
         "procedure_number": primary.procedure_number if primary else None,
-        "application_start_at": business_datetime_iso(source_auction_date(primary, "application_start_at")),
-        "application_deadline": business_datetime_iso(source_auction_date(primary, "application_deadline")),
-        "auction_at": business_datetime_iso(auction_at),
-        "result_at": business_datetime_iso(evidence(primary).get("result_at")),
-        "auction_timing_kind": auction_timing_kind(primary),
-        "unverified_auction_fields": unverified_auction_fields(primary),
+        "application_start_at": business_datetime_iso(timing("application_start_at")),
+        "application_deadline": business_datetime_iso(timing("application_deadline")),
+        "auction_at": business_datetime_iso(timing("auction_at")),
+        "result_at": business_datetime_iso(evidence(timing_source).get("result_at")),
+        "auction_timing_kind": auction_timing_kind(timing_source),
+        "unverified_auction_fields": unverified_auction_fields(timing_source),
         "sources": publications,
     }
 
@@ -407,4 +418,20 @@ def build_map_lot_detail(session: Session, lot_id: int) -> dict | None:
             .order_by(ProcessedLot.id, SourceLot.id)
         )
     )
+    # A legacy projection or a stale CanonicalLot relation is not evidence
+    # that these publications describe the same sale. Validate even on reads.
+    source_rows = [
+        (processed, source) for processed, source in source_rows
+        if (processed.source_system, processed.external_id) == (source.source_system, source.external_id)
+        and (processed.id == lot_id or valid_duplicate_target(processed, lot))
+    ]
+    primary_source = next((source for processed, source in source_rows if processed.id == lot_id), None)
+    if primary_source is not None:
+        from bankrotai.services.map_linked_publications import linked_gis_publication
+        linked = linked_gis_publication(session, lot, primary_source)
+        if linked is not None:
+            counterpart, official, key, dates = linked
+            if not any(processed.id == counterpart[0].id for processed, _source in source_rows):
+                source_rows.append(counterpart)
+            return _map_lot_payload(lot, latest_geo, source_rows, linked_gis=(official, key, dates))
     return _map_lot_payload(lot, latest_geo, source_rows)

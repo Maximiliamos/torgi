@@ -1,0 +1,146 @@
+from dataclasses import replace
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from bankrotai.bidexpert import BidExpertClient
+from bankrotai.db import Base, SourceLot
+from bankrotai.logic import persist_lot
+from bankrotai.scrapers import TorgiGovClient
+from bankrotai.services.bidexpert_gis_evidence import KEY
+from bankrotai.services.map_view import build_map_lot_detail
+
+_NATIVE = "22000149210000004629_1"
+_NOTICE = _NATIVE.split("_")[0]
+_CAD = ["76:09:160101:1207", "76:09:160101:53"]
+
+
+def _bid(card_id="1156573", goes_to=_NATIVE, *, anchor_in_card=True, deadline="07:00"):
+    anchor = f'<a gotoclicksource="torgigovrulot" gotoid="{goes_to}">Ссылка на первоисточник</a>'
+    return BidExpertClient().parse_detail_html(f"""
+        <title>Лот №{card_id}</title>
+        <div class="section-title">Нежилое здание и земельный участок</div>
+        <div class="bid-card">
+            <div class="bid-card-content-item">
+                <b class="title">Описание лота:</b><div class="content">Нежилое здание {_CAD[0]} и земельный участок {_CAD[1]}</div>
+            </div>
+            <div class="bid-card-content-item">
+                <b class="title">Форма проведения торгов:</b><div class="content">Электронный аукцион</div>
+            </div>
+            {anchor if anchor_in_card else ''}
+        </div>
+        <div class="stages-list">
+            <div class="stage-item">
+                <span class="title">Приём заявок</span>
+                <div class="date-item"><span class="prefix">с</span><time class="date">14-12-2026, 14:00</time></div>
+                <div class="date-item"><span class="prefix">по</span><time class="date">15-01-2027, {deadline}</time></div>
+            </div>
+            <div class="stage-item"><span class="title">Дата проведения торгов</span><time class="date">21-01-2027, 06:00</time></div>
+        </div>
+        <footer>{'' if anchor_in_card else anchor}</footer>
+        """, lot_id=card_id, endpoint=f"https://bidexpert.ru/bids/lot/?n={card_id}")
+
+
+def _gis():
+    return TorgiGovClient()._normalize_api_lot({
+        "id": _NATIVE, "noticeNumber": _NOTICE, "lotNumber": "1", "lotStatus": "APPLICATIONS_SUBMISSION",
+        "lotName": "Нежилое здание и земельный участок",
+        "lotDescription": f"Здание {_CAD[0]}; участок {_CAD[1]}",
+        "biddForm": {"name": "Аукцион"}, "priceMin": 800605,
+        "biddStartTime": "2026-12-14T14:00:00Z",
+        "biddEndTime": "2027-01-15T07:00:00Z",
+        "auctionStartDate": "2027-01-21T06:00:00Z",
+    })
+
+
+@pytest.fixture
+def session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as active:
+        yield active
+
+
+def _persist(session, lot):
+    return persist_lot(session, replace(lot, auction_status="active", start_price=Decimal("800605")), isolate_source=True)
+
+
+def test_two_exact_publications_share_display_key_source_links_and_gis_clocks(session):
+    bid = _bid()
+    assert bid.raw_data[KEY]["gis_id"] == f"torgi_gov:{_NATIVE}"
+    mirror, official = _persist(session, bid), _persist(session, _gis())
+    left = build_map_lot_detail(session, mirror.id)
+    right = build_map_lot_detail(session, official.id)
+    assert left["publication_identity_key"] == right["publication_identity_key"]
+    assert left["source_url"].startswith("https://bidexpert.ru/")
+    assert left["gis_torgi_url"] == right["source_url"]
+    for detail in (left, right):
+        assert {item["processed_lot_id"] for item in detail["sources"]} == {mirror.id, official.id}
+        assert detail["application_start_at"] == "2026-12-14T17:00:00+03:00"
+        assert detail["application_deadline"] == "2027-01-15T10:00:00+03:00"
+        assert detail["auction_at"] == "2027-01-21T09:00:00+03:00"
+        assert detail["auction_timing_kind"] == "auction"
+    assert mirror.duplicate_of_id is None and official.duplicate_of_id is None
+    persisted = session.query(SourceLot).filter_by(processed_lot_id=mirror.id).one()
+    assert persisted.application_deadline == datetime(2027, 1, 15, 7)
+    assert persisted.notice_number == _NOTICE
+
+
+@pytest.mark.parametrize("mismatch", ["cadastre", "clocks", "anchor", "official_lot", "bad_zone", "multiple_mirrors"])
+def test_unrelated_or_contradictory_event_never_links(session, mismatch):
+    bid = _bid(anchor_in_card=mismatch != "anchor", deadline="07:30" if mismatch == "clocks" else "07:00")
+    gis = _gis()
+    if mismatch == "cadastre":
+        bid.raw_data[KEY]["cadastral_numbers"] = [_CAD[0]]
+    if mismatch == "official_lot":
+        gis.raw_data["raw"]["lotNumber"] = "2"
+    if mismatch == "bad_zone":
+        gis.raw_data["raw"]["auctionStartDate"] = "2027-01-21T09:00:00"
+    mirror, official = _persist(session, bid), _persist(session, gis)
+    if mismatch == "multiple_mirrors":
+        _persist(session, _bid("1156574"))
+    left, right = build_map_lot_detail(session, mirror.id), build_map_lot_detail(session, official.id)
+    assert left["publication_identity_key"] is None
+    assert len(left["sources"]) == len(right["sources"]) == 1
+    assert left["gis_torgi_url"] is None
+
+
+def test_catalogue_refresh_keeps_index_but_exact_detail_retraction_unlinks(session):
+    bid = _bid()
+    mirror, official = _persist(session, bid), _persist(session, _gis())
+    catalogue = replace(bid, raw_data={"cadastral_numbers": _CAD}, detail_level="search")
+    _persist(session, catalogue)
+    assert len(build_map_lot_detail(session, official.id)["sources"]) == 2
+    _persist(session, _bid(anchor_in_card=False))
+    assert len(build_map_lot_detail(session, mirror.id)["sources"]) == 1
+    assert len(build_map_lot_detail(session, official.id)["sources"]) == 1
+
+
+def test_explicit_mirror_clock_zone_conflict_does_not_link(session):
+    bid = _bid(deadline="07:00 (МСК)")
+    assert bid.raw_data[KEY]["declared_zone"] == "moscow"
+    mirror, official = _persist(session, bid), _persist(session, _gis())
+    assert len(build_map_lot_detail(session, official.id)["sources"]) == 1
+    assert len(build_map_lot_detail(session, mirror.id)["sources"]) == 1
+
+
+def test_independently_stored_notice_is_not_overwritten_by_derived_mirror_hint(session):
+    bid = _bid()
+    known_notice = "21010149210000004630"
+    mirror = _persist(session, replace(bid, notice_number=known_notice, raw_data={"cadastral_numbers": _CAD}))
+    _persist(session, bid)
+    source = session.query(SourceLot).filter_by(processed_lot_id=mirror.id).one()
+    assert source.notice_number == known_notice
+    official = _persist(session, _gis())
+    assert len(build_map_lot_detail(session, official.id)["sources"]) == 1
+
+
+def test_changed_exact_stored_gis_clock_cannot_be_overridden_by_a_stale_mirror(session):
+    mirror, official = _persist(session, _bid()), _persist(session, _gis())
+    row = session.query(SourceLot).filter_by(processed_lot_id=official.id).one()
+    row.application_deadline = datetime(2027, 1, 15, 11)
+    assert len(build_map_lot_detail(session, mirror.id)["sources"]) == 1
+    assert len(build_map_lot_detail(session, official.id)["sources"]) == 1

@@ -22,6 +22,7 @@ from bankrotai.torgi_russia_detail_fields import (
 from bankrotai.torgi_russia_address import property_location
 from bankrotai.torgi_russia_status import public_auction_status
 from bankrotai.torgi_russia_title_recovery import classify_rejections, recover_empty_title, recovery_failure_code
+from bankrotai.services.torgi_russia_access import TorgiRussiaAccessRefused, checked_http_status
 from bankrotai.torgi_russia_payload import extract_next_flight_text, extract_named_json_value
 BASE_URL = "https://xn----etbpba5admdlad.xn--p1ai"
 PUBLIC_SEARCH_PATH = "/search"
@@ -114,7 +115,7 @@ class TorgiRussiaClient:
         for attempt in range(len(TORGI_RUSSIA_RETRY_DELAYS_SECONDS) + 1):
             try:
                 response = self.session.get(url, params=params, timeout=self.timeout)
-                status_code = int(getattr(response, "status_code", 0) or 0)
+                status_code = checked_http_status(url, response)
                 if status_code in TORGI_RUSSIA_RETRY_STATUS_CODES:
                     if attempt >= len(TORGI_RUSSIA_RETRY_DELAYS_SECONDS):
                         response.raise_for_status()
@@ -149,7 +150,7 @@ class TorgiRussiaClient:
                     headers=headers,
                     timeout=self.timeout,
                 )
-                status_code = int(getattr(response, "status_code", 0) or 0)
+                status_code = checked_http_status(url, response)
                 if status_code in TORGI_RUSSIA_RETRY_STATUS_CODES:
                     if attempt >= len(TORGI_RUSSIA_RETRY_DELAYS_SECONDS):
                         response.raise_for_status()
@@ -353,6 +354,8 @@ class TorgiRussiaClient:
                         extract_records=self._extract_public_lot_records,
                         parse_price=parse_money,
                     )
+                except TorgiRussiaAccessRefused:
+                    raise
                 except (RuntimeError, ValueError, requests.RequestException) as exc:
                     recovery_failures[str(item.get("id"))] = recovery_failure_code(exc)
             recovered_records.append(item)
@@ -693,6 +696,10 @@ class TorgiRussiaClient:
                         "title_evidence_canonical_url": item.get("title_evidence_canonical_url"),
                         "title_evidence_external_id": item.get("title_evidence_external_id"),
                         "begin_offer_time": item.get("begin_offer_time"),
+                        "catalogue_date_evidence": {"version": 1, "external_id": f"torgi-russia:{external_id}",
+                            "fields": {name: value.isoformat() for name, value in (
+                                ("application_start_at", start), ("application_deadline", deadline),
+                                ("auction_at", auction)) if value is not None}},
                         "status_id": item.get("status_id"),
                         "days_remaining": item.get("days_remaining"),
                         "listing_fingerprint": sha256(

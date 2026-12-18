@@ -83,3 +83,8 @@ def test_notice_is_not_classified_by_code_alone():
     assert auction_timing_kind(row) == "notice"
     form["name"] = "Иное"
     assert auction_timing_kind(row) == "unknown"
+    row.raw_data["gis_exact_timing_v1"] = {
+        "source_system": "torgi.gov.ru", "external_id": None, "kind": "notice",
+        "fields": {}, "conflicts": [],
+    }
+    assert auction_timing_kind(row) == "unknown"

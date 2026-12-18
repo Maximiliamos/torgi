@@ -7,10 +7,11 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from bankrotai.services.linked_timing import GIS
 from bankrotai.torgi_russia_detail_fields import (
     collect_primary_detail_labels, is_public_offer, parse_detail_datetime,
 )
-from bankrotai.torgi_russia_status import public_auction_status
+from bankrotai.torgi_russia_status import exact_detail_status
 
 
 def parse_structured_lot_page(html, page_url, client_cls):
@@ -67,21 +68,22 @@ def parse_structured_lot_page(html, page_url, client_cls):
             str(record.get("title") or ""),
         )
     ))
-    gis_link = None
+    gis_links: dict[tuple[str, str], set[str]] = {}
     for item in record.get("source_links") or []:
         link = item.get("link") if isinstance(item, dict) else None
-        parsed = urlparse(str(link or ""))
-        if (parsed.scheme == "https" and parsed.hostname == "torgi.gov.ru"
-                and re.match(r"^/new/public/lots/lot/[^/]+/", parsed.path)):
-            gis_link = link
-            break
+        if exact_gis := GIS.fullmatch(str(link or "")):
+            identity = exact_gis[1], exact_gis[2]
+            gis_links.setdefault(identity, set()).add(exact_gis[0])
+    # Multiple exact official publications are not interchangeable. Listing
+    # order or a shared parcel cannot establish which one supplies the dates.
+    gis_link = min(next(iter(gis_links.values()))) if len(gis_links) == 1 else None
     return TorgiRussiaDetails(
         torgi_russia_url=page_url, gis_torgi_url=gis_link,
         etp_url=detail.get("etp_url"), image_urls=detail.get("image_urls") or [],
         cadastral_numbers=cadastres, description=description,
         address=detail.get("address") or client_cls._property_address_from_description(str(record.get("title") or "")),
         trade_form=record.get("trade_form") if isinstance(record.get("trade_form"), str) else None,
-        auction_status=public_auction_status(detail.get("source_status")),
+        auction_status=exact_detail_status(detail.get("source_status"), dom_labels),
         application_start_at=date_evidence(
             "application_start_at",
             "начало приема заявок", "начало подачи заявок",

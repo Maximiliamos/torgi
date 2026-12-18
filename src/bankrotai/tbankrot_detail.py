@@ -89,6 +89,21 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
                 return parse_money(text_value)
         return None
 
+    def scoped_amount(*labels: str) -> float | None:
+        values: set[float] = set()
+        for label in soup.select(".price_info .cur_price .h6, .lot_prices .h6"):
+            title_text = label.get_text(" ", strip=True).strip(" :").casefold()
+            if title_text not in labels:
+                continue
+            row = label.parent
+            if row is None or len(row.select(".h6")) != 1:
+                continue
+            for amount in row.select(".green, .red, .semibold, .sum"):
+                value = parse_money(amount.get_text(" ", strip=True))
+                if value is not None and value > 0:
+                    values.add(value)
+        return values.pop() if len(values) == 1 else None
+
     image_urls: list[str] = []
     for node in soup.select("img, [style*='background-image']"):
         candidates = [node.get(key) for key in ("data-src", "data-lazy-src", "src")]
@@ -141,10 +156,11 @@ def parse_tbankrot_detail_html(html: str, page_url: str) -> dict[str, Any]:
             "начальная цена",
             "стартовая цена",
         ),
-        "current_price": labelled_price(
-            ".price_info .cur_price .green, .price_info .cur_price .semibold",
-            "текущая цена",
-        ),
+        # The provider also puts «Шаг аукциона» and «Задаток» inside
+        # .cur_price. Their colors/classes do not identify price semantics.
+        "current_price": scoped_amount("текущая цена"),
+        "auction_step_amount": scoped_amount("шаг аукциона"),
+        "deposit_amount": scoped_amount("задаток", "размер задатка"),
         "minimum_price": labelled_price(
             ".price_info .min_price .semibold",
             "минимальная цена",

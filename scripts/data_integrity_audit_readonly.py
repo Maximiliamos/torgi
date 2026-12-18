@@ -23,10 +23,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=250)
     parser.add_argument("--sample-limit", type=int, default=100)
     parser.add_argument("--include-quality", action="store_true")
+    parser.add_argument("--include-report-signals", action="store_true")
     return parser.parse_args()
 
 
-def run(*, batch_size: int = 250, sample_limit: int = 100, include_quality: bool = False) -> dict[str, Any]:
+def run(*, batch_size: int = 250, sample_limit: int = 100, include_quality: bool = False,
+        include_report_signals: bool = False) -> dict[str, Any]:
     with SessionLocal() as session:
         dialect = session.get_bind().dialect.name
         sqlite_guard = False
@@ -43,6 +45,7 @@ def run(*, batch_size: int = 250, sample_limit: int = 100, include_quality: bool
                 session,
                 batch_size=batch_size,
                 sample_limit=sample_limit,
+                report_signals=include_report_signals,
             )
             if include_quality:
                 report["data_quality"] = current_data_quality_kpi(session)
@@ -59,7 +62,8 @@ if __name__ == "__main__":
     try:
         args = parse_args()
         print(json.dumps(
-            run(batch_size=args.batch_size, sample_limit=args.sample_limit, include_quality=args.include_quality),
+            run(batch_size=args.batch_size, sample_limit=args.sample_limit, include_quality=args.include_quality,
+                include_report_signals=args.include_report_signals),
             ensure_ascii=False,
             separators=(",", ":"),
         ))

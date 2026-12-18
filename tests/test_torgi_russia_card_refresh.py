@@ -37,7 +37,8 @@ def test_closing_applications_is_not_closing_a_sale():
     assert public_auction_status("Торги не состоялись") == "closed"
 
 
-def test_exact_card_only_never_enumerates_other_lots_or_links():
+@pytest.mark.parametrize("explicit_terminal", [True, False])
+def test_exact_card_only_never_enumerates_other_lots_or_links(explicit_terminal):
     factory = sessions()
     with factory() as db:
         for number in (7315786, 7315787):
@@ -53,6 +54,10 @@ def test_exact_card_only_never_enumerates_other_lots_or_links():
         item.auction_status = "closed"
         item.raw_data = dict(detail_external_id=item.external_id, detail_identity_verified=True,
                              torgi_russia_url=item.lot_url)
+        if explicit_terminal:
+            # TorgiRussiaDetails.as_dict() carries the scoped parsed status,
+            # not just the in-memory normalized attribute on the template.
+            item.raw_data["auction_status"] = "closed"
         return item
 
     connector = SimpleNamespace(capabilities={"detail_enrichment"}, enrich_lot=enrich)
@@ -61,11 +66,11 @@ def test_exact_card_only_never_enumerates_other_lots_or_links():
     run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
     result = asyncio.run(service.run(run, date_refresh_specs(factory, include_unmapped=True)))
     assert calls == ["torgi-russia:7315786"]
-    assert result["closed_publications"] == 1
+    assert result["closed_publications"] == int(explicit_terminal)
     with factory() as db:
         first, second = db.scalars(select(SourceLot).order_by(SourceLot.id)).all()
         assert first.application_deadline == datetime(2026, 12, 4, 16)
-        assert first.is_archived and not second.is_archived
+        assert first.is_archived is explicit_terminal and not second.is_archived
     with pytest.raises(ValueError):
         MapAuctionDateRefresh(factory, exact_torgi_russia_ids=[])
 

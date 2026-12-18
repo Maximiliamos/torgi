@@ -290,7 +290,10 @@ def test_repeated_stalled_session_lookups_have_bounded_capacity(monkeypatch) -> 
         nonlocal entered
         with entered_lock:
             entered += 1
-        release.wait(timeout=1)
+        # Keep every worker stalled until the test deliberately releases it;
+        # a one-second fake verification can finish on a loaded runner and
+        # invalidate the assertion about how many workers entered.
+        release.wait()
         return AuthenticatedUser(id=1, username="reader", role="reader")
 
     monkeypatch.setattr(api, "session_scope", stalled_scope)
@@ -322,7 +325,7 @@ def test_repeated_stalled_session_lookups_have_bounded_capacity(monkeypatch) -> 
             live = await client.get("/health/live")
             assert live.status_code == 200
             assert time.perf_counter() - started < 0.25
-            responses = await asyncio.gather(*requests)
+            responses = await asyncio.wait_for(asyncio.gather(*requests), timeout=10)
             assert all(response.status_code == 503 for response in responses)
             assert entered <= api._AUTH_EXECUTOR_WORKERS
 

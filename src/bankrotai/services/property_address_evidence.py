@@ -38,6 +38,13 @@ _LEGAL_TAIL = re.compile(
 
 def _clean_address(value: str) -> str:
     value = _LEGAL_TAIL.split(value, maxsplit=1)[0]
+    # A composite lot may append another asset as a list entry immediately
+    # after the street and house; its description is not a location component.
+    value = re.split(
+        r";\s*[-–—•]\s*(?=(?:земельный\s+участок|(?:нежилое|жилое)\s+"
+        r"(?:здание|помещение)|квартира|жилой\s+дом)\b)",
+        value, maxsplit=1, flags=re.IGNORECASE,
+    )[0]
     value = re.split(
         r"[,;.\s]+(?=(?:объект\s+может\s+быть\s+приобрет[её]н|"
         r"принадлежащ\w*\s|залог\s+у\s|ограничения\s+прав\s+на\s|"
