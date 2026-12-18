@@ -478,6 +478,10 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raw["verified_timing_links"] = {key: detail_raw.get(key) for key in (
             "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
             "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
+    from bankrotai.services.torgi_gov_normalization import GIS_TIMING_KEY, gis_timing_receipt
+    gis_receipt = gis_timing_receipt(row.source_system, row.external_id, detail_raw)
+    if gis_receipt:
+        raw[GIS_TIMING_KEY] = gis_receipt
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
     raw[RECEIPT] = {

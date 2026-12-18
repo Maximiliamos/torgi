@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any, Type
 
+from bankrotai.services.torgi_gov_normalization import GIS_TIMING_KEY, torgi_gov_exact_timing, torgi_gov_root_identity
+
 
 def fetch_torgi_gov_lot_detail(
     client: Any,
@@ -30,7 +32,7 @@ def fetch_torgi_gov_lot_detail(
     if not isinstance(payload, dict):
         raise error_type("torgi.gov detail returned unexpected payload type")
 
-    observed = client._external_base_from_payload(payload)
+    observed = torgi_gov_root_identity(payload)
     if observed != raw_id:
         raise error_type(
             f"torgi.gov detail identity mismatch: expected {raw_id}, got {observed or 'missing'}"
@@ -42,6 +44,7 @@ def fetch_torgi_gov_lot_detail(
     raw = dict(lot.raw_data or {})
     raw["source"] = "torgi_gov_detail_json"
     raw["detail_enrichment_status"] = "success"
+    raw[GIS_TIMING_KEY] = torgi_gov_exact_timing(lot)
     lot.raw_data = raw
     lot.detail_level = "detail"
     return lot

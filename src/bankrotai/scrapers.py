@@ -1257,10 +1257,8 @@ class TorgiGovClient:
         current_price = self._pick_price(payload, "currentPrice", "priceFin", "finalPrice", "actualPrice")
         if current_price is None:
             current_price = start_price
-        raw_status = self._clean_text(self._pick(
-            payload,
-            "lotStatus", "status", "statusCode", "lotStatusName", "statusName", "state",
-        ))
+        from bankrotai.services.torgi_gov_normalization import torgi_gov_form_label, torgi_gov_root_status
+        raw_status = self._clean_text(torgi_gov_root_status(payload))
         published_text = self._pick(payload, "firstVersionPublicationDate", "noticeFirstVersionPublicationDate", "publishDate", "publicationDate", "publishedAt")
         from bankrotai.services.torgi_gov_normalization import torgi_gov_schedule
         schedule, schedule_literals, schedule_conflicts = torgi_gov_schedule(payload, external_id=external_id)
@@ -1366,6 +1364,7 @@ class TorgiGovClient:
             application_deadline=schedule["application_deadline"],
             auction_at=schedule["auction_at"],
             auction_timezone="Europe/Moscow" if any(schedule.values()) else None,
+            auction_type=torgi_gov_form_label(payload, external_id),
             land_area=extract_land_area(combined_text),
             total_area_gba=extract_building_area(combined_text) or extract_room_area(combined_text),
         )

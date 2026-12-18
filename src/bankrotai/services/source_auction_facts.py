@@ -2,9 +2,10 @@
 from datetime import datetime, timezone
 import re
 
-from bankrotai.services.linked_timing import evidence, form_kind
+from bankrotai.services.linked_timing import evidence
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.services.source_verification_metadata import verification_value
+from bankrotai.services.torgi_gov_normalization import GIS_NO_AUCTION_KINDS, GIS_SOURCE, gis_form_kind, gis_timing_receipt
 
 AUCTION_DATE_FIELDS = ("application_start_at", "application_deadline", "auction_at")
 
@@ -18,9 +19,12 @@ def auction_timing_kind(source) -> str:
     linked = evidence(source).get("kind")
     if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
-    if source.source_system == "torgi.gov.ru":
-        official_kind = form_kind(original.get("biddForm"))
-        if official_kind in {"minimum_price", "notice"}:
+    if source.source_system == GIS_SOURCE:
+        official_kind = gis_timing_receipt(source.source_system, source.external_id, raw).get("kind")
+        if official_kind in GIS_NO_AUCTION_KINDS or official_kind == "auction":
+            return official_kind
+        official_kind = gis_form_kind(original.get("biddForm"))
+        if official_kind is not None:
             return official_kind
     receipt = raw.get("map_auction_dates_refresh")
     refreshed_type = None
@@ -119,6 +123,14 @@ def source_auction_date(source, field: str) -> datetime | None:
             field == "auction_at" and raw.get("auction_at_applicable") is False
         )
         if blocked and not _newer_timing_proof(raw, field, value):
+            return None
+    if source.source_system == GIS_SOURCE:
+        exact = gis_timing_receipt(source.source_system, source.external_id, raw)
+        if field in (exact.get("conflicts") or ()):
+            # A contradictory exact-source clock is not a verified observation
+            # even if a legacy non-null value remains in storage for review.
+            return None
+        if field == "auction_at" and auction_timing_kind(source) in GIS_NO_AUCTION_KINDS:
             return None
     if field == "auction_at" and auction_timing_kind(source) == "notice":
         return None

@@ -87,6 +87,84 @@ def parse_torgi_gov_clock(value: Any) -> datetime | None:
     return parse_torgi_gov_date(value)
 
 
+GIS_SOURCE = "torgi.gov.ru"
+GIS_TIMING_KEY = "gis_exact_timing_v1"
+GIS_CLOCK_FIELDS = ("application_start_at", "application_deadline", "auction_at")
+GIS_NO_AUCTION_KINDS = frozenset({"notice", "minimum_price", "public_offer"})
+
+
+def torgi_gov_root_identity(payload: dict) -> str | None:
+    """Do not let an ID nested in recommendations authenticate a detail."""
+    scalars = {str(value) for key in ("id", "lotCardId", "lotId", "lotIdentifier")
+               if isinstance(value := payload.get(key), (str, int)) and not isinstance(value, bool)
+               and re.fullmatch(r"[0-9]+_[0-9]+", str(value))}
+    notice, number = str(payload.get("noticeNumber", "")), str(payload.get("lotNumber", ""))
+    if re.fullmatch(r"[0-9]{20}", notice) and re.fullmatch(r"[1-9][0-9]*", number):
+        scalars.add(f"{notice}_{number}")
+    return next(iter(scalars)) if len(scalars) == 1 else None
+
+
+def _schedule_scopes(payload: dict, external_id: str) -> list[dict]:
+    notice = payload.get("notice")
+    match = re.fullmatch(r"torgi_gov:(\d{20})_\d+", external_id)
+    if isinstance(notice, dict) and match and str(notice.get("noticeNumber", "")) == match[1]:
+        return [payload, notice]
+    return [payload]
+
+
+def torgi_gov_form(payload: dict, external_id: str):
+    return next((scope["biddForm"] for scope in _schedule_scopes(payload, external_id)
+                 if scope.get("biddForm")), None)
+
+
+def gis_form_kind(form) -> str | None:
+    from bankrotai.services.linked_timing import form_kind
+
+    if isinstance(form, dict) and form.get("code") == "EA":
+        return "auction"
+    return form_kind(form)
+
+
+def torgi_gov_form_label(payload: dict, external_id: str) -> str | None:
+    value = torgi_gov_form(payload, external_id)
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("code")
+    return value if isinstance(value, str) else None
+
+
+def torgi_gov_exact_timing(lot) -> dict:
+    raw = lot.raw_data
+    payload = raw.get("raw")
+    if not isinstance(payload, dict):
+        return {}
+    kind = gis_form_kind(torgi_gov_form(payload, lot.external_id))
+    return {
+        "source_system": GIS_SOURCE, "external_id": lot.external_id, "kind": kind,
+        "fields": {field: value.isoformat() for field in GIS_CLOCK_FIELDS
+                   if (value := getattr(lot, field)) is not None},
+        "conflicts": raw.get("date_conflicts", []),
+    }
+
+
+def gis_timing_receipt(source_system: str, external_id: str, raw: dict) -> dict:
+    value = raw.get(GIS_TIMING_KEY)
+    if (source_system == GIS_SOURCE and isinstance(value, dict)
+            and value.get("source_system") == source_system and value.get("external_id") == external_id
+            and isinstance(value.get("fields"), dict) and isinstance(value.get("conflicts"), list)):
+        return value
+    return {}
+
+
+def torgi_gov_root_status(payload: dict):
+    for key in ("lotStatus", "status", "statusCode", "lotStatusName", "statusName", "state"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            value = value.get("code") or value.get("name") or value.get("label")
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
 def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, set[str]]:
     """Read lot-level clocks and only an explicitly bound nested notice."""
     fields = {
@@ -97,12 +175,7 @@ def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, 
     values: dict = {}
     literal: dict = {}
     conflicts: set[str] = set()
-    scopes = [payload]
-    notice = payload.get("notice")
-    if isinstance(notice, dict):
-        match = re.fullmatch(r"torgi_gov:(\d{20})_\d+", external_id)
-        if match and str(notice.get("noticeNumber", "")) == match[1]:
-            scopes.append(notice)
+    scopes = _schedule_scopes(payload, external_id)
     for field, aliases in fields.items():
         clocks: set[datetime] = set()
         for scope in scopes:
@@ -116,8 +189,7 @@ def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, 
         values[field] = next(iter(clocks)) if len(clocks) == 1 else None
         if len(clocks) > 1:
             conflicts.add(field)
-    from bankrotai.services.linked_timing import form_kind
-    kind = form_kind(payload.get("biddForm") or scopes[-1].get("biddForm"))
+    kind = gis_form_kind(torgi_gov_form(payload, external_id))
     start, end, auction = values.values()
     if start and end and start > end:
         conflicts.update(("application_start_at", "application_deadline"))
@@ -125,7 +197,7 @@ def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, 
         conflicts.add("auction_at")
     for field in conflicts:
         values[field] = None
-    if kind in {"notice", "minimum_price", "public_offer"}:
+    if kind in GIS_NO_AUCTION_KINDS:
         values["auction_at"] = None
     return values, literal, conflicts
 
