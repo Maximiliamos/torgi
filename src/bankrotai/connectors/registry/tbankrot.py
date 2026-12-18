@@ -14,8 +14,8 @@ class TBankrotConnector(AuctionConnector):
     source_id = "tbankrot.ru"
     safe_for_reconciliation = False
     capabilities = frozenset({"search", "detail_enrichment"})
-    detail_enrichment_version = 7
-    compatible_detail_enrichment_versions = frozenset({6, 7})
+    detail_enrichment_version = 8
+    compatible_detail_enrichment_versions = frozenset({6, 7, 8})
 
     def __init__(self) -> None:
         from bankrotai.scrapers import TBankrotClient
@@ -63,6 +63,7 @@ class TBankrotConnector(AuctionConnector):
             raise ValueError("TBankrot detail lacks independent exact-lot identity")
         if fields.get("detail_identity_verified"):
             from bankrotai.logic import classify_category
+            from bankrotai.services.asset_category import explicit_nonproperty_category
             lot.title = fields.get("title") or lot.title
             lot.description = fields.get("description") or lot.description
             lot.address = fields.get("address") or lot.address
@@ -70,13 +71,32 @@ class TBankrotConnector(AuctionConnector):
             if numbers:
                 lot.cadastral_number = numbers[0] if len(numbers) == 1 else None
                 raw["cadastral_numbers"] = numbers
-            lot.category = classify_category(lot.title, lot.description)
+            # The heading can describe the location of a timber sale as
+            # land. Only the exact detail's primary asset description wins.
+            lot.category = (
+                "commodity" if explicit_nonproperty_category(fields.get("description") or "") == "commodity"
+                else classify_category(lot.title, lot.description)
+            )
             raw["detail_identity_verified"] = True
             raw["detail_external_id"] = fields["detail_external_id"]
         if fields.get("start_price") is not None:
             lot.start_price = fields["start_price"]
+        rejected_current_price = None
         if fields.get("current_price") is not None:
             lot.current_price = fields["current_price"]
+        elif (
+            fields.get("auction_step_amount") is not None
+            and fields.get("start_price") is not None
+            and lot.current_price == fields["auction_step_amount"]
+            and lot.current_price != fields["start_price"]
+        ):
+            # Bound to this exact card's expressly labelled step, matching
+            # the legacy selector error. Missing evidence alone clears nothing.
+            rejected_current_price = lot.current_price
+            lot.current_price = None
+        for name in ("auction_step_amount", "deposit_amount"):
+            if fields.get(name) is not None:
+                setattr(lot, name, fields[name])
         for name in ("application_start_at", "deposit_deadline", "published_at"):
             if fields.get(name) is not None:
                 setattr(lot, name, fields[name])
@@ -97,6 +117,7 @@ class TBankrotConnector(AuctionConnector):
             "detail_source_url": fields.get("detail_url"),
             "detail_start_price_verified": fields.get("start_price") is not None,
             "detail_current_price_verified": fields.get("current_price") is not None,
+            "detail_current_price_rejected_as_auction_step": rejected_current_price,
             "detail_status_verified": fields.get("auction_status") not in {None, "", "unknown"},
             "detail_dates_verified": bool(
                 fields.get("application_deadline") or fields.get("auction_at")

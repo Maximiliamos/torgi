@@ -161,6 +161,20 @@ def _repair_exact_lots(
         metadata = ("region_slug", "region_name", "detail_level") if audit_scope == "report" or "cadastral_number" in observed else ("detail_level",)
         observed.update(name for name in metadata if getattr(lot, name) is not None)
         observed &= set(SOURCE_FIELDS)
+        rejected_step = lot.raw_data.get("detail_current_price_rejected_as_auction_step")
+        if rejected_step is not None:
+            proof = (source.raw_data or {}).get("verified_source_fields") if source is not None else None
+            # The fetch started from a report snapshot. If either projection
+            # has since acquired a different price, do not erase that value.
+            if not (
+                lot.source_system == "tbankrot.ru" and lot.current_price is None
+                and lot.raw_data.get("detail_identity_verified") is True
+                and lot.raw_data.get("detail_external_id") == record.external_id
+                and _plain(record.current_price) == rejected_step
+                and (source is None or _plain(source.current_price) in {None, rejected_step})
+                and (not isinstance(proof, dict) or "current_price" not in proof)
+            ):
+                observed.discard("current_price")
         fresh_cadastres = lot.raw_data.get("cadastral_numbers") if "cadastral_number" in observed else None
         if fresh_cadastres and (not isinstance(fresh_cadastres, list)
                                 or any(not isinstance(value, str) for value in fresh_cadastres)):

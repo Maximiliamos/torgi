@@ -160,9 +160,11 @@ def parse_torgi_gov_date(value: Any) -> datetime | None:
 
 def normalize_torgi_gov_property_address(address: str | None, *, cadastral_number: str | None) -> str | None:
     """Keep the specific property tail of a duplicated administrative address."""
+    from bankrotai.extractors import strip_property_address_nonlocation_tail
     from bankrotai.regions import region_code_from_cadastral_number, region_code_from_text
     from bankrotai.services.geo_feature_precision import expected_locality_name, property_number, property_street
 
+    address = strip_property_address_nonlocation_tail(address)
     if not address or not cadastral_number:
         return address
     parts = re.split(r"\bРоссийская\s+Федерация\b", address, maxsplit=1, flags=re.I)

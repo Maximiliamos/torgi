@@ -149,3 +149,26 @@ def test_gallery_dry_run_reports_observed_count_only_for_exact_bidexpert():
     assert _gallery_preview_change(record, lot, lot) is None
     lot.raw_data["bidexpert_gallery_v1"]["external_id"] = "bidexpert:1235"
     assert _gallery_preview_change(record, None, lot) is None
+
+
+def test_tbankrot_stale_step_price_preview_preserves_a_newer_price():
+    session, record, evidence = fixture()
+    source = session.scalar(select(SourceLot).where(SourceLot.processed_lot_id == record.id))
+    record.source_system = source.source_system = "tbankrot.ru"
+    record.external_id = source.external_id = "tbankrot:177"
+    lot = evidence[0]["normalized"]
+    lot.update(source_system="tbankrot.ru", external_id="tbankrot:177", raw_data={
+        "detail_identity_verified": True,
+        "detail_external_id": "tbankrot:177",
+        "detail_current_price_rejected_as_auction_step": 10,
+        "repair_observed_fields": ["current_price"],
+    })
+    session.commit()
+    plan = repair_reported_lots(session, evidence=evidence)["items"][0]
+    assert plan["changes"]["current_price"] == {"before": 10.0, "after": None}
+    source.current_price = 11
+    session.commit()
+    new_plan = repair_reported_lots(session, evidence=evidence)["items"][0]
+    assert "current_price" not in new_plan["changes"]
+    assert float(record.current_price) == 10
+    assert float(source.current_price) == 11

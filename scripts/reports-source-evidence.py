@@ -41,6 +41,7 @@ async def fetch(report):
             "title", "description", "category", "address", "cadastral_number", "auction_status",
             *[name for name, marker in (("start_price", "detail_start_price_verified"),
                                        ("current_price", "detail_current_price_verified")) if lot.raw_data.get(marker)],
+            *(["current_price"] if lot.raw_data.get("detail_current_price_rejected_as_auction_step") is not None else []),
             *[name for name in ("application_deadline", "auction_at") if getattr(lot, name) is not None],
         ]
         return lot
