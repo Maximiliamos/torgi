@@ -70,3 +70,19 @@ def test_partial_street_is_only_a_center_candidate_and_landmarks_are_excluded():
     item.address = address
     item.description = "ул. Советская, дом 2"
     assert locator(item) is None
+
+
+@pytest.mark.parametrize(("address", "place"), [
+    ("Калужская область, д. Харское. Расположение: до г. Калуги – 17 км.", "харское"),
+    ("Калужская область, д.Никольское. Сбербанк-АСТ", "никольское"),
+    ("с. Покровское. Площадь 835 кв.м", "покровское"),
+    ("д. Алтухово земельный участок 27е", "алтухово"),
+    ("поселок городского типа Редкино", "редкино"),
+    ("д. Куркино (", "куркино"),
+    ("г. Вичуга, д. б/н", "вичуга"),
+    ("с. им. Карла Либкнехта. Ограничения: санитарная зона", "им. карла либкнехта"),
+    ("обл. Московская, г. Истра, д. Алтухово", "алтухово"),
+])
+def test_locality_excludes_object_and_marketplace_suffixes(address, place):
+    from bankrotai.services.geo_feature_precision import expected_locality_name
+    assert expected_locality_name(address) == place

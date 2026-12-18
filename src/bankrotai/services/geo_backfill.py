@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bankrotai.services.geographic_source_identity import geographic_source_identity_condition
-from bankrotai.services.geo_locality import requeue_localities_once, resolve_with_locality
+from bankrotai.services.geo_locality import requeue_localities_once, requeue_locality_repairs, resolve_with_locality
 
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -1361,7 +1361,7 @@ def _geocode_pending_lots_unlocked(
     now = utc_now()
     with session_factory() as session:
         strategy_requeued = (
-            _refresh_failures_for_current_strategy(session) + requeue_localities_once(session)
+            _refresh_failures_for_current_strategy(session) + requeue_localities_once(session) + requeue_locality_repairs(session)
             if refresh_strategy and not target_lot_ids
             else 0
         )
