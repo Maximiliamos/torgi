@@ -66,3 +66,35 @@ def test_moscow_is_not_an_apartment_and_pskov_is_not_yuzhny():
     with patch("requests.get") as get:
         get.return_value.json.return_value = {"features": [bad]}
         assert geo.PhotonGeocoder("http://photon:2322").geocode("Псков, Советская улица, 29Д") is None
+
+
+@pytest.mark.parametrize("missing", [[], {"data": []}])
+def test_empty_cadastral_lookup_does_not_block_next_object(monkeypatch, missing):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(nspdmps, "_next", 0)
+    response = Mock(status_code=200)
+    response.json.side_effect = [missing, missing, missing, {"features": [feature()]}]
+    with (patch.object(nspdmps, "require_provider"), patch.object(nspdmps.time, "sleep"),
+          patch.object(nspdmps, "cadastral_get", return_value=response),
+          patch.object(nspdmps, "record_provider_failure") as failed,
+          patch.object(nspdmps, "record_provider_success") as success):
+        for _ in range(3):
+            assert nspdmps.lookup(CAD, None, "") is None
+        assert nspdmps.lookup(CAD, None, "").source == "nspdmps"
+        assert success.call_count == 4
+        failed.assert_not_called()
+
+
+def test_malformed_response_still_trips_protocol_guard(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(nspdmps, "_next", 0)
+    response = Mock(status_code=200)
+    response.json.return_value = [{"unrecognized": True}]
+    with (patch.object(nspdmps, "require_provider"),
+          patch.object(nspdmps, "cadastral_get", return_value=response),
+          patch.object(nspdmps, "record_provider_failure") as failed,
+          pytest.raises(nspdmps.GeoProviderUnavailable)):
+        nspdmps.lookup(CAD, None, "")
+    failed.assert_called_once_with("nspdmps", "provider_protocol")

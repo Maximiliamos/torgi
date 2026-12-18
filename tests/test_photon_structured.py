@@ -52,3 +52,21 @@ def test_hyphenated_letter_is_not_the_base_building():
     assert number != normalize_house("77")
     assert property_number("дом 7-12") == "7-12"
     assert property_number("дом 7 - земельный участок") == "7"
+
+
+def test_fractional_number_bypasses_rejected_structured_syntax_but_stays_exact():
+    search = list(queries("г. Пушкино, пл. Советская, д. 1/7", [], "пушкино",
+                          ("площадь", "советская"), "1/7", "50"))
+    assert [route for route, params in search] == ["api"]
+    assert search[0][1]["q"].endswith(", 1/7")
+    assert search[0][1]["layer"] == "house"
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [37.8, 56.0]},
+        "properties": {"city": "Пушкино", "street": "Советская площадь", "housenumber": "7",
+                       "state": "Московская область"}}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        assert geo.PhotonGeocoder("http://photon").geocode(
+            "Московская область, г. Пушкино, пл. Советская, д. 1/7") is None
+        assert get.call_count == 1
+        assert get.call_args.args[0].endswith("/api")

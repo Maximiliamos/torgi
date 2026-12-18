@@ -53,6 +53,10 @@ def _get(path, params, *, retry_dns=True):
         else:
             if isinstance(payload, dict):
                 payload = payload.get("data", payload)
+            # nspdCadNumData returns HTTP 200 with [] for an absent object.
+            # A query miss must not open the provider circuit for other lots.
+            if path == "nspdCadNumData" and payload == []:
+                payload = {"features": []}
             if isinstance(payload, dict) and "properties" in payload:
                 payload = {"features": [payload]}
             if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
