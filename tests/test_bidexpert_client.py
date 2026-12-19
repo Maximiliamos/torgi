@@ -376,3 +376,27 @@ def test_bidexpert_does_not_invent_invalid_auction_timestamp(clock):
         <div class="bid-card-content-item"><div class="title">Дата торгов:</div>
           <div class="content">{clock}</div></div></div>""", lot_id="491", endpoint="fixture")
     assert lot.auction_at is None
+
+
+def test_bidexpert_local_lot_number_requires_independent_card_url():
+    endpoint = "https://bidexpert.ru/bids/lot/?n=1145684"
+    marker = f'<input name="page" type="hidden" value="{endpoint}"/>'
+    html = f"""<html><head><title>ЛОТ № 1, лот №1145684</title></head>
+        <body>{marker}<div class="section-title">Земельный участок</div>
+        <div class="bid-info"><div class="bid-card">
+        <div class="bid-card-content-item"><div class="title">Описание лота:</div>
+        <div class="content">Земельный участок, кадастровый номер 34:16:050002:898</div></div>
+        </div></div></body></html>"""
+    client = BidExpertClient()
+    item = client.parse_detail_html(html, lot_id="1145684", endpoint=endpoint)
+    assert item.external_id == "bidexpert:1145684"
+    assert item.cadastral_number == "34:16:050002:898"
+    for invalid in (
+        html.replace(marker, ""), html.replace(marker, marker * 2),
+        html.replace("n=1145684", "n=1145685"), html.replace("№1145684", "№1145685"),
+        html.replace("№ 1,", "№ 1145687,"), html.replace("№ 1,", "№ 1, лот № 2,"),
+    ):
+        with pytest.raises(ValueError, match="identity mismatch"):
+            client.parse_detail_html(invalid, lot_id="1145684", endpoint=endpoint)
+    with pytest.raises(ValueError, match="identity mismatch"):
+        client.parse_detail_html(html, lot_id="1", endpoint=endpoint)
