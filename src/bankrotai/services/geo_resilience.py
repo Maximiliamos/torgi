@@ -291,7 +291,10 @@ def last_available_success(provider: str) -> float | None:
         "nspd_cadastral": "nspd", "nspd_cadastral_alt": "nspd",
         "ik12_cadastral": "ik12", "ik12_cadastral_alt": "ik12",
     }.get(provider, provider)
-    external = provider in EXTERNAL_PROVIDERS and provider not in LOCAL_PROVIDERS
+    # Only query providers can certify recovery; route-only TLS probes cannot.
+    if provider.startswith("probe:") or provider not in EXTERNAL_PROVIDERS | LOCAL_PROVIDERS:
+        return None
+    external = provider in EXTERNAL_PROVIDERS
     if not provider_allowed(provider, external=external):
         return None
     return provider_health(provider).last_success_at
