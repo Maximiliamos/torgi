@@ -373,3 +373,15 @@ def test_date_refresh_keeps_procedure_dates_from_page_one_for_a_verified_page_tw
     pages[1] = numbered(2, CASES[1], timeline.replace("15:00:00", "16:00:00"))
     with pytest.raises(NistpCardError, match="conflicting_procedure_dates_across_lot_pages"):
         fetch()
+
+
+def test_repeated_amendments_are_history_but_duplicate_status_is_ambiguous():
+    html = _document(*CASES)
+    rows = ('<tr><td class="label">Изменения в торгах</td><td>Старое значение</td></tr>'
+            '<tr><td class="label">Изменения в торгах</td><td>Исправлено</td></tr>')
+    changed = html.replace("</tbody>", rows + "</tbody>", 1)
+    assert changed != html
+    assert (parse_nistp_shared_trade_card(changed, trade_nid="502957")
+            == parse_nistp_shared_trade_card(html, trade_nid="502957"))
+    with pytest.raises(NistpCardError, match="duplicate_individual_lot_field"):
+        parse_nistp_shared_trade_card(changed.replace("Изменения в торгах", "Статус торгов"), trade_nid="502957")
