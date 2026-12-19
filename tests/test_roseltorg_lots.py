@@ -102,3 +102,13 @@ def test_purchase_filter_and_explicit_start(monkeypatch):
     assert fetch(monkeypatch, card()).application_start_at is None
     item = fetch(monkeypatch, card().replace("Публикация извещения", "Дата и время начала приёма заявок"))
     assert item.application_start_at.isoformat() == "2026-12-11T20:00:00"
+
+
+def test_verified_cancellation_requires_exact_label_and_only_one_badge(monkeypatch):
+    cancelled = card().replace('lot-sidebar__status--acceptance">Прием заявок',
+                               'lot-sidebar__status lot-sidebar__status--canceled">Процедура отменена')
+    assert fetch(monkeypatch, cancelled).auction_status == "closed"
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, cancelled.replace("Процедура отменена", "Прием заявок"))
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, cancelled.replace("<h1", '<div class="lot-sidebar__status--acceptance">Прием заявок</div><h1'))

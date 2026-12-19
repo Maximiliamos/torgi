@@ -195,3 +195,14 @@ def test_location_recovery_refreshes_empty_source_once(monkeypatch):
     assert source.raw_data[KEY]["status"] == "updated"
     assert session.query(GeoFailure).one().status == "queued"
     assert run_batch(factory) == {}
+
+
+def test_compound_detail_does_not_copy_one_address_to_two_properties() -> None:
+    session = _session()
+    lot_id = _seed(session)
+    detail = _detail()
+    detail.raw_data["cadastral_numbers"] = ["50:55:0030416:1229", "50:55:0030416:1230"]
+    result = repair_source_details_for_geo(session, details=[(lot_id, detail)], apply=True)
+    assert result["updated"] == 0
+    assert result["rejections"] == [{"lot_id": lot_id, "reason": "multiple_or_conflicting_property_identities"}]
+    assert session.get(ProcessedLot, lot_id).address is None

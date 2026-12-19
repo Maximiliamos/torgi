@@ -79,6 +79,9 @@ def _label_values(table: Tag) -> dict[str, str]:
             continue
         name = _clean(cells[0].get_text(" ", strip=True)).casefold()
         value = _clean(cells[1].get_text(" ", strip=True))
+        # NISTP renders one history row per amendment. These are not lot facts.
+        if name == "изменения в торгах":
+            continue
         if name in fields:
             raise NistpCardError("duplicate_individual_lot_field")
         fields[name] = value
