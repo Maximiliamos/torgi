@@ -99,6 +99,9 @@ def parse_roseltorg(profile, content, url, external_id):
     status = observed if observed in {"active", "paused", "scheduled"} else "unknown"
     dates: dict[str, datetime] = {}
     labels = {"дата и время приема заявок": "start",
+              "дата и время начала подачи заявок": "start",
+              "дата и время начала приема заявок": "start",
+              "дата и время начала аукциона": "auction",
               "дата и время окончания приема заявок": "end",
               "дата и время окончания подачи заявок": "end",
               "проведение торгов": "auction"}

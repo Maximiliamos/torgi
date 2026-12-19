@@ -30,9 +30,12 @@ def test_bad_procedure_data_never_replaces_facts_or_allows_network_errors(source
         enforce_source_quarantine_limit(result)
 
 
-def test_scattered_price_conflicts_still_have_density_and_hard_limits():
-    reason = "arbbitlot_catalogue_detail_start_price_mismatch"
-    result = SourceSyncResult("arbbitlot.ru", items_seen=11090, quarantined_records=21,
+@pytest.mark.parametrize(("source", "reason"), [
+    ("arbbitlot.ru", "arbbitlot_catalogue_detail_start_price_mismatch"),
+    ("rus-on.ru", "etp_detail_start_price_conflicts_with_listing"),
+])
+def test_scattered_price_conflicts_still_have_density_and_hard_limits(source, reason):
+    result = SourceSyncResult(source, items_seen=11090, quarantined_records=21,
                               quarantine_reasons={reason: 21})
     enforce_source_quarantine_limit(result)
     result.items_seen = 100

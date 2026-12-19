@@ -671,6 +671,14 @@ class MetsPublicPilot:
                         time.sleep(delay)
                         continue
                     response.raise_for_status()
+                    # The retired mirror sends every SKU to the meetings index.
+                    # Only retry the independently validated canonical SKU URL.
+                    if (detail and urlsplit(request_url).netloc == "meetings.m-ets.ru"
+                            and response.status_code == 308
+                            and response.headers.get("Location") == "https://m-ets.ru/meets"):
+                        self._mirror_placeholder_until = time.monotonic() + 60.0
+                        placeholder_seen = True
+                        break
                     if 300 <= response.status_code < 400:
                         raise MetsEvidenceError("Redirect from public M-ETS page; do not follow")
                     if "text/html" not in response.headers.get("Content-Type", "text/html").lower():

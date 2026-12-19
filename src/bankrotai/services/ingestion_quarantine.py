@@ -92,10 +92,14 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
     limit = MAX_QUARANTINED_RECORDS_PER_SOURCE
     # A long walk can contain sparse, independently rejected price conflicts.
     # Do not let these consume the schema-error allowance or allow archival.
-    if result.source_system == "arbbitlot.ru" and set(result.quarantine_reasons) <= {
+    sparse_prices = result.source_system == "arbbitlot.ru" and set(result.quarantine_reasons) <= {
         "arbbitlot_catalogue_detail_start_price_mismatch",
         "arbbitlot_catalogue_detail_current_price_mismatch",
-    } and result.quarantine_reasons:
+    }
+    sparse_rus_on = result.source_system == "rus-on.ru" and set(result.quarantine_reasons) == {
+        "etp_detail_start_price_conflicts_with_listing",
+    }
+    if (sparse_prices or sparse_rus_on) and result.quarantine_reasons:
         limit = max(limit, min(100, result.items_seen // 200))
     if result.quarantined_records > limit:
         raise RuntimeError(

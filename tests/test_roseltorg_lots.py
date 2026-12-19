@@ -95,3 +95,10 @@ def test_appearance_of_acceptance_badge_cannot_override_its_status_text(monkeypa
 def test_invalid_calendar_clock_is_a_scoped_schema_error(monkeypatch):
     with pytest.raises(SourceSchemaError, match="calendar clock"):
         fetch(monkeypatch, card().replace("25.01.27", "31.02.27"))
+
+
+def test_purchase_filter_and_explicit_start(monkeypatch):
+    assert "sale=3&" in connector_registry.create("roseltorg.ru").profile.listing_url
+    assert fetch(monkeypatch, card()).application_start_at is None
+    item = fetch(monkeypatch, card().replace("Публикация извещения", "Дата и время начала приёма заявок"))
+    assert item.application_start_at.isoformat() == "2026-12-11T20:00:00"
