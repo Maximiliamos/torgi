@@ -118,7 +118,7 @@ def test_transport_one_public_lookup_no_redirect_and_budget_blocks_repeat(monkey
     assert geocoder.search(CAD)
     with pytest.raises(provider.Reestr54Deferred, match="shared_budget"):
         geocoder.search(CAD)
-    assert geocoder.search("54:35:101475:10") is None
+    assert geocoder.search("99:35:101475:10") is None
     post.assert_called_once()
     assert post.call_args.args == (provider.SEARCH_URL,)
     assert post.call_args.kwargs["json"] == {"query": CAD, "zoom": 12}
@@ -215,3 +215,49 @@ def test_provider_budget_does_not_convert_a_local_miss_into_an_operational_failu
     assert result and result.lat is None
     stages = [step for step in result.attempts if step.get("source") == provider.SOURCE]
     assert stages == [{"source": provider.SOURCE, "valid": False, "reason": "shared_budget_or_provider_hold"}]
+
+
+def _projected_ring(lat, lon):
+    import math
+    def to_mercator(a,b):
+        return [6378137.0*math.radians(b), 6378137.0*math.asinh(math.tan(math.radians(a)))]
+    return [to_mercator(lat+a,lon+b) for a,b in (
+        (0,0),(0,0.001),(0.001,0.001),(0.001,0),(0,0),
+    )]
+
+
+@pytest.mark.parametrize("cad,lat,lon,address", [
+    ("39:15:130826:130", 54.706, 20.513, "Калининградская область, г. Калининград"),
+    ("16:50:320201:503", 55.790, 49.207, "Республика Татарстан, г. Казань"),
+    ("66:41:0510069:2231", 56.783, 60.690, "Свердловская область, г. Екатеринбург"),
+    ("54:35:101475:10", 55.031, 82.920, "Новосибирская область, г. Новосибирск"),
+    ("25:28:010044:1097", 43.121, 131.950, "Приморский край, г. Владивосток"),
+    ("87:06:010101:1", 66.051, -169.667, "Чукотский автономный округ"),
+])
+def test_nationwide_region_validation_and_worker_fallback(monkeypatch, cad, lat, lon, address):
+    stub_runtime(monkeypatch)
+    feat = feature(cad, geometry={"type":"Polygon", "coordinates":[_projected_ring(lat,lon)]})
+    feat["properties"]["options"]["readable_address"] = address
+    exact = provider.parse_exact_response(cad, payload(feat))
+    assert exact and exact.lat == pytest.approx(lat+0.0005) and exact.lon == pytest.approx(lon+0.0005)
+    monkeypatch.setattr(provider._GEOCODER, "search", Mock(return_value=exact))
+    got = geo.resolve_lot_geo(cad, address, bulk=True)
+    assert got and got.source == provider.SOURCE
+    assert got.lat == pytest.approx(lat+0.0005)
+    provider._GEOCODER.search.assert_called_once_with(cad)
+
+
+def test_matching_cadastral_number_does_not_make_another_regions_polygon_valid():
+    cad = "25:28:010044:1097"
+    result = provider.parse_exact_response(cad, payload(feature(cad)))
+    assert result and result.lat is None and not result.has_boundary
+
+
+def test_split_multipolygon_at_date_line_retains_a_point_in_chukotka():
+    cad = "87:06:010101:1"
+    west = _projected_ring(66.0,-179.998)
+    east = _projected_ring(66.0,179.997)
+    feat = feature(cad, geometry={"type":"MultiPolygon", "coordinates":[[west],[east]]})
+    feat["properties"]["options"]["readable_address"] = "Чукотский автономный округ"
+    result = provider.parse_exact_response(cad,payload(feat))
+    assert result and result.lon and abs(result.lon)>179.99 and result.has_boundary

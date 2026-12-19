@@ -1940,8 +1940,8 @@ def validate_geocoding_result(
         return False, "low_confidence"
     expected_cad = (cadastral_number or "").replace(" ", "")
     observed_cad = (result.cadastral_number or "").replace(" ", "")
-    if result.source == "reestr54" and (not expected_cad or not expected_cad.startswith("76:")
-            or expected_cad != observed_cad or not result.has_boundary or not result.geometry_json
+    if result.source == "reestr54" and (not expected_cad or expected_cad != observed_cad
+            or not result.has_boundary or not result.geometry_json
             or result.geometry_json.get("type") not in {"Polygon", "MultiPolygon"}):
         return False, "reestr54_requires_exact_verified_boundary"
     if expected_cad and observed_cad and expected_cad != observed_cad:
@@ -1950,6 +1950,8 @@ def validate_geocoding_result(
     from bankrotai.regions import region_code_from_cadastral_number
 
     expected_region = region_code_from_cadastral_number(expected_cad)
+    if result.source == "reestr54" and not expected_region:
+        return False, "unsupported_region_code"
     if expected_region and address:
         from bankrotai.regions import region_code_from_text
 

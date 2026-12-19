@@ -17,7 +17,10 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from bankrotai.core import get_settings
+from bankrotai.region_sanity import REGION_SANITY_ENVELOPES
+from bankrotai.regions import region_code_from_cadastral_number
 from bankrotai.services.fedresurs_request_budget import retry_after_seconds
+from bankrotai.services.geo_cadastral_properties import CADASTRAL_RE
 from bankrotai.services.geo_geometry import centroid_from_geometry, web_mercator_to_wgs84
 from bankrotai.services.geo_resilience import (
     GeoProviderUnavailable, classify_transport_exception, record_provider_failure,
@@ -34,7 +37,6 @@ _PILOT_INTERVAL_SECONDS = 60
 _MAX_BODY = 512 * 1024
 _MAX_VERTICES = 5000
 _MERCATOR_LIMIT = 20_037_509
-_YAROSLAVL_NUMBER = re.compile(r"76:[0-9]{2}:[0-9]{5,8}:[0-9]{1,10}")
 _TYPES = {36368: "land_plot", 36369: "building"}
 _LIVE_STATUSES = {"ранее учтенный", "учтенный", "актуальный", "актуальные", "внесенный"}
 
@@ -54,14 +56,22 @@ def _cadastre(value: object) -> str | None:
     return re.sub(r"\s+", "", value) if isinstance(value, str) else None
 
 
-def _boundary(geometry: object) -> dict | None:
+def _cadastral_region(number: str) -> str | None:
+    if not number.isascii() or len(number) > 32 or not CADASTRAL_RE.fullmatch(number):
+        return None
+    code = region_code_from_cadastral_number(number)
+    return code if code in REGION_SANITY_ENVELOPES else None
+
+
+def _boundary(geometry: object, region: str) -> dict | None:
     if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
         return None
     coordinates = geometry.get("coordinates")
     polygons = [coordinates] if geometry["type"] == "Polygon" else coordinates
     if not isinstance(polygons, list) or not polygons or len(polygons) > 32:
         return None
-    vertices: list[tuple[float, float]] = []
+    vertex_count = 0
+    envelope = REGION_SANITY_ENVELOPES[region]
     converted: list[list[list[list[float]]]] = []
     for polygon in polygons:
         if not isinstance(polygon, list) or not polygon or len(polygon) > 64:
@@ -69,7 +79,7 @@ def _boundary(geometry: object) -> dict | None:
         new_polygon: list[list[list[float]]] = []
         for ring in polygon:
             if (not isinstance(ring, list) or len(ring) < 4 or ring[0] != ring[-1]
-                    or len(vertices) + len(ring) > _MAX_VERTICES):
+                    or vertex_count + len(ring) > _MAX_VERTICES):
                 return None
             new_ring: list[list[float]] = []
             for vertex in ring:
@@ -78,13 +88,19 @@ def _boundary(geometry: object) -> dict | None:
                 ):
                     return None
                 x, y = vertex
-                vertices.append((x, y))
-                new_ring.append(list(web_mercator_to_wgs84(x, y)))
+                lon, lat = web_mercator_to_wgs84(x, y)
+                if not envelope.contains(lat, lon):
+                    return None
+                new_ring.append([lon, lat])
+            # An unsplit ring that jumps at the antimeridian cannot be fed
+            # directly to the point-in-polygon calculation. Split polygons
+            # on either side of the date line remain supported.
+            longitudes = [point[0] for point in new_ring]
+            if max(longitudes) - min(longitudes) > 180:
+                return None
+            vertex_count += len(new_ring)
             new_polygon.append(new_ring)
         converted.append(new_polygon)
-    # Reject obviously implausible multi-geometry before deriving a point.
-    if any(max(axis) - min(axis) > 50_000 for axis in zip(*vertices, strict=True)):
-        return None
     return {"type": geometry["type"], "coordinates": converted[0] if geometry["type"] == "Polygon" else converted}
 
 
@@ -96,8 +112,9 @@ def _status(value: object) -> str | None:
 def parse_exact_response(cadastral_number: str, payload: Any) -> CadastralObjectResult | None:
     from bankrotai.geo import CadastralObjectResult, validate_geocoding_result
 
-    if not _YAROSLAVL_NUMBER.fullmatch(cadastral_number):
-        raise ValueError("outside configured cadastral pilot")
+    region = _cadastral_region(cadastral_number)
+    if region is None:
+        raise ValueError("invalid or unsupported cadastral district")
     if not isinstance(payload, dict) or payload.get("kind") not in ("not_found", "feature", "features"):
         raise ValueError("unexpected Reestr54 search response")
     features = payload.get("features")
@@ -127,7 +144,7 @@ def parse_exact_response(cadastral_number: str, payload: Any) -> CadastralObject
     object_type = _TYPES.get(category) if type(category) is int else None
     source_status = _text(options.get("status"), 80)
     address = _text(options.get("readable_address"))
-    geometry = _boundary(feature.get("geometry"))
+    geometry = _boundary(feature.get("geometry"), region)
     lat, lon = centroid_from_geometry(geometry)
     proof = {
         "provider_endpoint": SEARCH_URL,
@@ -152,7 +169,7 @@ def parse_exact_response(cadastral_number: str, payload: Any) -> CadastralObject
             source=SOURCE, confidence="medium", raw=proof, info={"Статус": source_status},
         )
         valid, reason = validate_geocoding_result(
-            result, cadastral_number=cadastral_number, address=None, region_name=None, region_code="76",
+            result, cadastral_number=cadastral_number, address=None, region_name=None, region_code=region,
         )
         if valid:
             return result
@@ -192,7 +209,7 @@ class Reestr54Geocoder:
             return
 
     def search(self, cadastral_number: str) -> CadastralObjectResult | None:
-        if not _YAROSLAVL_NUMBER.fullmatch(cadastral_number):
+        if _cadastral_region(cadastral_number) is None:
             return None
         require_provider(SOURCE, external=True)
         self._reserve()
@@ -236,7 +253,7 @@ def try_reestr54(candidate: str, *, bulk: bool, address: str | None,
                  attempts: list[dict[str, Any]]) -> CadastralObjectResult | None:
     settings = get_settings()
     if (not settings.geo_reestr54_enabled or (bulk and not settings.geo_bulk_reestr54_fallback)
-            or not _YAROSLAVL_NUMBER.fullmatch(candidate)):
+            or _cadastral_region(candidate) is None):
         return None
     from bankrotai.services.geo_feature_precision import property_number, property_street
 
