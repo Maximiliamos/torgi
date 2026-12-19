@@ -34,7 +34,7 @@ def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str]
     if latest is None:
         return True, None
     catalogue = session.scalar(select(run.finished_at).where(
-        run.trigger_type.in_(("scheduled_incr", "scheduled_full")),
+        run.trigger_type.in_(("scheduled_incr", "scheduled_full", "manual_full")),
         run.status.in_(("success", "partial", "failed")), run.finished_at.is_not(None),
     ).order_by(run.finished_at.desc()).limit(1))
     if catalogue and catalogue > latest.created_at:
