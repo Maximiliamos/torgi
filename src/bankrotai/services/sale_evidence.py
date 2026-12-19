@@ -137,6 +137,8 @@ class Walk:
             raise RuntimeError(f"{self.source}: catalogue cursor cycle")
         scope = str(meta.get("region_id") or meta.get("requested_category_group")
                     or meta.get("current_category") or self.source)
+        if self.source == "torgi-russia.ru" and meta.get("region_walk_retry") is True:
+            scope += ":retry"
         rows = []
         for index, lot in enumerate(page.items):
             reason = normalized_lot_rejection_reason(lot, expected_source=self.source)
