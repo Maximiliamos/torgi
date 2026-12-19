@@ -815,25 +815,28 @@ class FabrikantConnector(HtmlEtpConnector):
             if isinstance(filters, EtpSearchFilters)
             else EtpSearchFilters(**(filters or {}))
         )
-        page = max(1, int(cursor or normalized.page))
-        if page == 1 or not hasattr(self, "_seen_procedures"):
+        from bankrotai.connectors.etp_sources.fabrikant_intake import next_search, supplement_url
+        status = None
+        if cursor and cursor.startswith("intake:"):
+            url, status, page = supplement_url(cursor, CATALOGUE_URL)
+            response = await asyncio.to_thread(self._read_get, url)
+        else:
+            page = max(1, int(cursor or normalized.page))
+            response = await asyncio.to_thread(self._request, page)
+        if (page == 1 and status is None) or not hasattr(self, "_seen_procedures"):
             self._seen_procedures = set()
-        response = await asyncio.to_thread(self._request, page)
-        lots = await asyncio.to_thread(self._resolve_page, response, page=page)
         page_contract = parse_catalogue_page(
             response.content,
             base_url=response.url or self.profile.listing_url,
             page=page,
         )
-        next_cursor = (
-            str(page + 1)
-            if page_contract.has_next_page
-            else None
-        )
+        next_cursor = next_search(response.content, page, page_contract.has_next_page, status)
+        lots = await asyncio.to_thread(self._resolve_page, response, page=page)
         return ConnectorPage(
             items=lots,
             next_cursor=next_cursor,
             metadata={
+                "requested_category_group": f"intake:{status}" if status else self.source_id,
                 "catalogue_pagination": page_evidence(self.source_id, response.content, page, next_cursor, None, len(lots)),
                 "source": self.source_id,
                 "page": page,
