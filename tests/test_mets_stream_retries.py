@@ -76,3 +76,15 @@ def test_observed_spinner_is_temporarily_skipped_for_next_exact_lot(monkeypatch)
     pilot._get(URL)
     pilot._get("https://m-ets.ru/244025-6")
     assert session.calls == ["https://meetings.m-ets.ru/244025-5", URL, "https://m-ets.ru/244025-6"]
+
+
+def test_retired_mirror_index_switches_to_same_canonical_sku_only():
+    redirect = Response()
+    redirect.status_code = 308
+    redirect.headers = {"Location": "https://m-ets.ru/meets"}
+    session = Session([redirect, Response(), Response()])
+    pilot = MetsPublicPilot(session=session)
+    for _ in range(2):
+        assert parse_mets_lot(pilot._get(URL), URL).start_price == 1_000_000
+    assert session.calls == ["https://meetings.m-ets.ru/244025-5", URL, URL]
+    assert redirect.closed

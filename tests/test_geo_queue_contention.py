@@ -48,3 +48,22 @@ def test_reserve_pacing_lock_released_before_http_and_real_429_honored(monkeypat
             nspdmps._get("tooltips", {})
         assert second.value.category == "circuit_open"
         assert request.call_count == 1
+
+
+def test_interactive_timeout_does_not_independently_block_bulk_queries():
+    client = geo.CadastralGeocoder()
+    with (patch.object(geo, "require_provider"), patch.object(geo, "nspd_tls_verify", return_value=True),
+          patch.object(geo, "record_provider_failure", return_value=health.ProviderHealth(provider="nspd")),
+          patch.object(geo, "cadastral_get", side_effect=requests.ReadTimeout())):
+        with pytest.raises(health.GeoProviderUnavailable):
+            client._search_nspd_geoportal("76:23:011401:8268", interactive=True)
+    assert client._circuit_available("nspd")
+
+
+def test_suggestion_errors_are_separate_from_number_lookup_in_batch_report():
+    from bankrotai.services.geo_backfill import _geocoding_failure_reason
+    value = geo.CadastralObjectResult(query="example", source="nspdmps", attempts=[
+        {"source": "nspdmps", "provider": "nspdmps_tooltips", "operational": True,
+         "valid": False, "reason": "provider_protocol"}
+    ])
+    assert _geocoding_failure_reason(value) == "nspdmps_tooltips:provider_protocol"

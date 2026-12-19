@@ -6,12 +6,11 @@ The network call refuses redirects; no uploads, writes or archival.
 """
 from __future__ import annotations
 
-import asyncio
 import re
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from bankrotai.connectors.etp_sources.nistp_detail_sections import get_nistp_lot
+from bankrotai.connectors.etp_sources.nistp_paging import read_section
 from bankrotai.domain import NormalizedLot
 
 if TYPE_CHECKING:
@@ -30,17 +29,9 @@ async def fetch_nistp_lot(connector: HtmlEtpConnector, external_id: str) -> Norm
     detail_url = _safe_provider_url(
         connector.profile, f"https://nistp.ru/bankrot/trade_view.php?trade_nid={trade_nid}"
     )
-    response = await asyncio.to_thread(
-        connector._read_request, "get", detail_url,
-        timeout=connector.timeout, allow_redirects=False,
-    )
-    section = get_nistp_lot(
-        response.content, trade_nid=trade_nid, lot_number=int(lot_text),
-    )
+    section, dates, kind = await read_section(connector, detail_url, trade_nid, int(lot_text))
     if section.external_id != external_id:
         raise SourceSchemaError("nistp.ru: fetched individual lot identity mismatch")
-    from bankrotai.connectors.etp_sources.nistp_procedure_dates import procedure_dates, procedure_auction_type
-    dates = procedure_dates(response.content)
     return NormalizedLot(
         external_id=section.external_id,
         source="nistp",
@@ -63,7 +54,7 @@ async def fetch_nistp_lot(connector: HtmlEtpConnector, external_id: str) -> Norm
         application_start_at=dates.get('application_start_at'),
         application_deadline=dates.get('application_deadline'),
         auction_at=dates.get('auction_at'), auction_timezone='Europe/Moscow' if dates else None,
-        auction_type=procedure_auction_type(response.content),
+        auction_type=kind,
         raw_data={
             'detail_dates_verified': bool(dates),
             "trade_id": section.trade_code,

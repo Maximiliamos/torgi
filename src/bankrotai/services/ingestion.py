@@ -642,6 +642,7 @@ class NationwideIngestionService:
         accepted = []
         page_ids: set[str] = set()
         quarantine_before = result.quarantined_records
+        prior_reasons = result.quarantine_reasons.copy()
         normalized_lots = list(partition_normalized_lots(result, lots))
         from bankrotai.services.source_lot_exclusions import excluded_ids
         with self.session_factory() as lookup_session:
@@ -755,7 +756,12 @@ class NationwideIngestionService:
                     previous_raw = previous.raw_data if previous and isinstance(previous.raw_data, dict) else {}
                     keep_verified_closure(lot, previous, previous_raw)
             if result.quarantined_records - quarantine_before > MAX_QUARANTINED_RECORDS_PER_PAGE:
-                raise RuntimeError(f"{result.source_system} page has systemic malformed detail records")
+                # A page may contain many sibling lots with the same invalid
+                # procedure-level data. Discard them all, keeping the source
+                # limit, without stopping a walk for a single bad procedure.
+                from bankrotai.services.ingestion_quarantine import isolated_procedure_errors
+                if not isolated_procedure_errors(result, prior_reasons):
+                    raise RuntimeError(f"{result.source_system} page has systemic malformed detail records")
             enforce_source_quarantine_limit(result)
         # Detail enrichment can reveal that a catalogue's generic "real_estate"
         # label was wrong. Apply the same contract again before either writer.

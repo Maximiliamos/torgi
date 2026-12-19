@@ -1288,6 +1288,8 @@ def _geocoding_failure_reason(value: Any) -> str:
                 continue
             reason = attempt.get("reason")
             source = attempt.get("source")
+            if attempt.get("provider") == "nspdmps_tooltips":
+                source = "nspdmps_tooltips"
             if reason and (attempt.get("operational") or is_operational_category(reason)):
                 return f"{source or 'provider'}:{reason}"[:160]
     if isinstance(value, Exception):

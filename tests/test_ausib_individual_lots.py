@@ -166,3 +166,14 @@ def test_property_address_excludes_inspection_office_and_handles_joined_number()
     assert items[0].cadastral_number == "42:24:0101030:8050"
     assert items[0].address == "г. Кемерово, ул. Садовая, дом 3"
     assert items[1].address is None
+
+
+def test_numbered_loader_can_jump_to_owning_page_but_not_substitute_a_sibling():
+    pager = f'<a onclick="changeLotsPage({TRADE}, 1)">1</a> | <span class="paginatorSelectedPage">2</span>'
+    html = fragment(table(84)).replace(b"[1 ", ("[" + pager).encode())
+    items, _ = parse_lots(PROFILE, general(), html, trade=TRADE, selected_number="84")
+    assert [item.external_id for item in items] == [f"ausib.ru:{TRADE}:84"]
+    with pytest.raises(SourceSchemaError, match="unexpected selected"):
+        parse_lots(PROFILE, general(), html, trade=TRADE)
+    with pytest.raises(SourceSchemaError, match="requested numbered"):
+        parse_lots(PROFILE, general(), html, trade=TRADE, selected_number="83")

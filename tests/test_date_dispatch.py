@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
+import pytest
 from sqlalchemy import select
 
 from bankrotai import tasks
@@ -13,13 +14,14 @@ from bankrotai.services.map_auction_dates import RECEIPT
 from test_gis_batch_persistence import sessions
 
 
-def test_long_catalogue_does_not_lose_date_job_and_duplicate_ticks_are_ignored():
+@pytest.mark.parametrize("trigger", ["scheduled_incr", "scheduled_full", "manual_full"])
+def test_long_catalogue_does_not_lose_date_job_and_duplicate_ticks_are_ignored(trigger):
     now = utc_now()
     with sessions()() as session:
         session.add(LotSyncRun(id="previous", trigger_type="auction_dates", triggered_by=dispatch.AUTO,
                                status="success", created_at=now-timedelta(hours=9),
                                finished_at=now-timedelta(hours=8)))
-        catalogue = LotSyncRun(id="nation", trigger_type="scheduled_incr", status="running",
+        catalogue = LotSyncRun(id="nation", trigger_type=trigger, status="running",
                                created_at=now-timedelta(hours=7))
         session.add(catalogue)
         session.flush()

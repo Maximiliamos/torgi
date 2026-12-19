@@ -89,7 +89,19 @@ def partition_normalized_lots(
 
 
 def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
-    if result.quarantined_records > MAX_QUARANTINED_RECORDS_PER_SOURCE:
+    limit = MAX_QUARANTINED_RECORDS_PER_SOURCE
+    # A long walk can contain sparse, independently rejected price conflicts.
+    # Do not let these consume the schema-error allowance or allow archival.
+    sparse_prices = result.source_system == "arbbitlot.ru" and set(result.quarantine_reasons) <= {
+        "arbbitlot_catalogue_detail_start_price_mismatch",
+        "arbbitlot_catalogue_detail_current_price_mismatch",
+    }
+    sparse_rus_on = result.source_system == "rus-on.ru" and set(result.quarantine_reasons) == {
+        "etp_detail_start_price_conflicts_with_listing",
+    }
+    if (sparse_prices or sparse_rus_on) and result.quarantine_reasons:
+        limit = max(limit, min(100, result.items_seen // 200))
+    if result.quarantined_records > limit:
         raise RuntimeError(
             f"{result.source_system} has systemic malformed normalized records; "
             f"quarantined={result.quarantined_records}"
@@ -112,11 +124,12 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     )
     incomplete_offer = (
         result.source_system == "etp-profit.ru" and isinstance(exc, SourceSchemaError)
-        and reason in {"Missing or incomplete Profit schedule", "Invalid Profit period boundaries"}
+        and reason in {"Missing or incomplete Profit schedule", "Invalid Profit period boundaries",
+                       "Invalid Profit application period"}
     )
     inactive_or_unpriced = (
         result.source_system == "roseltorg.ru" and isinstance(exc, SourceSchemaError)
-        and reason == "Roseltorg price or acceptance state not verified"
+        and reason in {"Roseltorg price or acceptance state not verified", "Unverified Roseltorg transaction or subject"}
     )
     conflicting_rus_on_price = (
         result.source_system == "rus-on.ru" and type(exc) is ValueError
@@ -139,3 +152,13 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
         "quarantine_samples": [quarantine_sample(lot, reason=reason)],
     })
     return True
+
+
+def isolated_procedure_errors(result: SourceSyncResult, previous: dict[str, int]) -> bool:
+    """Only explicit business-data rejections on otherwise identified cards."""
+    expected = {
+        "etp-profit.ru": "Invalid Profit application period",
+        "roseltorg.ru": "Unverified Roseltorg transaction or subject",
+    }.get(result.source_system)
+    changed = {k for k, v in result.quarantine_reasons.items() if v > previous.get(k, 0)}
+    return expected is not None and changed == {expected}

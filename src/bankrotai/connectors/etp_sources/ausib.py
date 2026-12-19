@@ -126,11 +126,20 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
         raise SourceSchemaError("ausib.ru: pagination belongs to another trade")
     pages = {int(p) for _, p in callbacks}
     controls = re.findall(r"Страницы\s*:\s*\[([^\]]*)\]", lots.get_text(" ", strip=True), re.I)
+    selected = lots.select(".paginatorSelectedPage")
+    if selected:
+        observed = selected[0].get_text(strip=True)
+        if len(selected) != 1 or not re.fullmatch(r"[1-9]\d{0,3}", observed):
+            raise SourceSchemaError("ausib.ru: unexpected selected individual-lot page")
+        # A lotNumber lookup jumps to the owner's page. Catalogue walks must
+        # still prove exactly the requested page. The numbered table and its
+        # heading are independently verified below for either request.
+        if selected_number is not None:
+            page = int(observed)
+        elif observed != str(page):
+            raise SourceSchemaError("ausib.ru: unexpected selected individual-lot page")
     if len(controls) != 1 or str(page) not in re.findall(r"\b\d+\b", controls[0]):
         raise SourceSchemaError("ausib.ru: individual-lot pagination proof is absent")
-    selected = lots.select(".paginatorSelectedPage")
-    if selected and (len(selected) != 1 or selected[0].get_text(strip=True) != str(page)):
-        raise SourceSchemaError("ausib.ru: unexpected selected individual-lot page")
     displayed_pages = {int(p) for p in re.findall(r"\b\d+\b", controls[0])}
     if any(p > page for p in displayed_pages) and page + 1 not in pages:
         raise SourceSchemaError("ausib.ru: unrecognized next-page control")

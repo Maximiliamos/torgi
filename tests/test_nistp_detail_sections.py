@@ -296,3 +296,38 @@ def test_asset_address_outweighs_generic_region_in_own_numbered_section():
     assert "квартира 363" in result.address
     assert result.cadastral_number == "77:01:0004002:6638"
 
+
+
+def test_numbered_get_pages_are_shared_and_checked_for_duplicate_lots():
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.nistp_paging import read_section
+
+    def page(number, case):
+        html = _document(case)
+        return (html + f"""<form id="nodesearch" method="GET"><input name="trade_nid" value="502957"/>
+          <input name="lots_pagenum"/></form><ul class="pagination">
+          <li class="active"><a onclick="pagenum_send({number})">{number}</a></li>
+          <li><a onclick="pagenum_send({3-number})">{3-number}</a></li></ul>""").encode()
+
+    pages = [page(1, CASES[0]), page(2, CASES[1])]
+    calls = []
+
+    def read(method, url, **kwargs):
+        assert method == "get" and kwargs["allow_redirects"] is False
+        calls.append(url)
+        return SimpleNamespace(content=pages[int("lots_pagenum=2" in url)])
+
+    async def resolve():
+        connector = SimpleNamespace(timeout=2, _read_request=read)
+        return await asyncio.gather(*(read_section(connector, "https://nistp.ru/?trade_nid=502957",
+                                                   "502957", n) for n in (2, 1)))
+
+    assert [s.lot_number for s, _, _ in asyncio.run(resolve())] == [2, 1]
+    assert len(calls) == 2
+    pages[1] = page(2, CASES[0])
+    with pytest.raises(NistpCardError, match="conflicting_lot_page_identity"):
+        asyncio.run(resolve())
+    pages[1] = page(1, CASES[1])
+    with pytest.raises(NistpCardError, match="unexpected_lot_page_identity"):
+        asyncio.run(resolve())
