@@ -1010,7 +1010,12 @@ class CadastralGeocoder:
                             read_cap=read_cap,
                         )
                     else:
-                        request_timeout = CADASTRAL_REQUEST_TIMEOUT
+                        # Bulk workers have no interactive deadline. Allow slow
+                        # cadastral reads without changing retry or rate limits.
+                        request_timeout = (
+                            CADASTRAL_REQUEST_TIMEOUT[0],
+                            min(get_settings().external_read_timeout, 6.0),
+                        )
 
                     resp = cadastral_get(
                         self.nspd_search_url, retry_dns=not interactive,
