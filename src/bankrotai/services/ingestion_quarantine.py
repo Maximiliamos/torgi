@@ -129,7 +129,11 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     )
     inactive_or_unpriced = (
         result.source_system == "roseltorg.ru" and isinstance(exc, SourceSchemaError)
-        and reason in {"Roseltorg price or acceptance state not verified", "Unverified Roseltorg transaction or subject"}
+        and reason in {
+            "Unverified Roseltorg starting price",  # Parser checks the exact lot first.
+            "Roseltorg price or acceptance state not verified",
+            "Unverified Roseltorg transaction or subject",
+        }
     )
     conflicting_rus_on_price = (
         result.source_system == "rus-on.ru" and type(exc) is ValueError
