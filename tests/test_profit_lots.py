@@ -121,3 +121,17 @@ def test_multi_asset_card_does_not_nominate_first_cadastre(monkeypatch):
     item = fetch(monkeypatch, html)
     assert item.cadastral_number is None
     assert item.raw_data["cadastral_numbers"] == ["26:02:130409:269", "26:02:130409:270"]
+
+
+@pytest.mark.parametrize("kind,label,status", [
+    ("oaof", "торги по лоту отменены", "closed"),
+    ("oaof", "прием заявок окончен", "scheduled"),
+    ("otpp", "ожидание начала следующего шага", "scheduled"),
+])
+def test_profit_explicit_stage_keeps_exact_status(monkeypatch, kind, label, status):
+    html = fixture(kind).replace("объявлен", label).replace("2027", "2099")
+    item = fetch(monkeypatch, html, kind)
+    assert item.auction_status == status and item.raw_data["source_status"] == label
+    if status == "scheduled":
+        with pytest.raises(SourceSchemaError):
+            fetch(monkeypatch, html.replace("2099", "2017").replace("2026", "2016"), kind)

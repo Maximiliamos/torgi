@@ -56,7 +56,8 @@ class TorgiRussiaConnector(AuctionConnector):
             if isinstance(filters, TorgiRussiaSearchFilters)
             else TorgiRussiaSearchFilters(**filters)
         )
-        region_index, page = self._decode_cursor(cursor)
+        retry = bool(cursor and cursor.startswith("region:") and cursor.endswith(":retry"))
+        region_index, page = self._decode_cursor(cursor.removesuffix(":retry") if retry and cursor else cursor)
         if region_index >= len(self._region_ids):
             return ConnectorPage(
                 items=[],
@@ -76,15 +77,22 @@ class TorgiRussiaConnector(AuctionConnector):
             self._region_started_on_first_page = page == 1
 
         page_ids = set(metadata.pop("catalogue_ids", [lot.external_id for lot in lots]))
-        if self._region_seen_ids & page_ids:
+        total = metadata.get("total")
+        drift = total is not None and self._region_expected_total is not None and total != self._region_expected_total
+        if self._region_seen_ids & page_ids and (not drift or page_ids <= self._region_seen_ids):
             raise RuntimeError("Torgi Russia repeated pagination identity within a region")
         self._region_seen_ids.update(page_ids)
         self._region_raw_count += metadata.get("catalogue_rows", len(lots))
-        total = metadata.get("total")
         if total is not None:
-            if self._region_expected_total is not None and self._region_expected_total != total:
-                raise RuntimeError("Torgi Russia regional count drifted; completeness unverified")
             self._region_expected_total = total
+        if drift:
+            # Keep every observed lot, then replay just this region once. Even a
+            # stable replay cannot certify that the whole walk was a snapshot.
+            metadata["catalogue_pagination"] = "unknown"
+            self._region_started_on_first_page = False
+        if retry:
+            metadata["region_walk_retry"] = True
+            metadata["catalogue_pagination"] = "unknown"
         if (
             not metadata.get("has_more") and self._region_started_on_first_page
             and self._region_expected_total is not None
@@ -95,8 +103,10 @@ class TorgiRussiaConnector(AuctionConnector):
                 f"advertised={self._region_expected_total} observed={self._region_raw_count}"
             )
 
-        if metadata.get("has_more"):
-            next_cursor = f"region:{region_index}:{page + 1}"
+        if drift and not retry:
+            next_cursor = f"region:{region_index}:1:retry"
+        elif metadata.get("has_more"):
+            next_cursor = f"region:{region_index}:{page + 1}" + (":retry" if retry else "")
         elif region_index + 1 < len(self._region_ids):
             next_cursor = f"region:{region_index + 1}:1"
         else:

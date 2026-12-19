@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import time
+from threading import Lock
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, Callable
@@ -56,6 +57,8 @@ class LotOnlineClient:
         diagnostics: bool = False,
     ) -> None:
         self.timeout = timeout
+        self._sales_lock = Lock()
+        self._sales_denied = False
         self._catalogue_signatures = CataloguePageSignatures("Lot Online")
         self.diagnostics = diagnostics
         self.session = session or requests.Session()
@@ -187,10 +190,21 @@ class LotOnlineClient:
                 and (not fields.get("application_start_at") or not fields.get("application_deadline")
                      or (is_auction and not fields.get("auction_at")))):
             from bankrotai.connectors.rad_sales import sales_period_dates
-            linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
-            if 300 <= linked.status_code < 400:
-                raise LotOnlineClientError("RAD sales redirect refused")
-            if linked.status_code in {404, 410}:
+            # A refusal from the optional timetable is independent of the
+            # verified catalogue card. Never follow it or retry in this walk.
+            with self._sales_lock:
+                linked = None
+                if not self._sales_denied:
+                    linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
+                    if 300 <= linked.status_code < 400:
+                        if (linked.status_code != 302 or linked.headers.get("Location") != "accessDenied.xhtml"
+                                or not fields.get("detail_identity_verified")):
+                            raise LotOnlineClientError("RAD sales redirect refused")
+                        self._sales_denied = True
+                        linked = None
+            if linked is None:
+                fields["linked_date_outcome"] = "sales_access_denied"
+            elif linked.status_code in {404, 410}:
                 fields["linked_date_outcome"] = "publication_unavailable"
                 fields["unavailable_primary_auction_url"] = reference[0]
             else:

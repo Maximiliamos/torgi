@@ -202,8 +202,17 @@ class BidExpertClient:
             raise ValueError("Invalid BidExpert lot identity")
         soup = BeautifulSoup(html, "lxml")
         page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
-        if set(re.findall(r"\bлот\s*№\s*(\d{1,20})\b", page_title, re.I)) != {lot_id}:
-            raise ValueError("BidExpert detail identity mismatch")
+        numbers = re.findall(r"\bлот\s*№\s*(\d{1,20})\b", page_title, re.I)
+        if set(numbers) != {lot_id}:
+            # A local lot number in the subject can precede the site's card ID.
+            # Require both an independently embedded URL and the fetched URL.
+            pages = soup.select('input[name="page"]')
+            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,3}", numbers[0])
+                    or not re.search(rf",\s*лот\s*№\s*{lot_id}\s*$", page_title, re.I)
+                    or len(pages) != 1 or pages[0].get("type") != "hidden"
+                    or pages[0].get("value") != endpoint
+                    or self._listing_lot_id(endpoint) != lot_id):
+                raise ValueError("BidExpert detail identity mismatch")
 
         cards = soup.select(".bid-info > .bid-card") or soup.select("body > .bid-card")
         if len(cards) != 1:

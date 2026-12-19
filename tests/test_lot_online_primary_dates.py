@@ -279,3 +279,26 @@ def test_rad_public_offer_does_not_republish_a_stale_auction_clock():
 def test_rad_unbound_declared_local_time_is_not_moscow(clock):
     from bankrotai.connectors.lot_online_dates import catalogue_clocks
     assert catalogue_clocks(clock) == []
+
+
+def test_optional_sales_denial_keeps_verified_catalogue_and_stops_linked_requests(monkeypatch):
+    client = LotOnlineClient()
+    url = "https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=123"
+    sales = "https://sales.lot-online.ru/lot/123"
+    monkeypatch.setattr(client, "_get_with_retry", lambda u: SimpleNamespace(content=b"", url=u))
+    monkeypatch.setattr(client, "parse_detail_fields", lambda *a, **k: dict(
+        detail_identity_verified=True, auction_type="Аукцион", sales_reference=(sales, "123"),
+        address="Казань", application_deadline=datetime(2027, 3, 10)))
+    calls = []
+
+    def denied(target, **kwargs):
+        calls.append(target)
+        assert not kwargs["allow_redirects"]
+        return SimpleNamespace(status_code=302, headers={"Location": "accessDenied.xhtml"})
+
+    monkeypatch.setattr(client.session, "get", denied)
+    for _ in range(2):
+        fields = client.fetch_detail_fields(url, expected_external_id="lot-online:123")
+        assert fields["address"] == "Казань" and fields["linked_date_outcome"] == "sales_access_denied"
+        assert not fields.get("auction_at") and fields["application_deadline"] == datetime(2027, 3, 10)
+    assert calls == [sales]
