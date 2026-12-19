@@ -321,3 +321,23 @@ def test_cdtrf_source_full_sync_traverses_all_pages_without_archiving(monkeypatc
         cursor = result.next_cursor
     assert len(seen) == 205
     assert cursor is None
+
+
+def test_project_documents_are_not_the_house_described_in_the_official_lot(monkeypatch):
+    from bankrotai.services import etp_cdtrf_canary as module
+
+    monkeypatch.setattr(module, "_http_get", lambda *a, **k: SimpleNamespace(
+        headers={"Content-Type": "text/html"}, text="<html></html>",
+    ))
+    detail = {
+        "trade_id": "390364", "trade_lot_id": "390899", "title": "Аукцион по продаже имущества",
+        "category_label": "Жилой дом", "source_status_code": "Declare", "initial_price_rub": "675000.00",
+        "cadastral_number": "32:10:0010101:42",
+        "property_description": "Проектная документация на объект: многоквартирный жилой дом, далее разделы проекта",
+    }
+    monkeypatch.setattr(module, "parse_detail", lambda *a: detail)
+    with pytest.raises(CdtrfCanaryError, match="CDTRF_CATEGORY_UNVERIFIED"):
+        fetch_verified_cdtrf_lot("390364", "390899", session=object())
+
+    detail["property_description"] = "Жилой дом с участком. Проектная документация на объект: прилагается."
+    assert fetch_verified_cdtrf_lot("390364", "390899", session=object()).category == "house"

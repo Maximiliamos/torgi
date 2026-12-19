@@ -150,6 +150,14 @@ def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, An
     result = dict(incoming or {})
     previous = previous if isinstance(previous, dict) else {}
     _preserve_catalogue_only_gis_link(result, previous)
+    from bankrotai.services.bidexpert_gis_evidence import NAVIGATION_KEY, native_navigation_observation
+
+    observed, navigation = native_navigation_observation(result)
+    if observed:
+        # Exact detail may retract the link. A thin listing must not.
+        result[NAVIGATION_KEY] = navigation
+    elif NAVIGATION_KEY not in result and NAVIGATION_KEY in previous:
+        result[NAVIGATION_KEY] = deepcopy(previous[NAVIGATION_KEY])
     linked = previous.get("linked_timing_v1")
     if (isinstance(linked, dict) and linked.get("external_id")
             and linked["external_id"] == result.get("detail_external_id")
@@ -159,6 +167,14 @@ def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, An
             and all(not linked.get(field) or not result.get(field) or linked[field] == result[field]
                     for field in ("application_start_at", "application_deadline", "auction_at"))):
         result.setdefault("linked_timing_v1", deepcopy(linked))
+    # The exact BidExpert card can prove a lease when the catalogue
+    # renders only the property's description. Do not lose that stronger
+    # evidence, or relabel the lease as a sale, on the next shallow run.
+    eligibility = previous.get("source_sale_eligibility_evidence")
+    if (not result.get("detail_identity_verified") and previous.get("source_sale_eligibility") is False
+            and isinstance(eligibility, dict) and eligibility.get("reason") == "bidexpert_exact_lease"):
+        result.setdefault("source_sale_eligibility", False)
+        result.setdefault("source_sale_eligibility_evidence", deepcopy(eligibility))
     for key in _KEYS:
         if key not in result and key in previous:
             result[key] = deepcopy(previous[key])

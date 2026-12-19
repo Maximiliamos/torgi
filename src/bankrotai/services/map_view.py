@@ -99,7 +99,11 @@ def _map_lot_payload(
             if url not in images:
                 images.append(url)
         system = (source.source_system or "").casefold()
-        gis_url = gis_url or raw.get("gis_torgi_url") or (source.source_url if "torgi.gov" in system else None)
+        if system == "bidexpert.ru":
+            from bankrotai.services.bidexpert_gis_evidence import bidexpert_official_source_url
+            gis_url = bidexpert_official_source_url(source)
+        else:
+            gis_url = gis_url or raw.get("gis_torgi_url") or (source.source_url if "torgi.gov" in system else None)
         etp_url = etp_url or raw.get("etp_url") or (source.source_url if "lot-online" in system else None)
         russia_url = russia_url or raw.get("torgi_russia_url")
 

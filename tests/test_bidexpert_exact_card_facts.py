@@ -1,0 +1,201 @@
+import asyncio
+from dataclasses import replace
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from bankrotai.bidexpert import BidExpertClient
+from bankrotai.db import ProcessedLot, SourceLot
+from bankrotai.logic import persist_lot
+from bankrotai.services.map_auction_dates import MapAuctionDateRefresh
+from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+from bankrotai.services.source_auction_facts import source_price_checked_at, trusted_preview_raw
+from test_gis_batch_persistence import sessions
+
+
+URL = "https://bidexpert.ru/bids/lot/?n=812"
+CAD = "76:23:050202:281"
+IMAGE = "https://bidexpert.ru/lot_images/example.jpg"
+
+
+def field(label, value):
+    return f'<div class="bid-card-content-item"><div class="title">{label}:</div><div class="content">{value}</div></div>'
+
+
+def exact(*, title="Нежилое помещение", description=None, amount="152 575,00 ₽", extra="",
+          location="Ярославская область", form="Электронный аукцион"):
+    description = description or (
+        f"Нежилое помещение, кадастровый номер {CAD}, адрес: "
+        "Ярославская область, г. Ярославль, ул. Садовая, д.3.Ссылка на объект торгов https://example.com/"
+    )
+    html = (
+        '<head><title>Карточка, лот №812</title></head><body><div class="bid-info">'
+        f'<div class="section-title">{title}</div><div class="bid-card">'
+        + field("Описание лота", description)
+        + field("Месторасположение", location)
+        + field("Начальная цена", amount)
+        + field("Форма проведения торгов", form)
+        + field("Статус", "Прием заявок")
+        + extra +
+        f'</div><div class="bid-gallery"><a data-fancybox="gallery" href="{IMAGE}">Фото</a></div></div></body>'
+    )
+    return BidExpertClient().parse_detail_html(html, lot_id="812", endpoint=URL)
+
+
+def listed(lot):
+    return replace(lot, title="Нежилое помещение", description="Нежилое помещение", address=None,
+                   start_price=None, detail_level="search", raw_data={"source_category": "realty"})
+
+
+def wave(factory, lot, *, scheduled=True):
+    class Detail:
+        capabilities = frozenset({"detail"})
+        async def fetch_lot(self, external):
+            assert external == lot.external_id
+            return lot
+
+    from bankrotai.services.map_auction_dates import date_refresh_specs
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: Detail(), interval=0,
+                                    include_unmapped=True, refresh_closures=True, scheduled=scheduled)
+    service._access_error = lambda *_: None
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, date_refresh_specs(factory, include_unmapped=True)))
+    return {**result, "run_id": run}
+
+
+def test_scoped_exact_price_and_address_ignore_related_cards_and_junk():
+    other = f'<div class="recommendations">{field("Начальная цена", "100 ₽")}</div>'
+    lot = exact(extra=other)
+    assert lot.start_price == 152575
+    assert lot.address == "Ярославская область, г. Ярославль, ул. Садовая, д.3"
+    assert exact(extra=field("Начальная цена", "100 ₽")).start_price is None
+    assert exact(amount="от 49 999 ₽ до 50 000 ₽").start_price is None
+    assert exact(amount="0,00 ₽", description=f"Нежилое помещение, кадастровый номер {CAD}",
+                 location="Ярославская область, область Ярославская").address is None
+
+
+def test_scheduled_exact_card_facts_survive_sparse_catalogue_and_are_visible_to_map():
+    lot = exact()
+    factory = sessions()
+    with factory() as db:
+        initial = persist_lot(db, listed(lot))
+        initial.current_geo_lat, initial.current_geo_lon = 57.6, 39.9
+        initial.current_geo_source = "manual"
+        db.commit()
+    manual = sessions()
+    with manual() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    assert wave(manual, lot, scheduled=False)["bidexpert_card_facts"] == {}
+    result = wave(factory, lot)
+    assert result["bidexpert_card_facts"] == {"start_price": 1, "bidexpert_gallery_v1": 1}
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    with factory() as db:
+        projection = db.scalar(select(ProcessedLot))
+        source = db.scalar(select(SourceLot))
+        assert source.start_price == projection.start_price == Decimal("152575.00")
+        assert source_price_checked_at(source, "start_price", projection.start_price) is not None
+        assert trusted_preview_raw(source)["image_urls"] == [IMAGE]
+        assert projection.current_geo_source == "manual" and projection.current_geo_lat == 57.6
+        assert projection.address is None
+    from bankrotai.services.batch_persistence import persist_changed_lots_batch
+    with factory() as db:
+        persist_changed_lots_batch(db, [listed(lot)], result["run_id"])
+        db.commit()
+    with factory() as db:
+        projection = db.scalar(select(ProcessedLot))
+        source = db.scalar(select(SourceLot))
+        assert source.start_price == projection.start_price == Decimal("152575.00")
+        assert trusted_preview_raw(source)["image_urls"] == [IMAGE]
+
+
+def test_positive_lease_proof_survives_generic_listing_without_archiving_source():
+    lot = exact(title="Право заключения договора аренды помещения")
+    assert lot.raw_data.get("typeTransaction") == "LEASE"
+    assert not is_sale_real_estate_lot(lot)
+    assert is_sale_real_estate_lot(exact(description="Помещение продаётся. Земля под ним в аренде."))
+    assert not is_sale_real_estate_lot(exact(title="Земельный участок",
+        form="Сообщение о предоставлении (реализации)", description="Предоставление земельного участка в аренду"))
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    assert wave(factory, lot)["bidexpert_card_facts"] == {"source_sale_eligibility": 1}
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    with factory() as db:
+        source = db.scalar(select(SourceLot))
+        projection = db.scalar(select(ProcessedLot))
+        assert source.raw_data["source_sale_eligibility"] is False
+        assert source.raw_data["source_sale_eligibility_evidence"]["reason"] == "bidexpert_exact_lease"
+        assert not projection.is_archived and projection.start_price is None
+
+
+def test_exact_address_repair_keeps_only_an_independently_verified_same_asset_point():
+    from bankrotai.db import LotGeoSnapshot, utc_now
+
+    lot = exact()
+    factory = sessions()
+    with factory() as db:
+        initial = persist_lot(db, listed(lot))
+        initial.region_code = "76"
+        initial.current_geo_lat, initial.current_geo_lon = 57.6, 39.9
+        initial.current_geo_source = "nspd"
+        initial.current_geo_observed_at = utc_now()
+        initial.current_geo_confidence = "high"
+        initial.geo_input_hash = "old-input"
+        db.add(LotGeoSnapshot(
+            lot_id=initial.id, geo_source="nspd", geo_method="cadastre", geo_confidence="high",
+            centroid_lat=57.6, centroid_lon=39.9, observed_at=initial.current_geo_observed_at,
+            metadata_json={"cadastral_number": CAD, "query": CAD, "source": "nspd",
+                           "status": "GEOCODED", "info": {"Кадастровый номер": CAD}},
+        ))
+        db.commit()
+    assert wave(factory, lot)["bidexpert_card_facts"]["address"] == 1
+    with factory() as db:
+        projection = db.scalar(select(ProcessedLot))
+        source = db.scalar(select(SourceLot))
+        assert source.address == projection.address == lot.address
+        assert (projection.current_geo_lat, projection.current_geo_lon) == (57.6, 39.9)
+        assert projection.needs_geo_check and projection.geo_input_hash is None
+
+
+def test_card_fact_only_refresh_invalidates_map_without_claiming_a_closure(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, Mock
+
+    from bankrotai.services import date_dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "date_refresh_specs", lambda *_a, **_kw: ["bidexpert.ru"])
+    service = Mock()
+    service.create_run.return_value = "wave"
+    service.run = AsyncMock(return_value={"bidexpert_card_facts": {"start_price": 1}})
+    monkeypatch.setattr(dispatch, "MapAuctionDateRefresh", Mock(return_value=service))
+    connection, dirty, task = MagicMock(), Mock(), Mock()
+    monkeypatch.setattr("redis.Redis.from_url", Mock(return_value=connection))
+    result = dispatch.run_date_refresh(task, sessions(), SimpleNamespace(
+        api_read_only=False, redis_url="redis://localhost"), dirty, scheduled=True)
+    assert result["map_dataset_build"] == {"status": "dirty"}
+    actual = connection.__enter__.return_value
+    dirty.assert_called_once_with(actual)
+    actual.set.assert_not_called()
+    task.apply_async.assert_not_called()
+
+
+def test_sparse_list_cannot_retain_a_price_with_corrupted_exact_receipt():
+    from bankrotai.services.bidexpert_exact_card_facts import retained_exact_initial_price
+
+    lot = exact()
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    assert wave(factory, lot)["bidexpert_card_facts"]["start_price"] == 1
+    with factory() as db:
+        source = db.scalar(select(SourceLot))
+        assert retained_exact_initial_price(source, listed(lot)) == source.start_price
+        source.raw_data["verified_source_fields"]["start_price"]["checked_at_utc"] = "stale"
+        assert retained_exact_initial_price(source, listed(lot)) is None

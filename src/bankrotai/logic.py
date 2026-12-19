@@ -376,7 +376,9 @@ def _sync_source_lot(
     source_lot.region_name = normalized.region_name or source_lot.region_name
     source_lot.address = normalized.address or source_lot.address
     source_lot.cadastral_number = normalized.cadastral_number or source_lot.cadastral_number
-    source_lot.start_price = _to_decimal(normalized.start_price)
+    from bankrotai.services.bidexpert_exact_card_facts import retained_exact_initial_price
+    source_lot.start_price = (_to_decimal(normalized.start_price) if normalized.start_price is not None
+                              else retained_exact_initial_price(source_lot, normalized))
     source_lot.current_price = _to_decimal(normalized.current_price)
     source_lot.source_status = normalized.auction_status
     source_lot.platform_name = normalized.platform_name or _raw_value(raw, "etp", "platform_name", "trade_place")

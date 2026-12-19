@@ -57,6 +57,11 @@ def test_reuse_strict_number_and_preserve_time(monkeypatch):
     value = dict(query=number, cadastral_number=number, source="nspd", confidence="high", lat=57.62, lon=39.89,
                  cache_contract=CACHE_CONTRACT, observed_at=(now - timedelta(days=2)).isoformat())
     with factory() as db:
+        with pytest.raises(ValueError, match="unverified_legacy_nspd_point"):
+            _cached_result(value)
+        value.update(has_boundary=True, geometry_json={
+            "type": "Polygon", "coordinates": [[[39.88, 57.61], [39.9, 57.61], [39.89, 57.63], [39.88, 57.61]]],
+        })
         db.add(GeoQueryCache(cache_key="other", result_json=value, provider="nspd",
                              expires_at=now + timedelta(days=28)))
         db.commit()

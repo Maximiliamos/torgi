@@ -15,10 +15,10 @@ from bankrotai.torgi_russia_detail_fields import is_public_offer
 class TorgiRussiaConnector(AuctionConnector):
     source_id = "torgi-russia.ru"
     safe_for_reconciliation = False
-    # Revision 8 is for newly fetched observations. Keep v7 under the
+    # Revision 9 is for newly fetched observations. Keep v7/v8 under the
     # existing TTL to avoid a catalogue-wide burst of detail requests.
-    detail_enrichment_version = 8
-    compatible_detail_enrichment_versions = frozenset({7, 8})
+    detail_enrichment_version = 9
+    compatible_detail_enrichment_versions = frozenset({7, 8, 9})
     # Listing-page price/status/photo changes do not invalidate stable detail
     # fields such as address/cadastral/procedure data. This also prevents the
     # new Next.js transport shape from forcing a mass detail refetch.

@@ -1147,8 +1147,8 @@ def test_torgi_russia_reported_completed_exact_status_is_closed() -> None:
 
 
 def test_torgi_russia_detail_enrichment_v8_keeps_v7_until_natural_expiry() -> None:
-    assert TorgiRussiaConnector.detail_enrichment_version == 8
-    assert TorgiRussiaConnector.compatible_detail_enrichment_versions == frozenset({7, 8})
+    assert TorgiRussiaConnector.detail_enrichment_version == 9
+    assert TorgiRussiaConnector.compatible_detail_enrichment_versions == frozenset({7, 8, 9})
 
 
 

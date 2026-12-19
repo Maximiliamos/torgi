@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -105,7 +105,9 @@ def test_unrelated_or_contradictory_event_never_links(session, mismatch):
     left, right = build_map_lot_detail(session, mirror.id), build_map_lot_detail(session, official.id)
     assert left["publication_identity_key"] is None
     assert len(left["sources"]) == len(right["sources"]) == 1
-    assert left["gis_torgi_url"] is None
+    # A card-scoped native source URL is useful even if the clocks or
+    # asset identity do not support grouping/copying data.
+    assert bool(left["gis_torgi_url"]) is (mismatch != "anchor")
 
 
 def test_catalogue_refresh_keeps_index_but_exact_detail_retraction_unlinks(session):
@@ -144,3 +146,43 @@ def test_changed_exact_stored_gis_clock_cannot_be_overridden_by_a_stale_mirror(s
     row.application_deadline = datetime(2027, 1, 15, 11)
     assert len(build_map_lot_detail(session, mirror.id)["sources"]) == 1
     assert len(build_map_lot_detail(session, official.id)["sources"]) == 1
+
+
+@pytest.mark.parametrize("reason", ["no_asset", "wrong_endpoint", "catalogue"])
+def test_exact_bidexpert_original_button_does_not_certify_group_or_borrow_dates(session, reason):
+    bid = _bid()
+    bid.raw_data[KEY] = None
+    if reason == "wrong_endpoint":
+        bid.raw_data["raw_endpoint"] = "https://bidexpert.ru/bids/lot/?n=1234"
+    if reason == "catalogue":
+        bid.raw_data["source"] = "bidexpert_catalogue"
+    mirror = _persist(session, bid)
+    official = _persist(session, _gis())
+    detail = build_map_lot_detail(session, mirror.id)
+    assert bool(detail["gis_torgi_url"]) is (reason == "no_asset")
+    assert detail["publication_identity_key"] is None
+    assert len(detail["sources"]) == 1
+    assert detail["auction_at"] != build_map_lot_detail(session, official.id)["auction_at"]
+
+
+def test_date_worker_saves_navigation_without_grouping_receipt_and_exact_detail_can_retract_it(session):
+    from bankrotai.services.bidexpert_gis_evidence import NAVIGATION_KEY
+    from bankrotai.services.map_auction_dates import apply_dates
+
+    detail = _bid()
+    detail.raw_data[KEY] = None  # No independently comparable asset set.
+    listing = replace(detail, detail_level="search", raw_data={"source": "bidexpert_catalogue"})
+    mirror = _persist(session, listing)
+    row = session.query(SourceLot).filter_by(processed_lot_id=mirror.id).one()
+    checked = datetime.now(timezone.utc)
+    assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"] is None
+    apply_dates(session, source_id=row.id, detail=detail, fetched_at=checked)
+    assert KEY not in row.raw_data
+    assert row.raw_data[NAVIGATION_KEY]["gis_id"] == f"torgi_gov:{_NATIVE}"
+    assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"]
+    assert build_map_lot_detail(session, mirror.id)["publication_identity_key"] is None
+    _persist(session, listing)
+    assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"]
+    apply_dates(session, source_id=row.id, detail=_bid(anchor_in_card=False),
+                fetched_at=checked + timedelta(seconds=1))
+    assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"] is None

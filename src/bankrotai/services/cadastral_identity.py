@@ -40,3 +40,16 @@ def pick_nspd_feature(features: list[dict], query: str) -> dict | None:
         if observed == expected:
             return feature
     return None
+
+
+def is_nspd_address_point(feature: dict) -> bool:
+    """Distinguish a geocoder-derived marker from measured object geometry."""
+    geometry = feature.get("geometry")
+    if not isinstance(geometry, dict) or geometry.get("type") != "Point":
+        return False
+    raw_properties = feature.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    options = properties.get("options")
+    options = options if isinstance(options, dict) else {}
+    return any(str(obj.get("geocoderObject")).strip().casefold() in {"true", "1"}
+               for obj in (feature, properties, options))

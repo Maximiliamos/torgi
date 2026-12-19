@@ -329,3 +329,22 @@ def test_crimea_cadastral_district_90_matches_crimea_region_text() -> None:
     )
     assert valid is True
     assert reason == "validated"
+
+
+def test_numbered_rural_address_needs_district_evidence_when_cadastre_is_known(monkeypatch):
+    address = "Ярославская область. Берёзовский район, д. Новоозёрное, д. 3"
+    cad = "76:02:101999:555"
+    for label in ("Новоозёрное, 3, Ярославская область",
+                  "Новоозёрное, 3, Сосновский район, Ярославская область"):
+        wrong = CadastralObjectResult(query="д. Новоозёрное, д. 3", address=label,
+                                     lat=57.186, lon=39.414,
+                                     source="photon", confidence="high")
+        install(monkeypatch, address=wrong)
+        resolved = resolve_lot_geo(cad, address, region_name="Ярославская область")
+        assert resolved.lat is None
+        assert any(item["reason"] == "municipal_district_unverified" for item in resolved.attempts)
+    matched = CadastralObjectResult(query=address,
+                                   address="Новоозёрное, 3, Берёзовский муниципальный округ, Ярославская область",
+                                   lat=57.268, lon=39.046, source="photon", confidence="high")
+    install(monkeypatch, address=matched)
+    assert resolve_lot_geo(cad, address, region_name="Ярославская область").source == "photon"
