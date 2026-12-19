@@ -289,12 +289,24 @@ class AusibConnector(HtmlEtpConnector):
 
     async def search(self, filters, cursor=None):
         procedures = await super().search(filters, cursor)
-        items = []
+        from bankrotai.services.ingestion_quarantine import quarantine_sample
+
+        items, rejected = [], []
+        missing = "ausib.ru: numbered lot tables are absent"
         for procedure in procedures.items:
             trade = procedure.external_id.removeprefix("ausib.ru:")
-            items.extend(await self._trade(trade))
+            try:
+                items.extend(await self._trade(trade))
+            except SourceSchemaError as exc:
+                if str(exc) != missing or rejected:
+                    raise
+                rejected.append(quarantine_sample(procedure, reason=missing))
+        if rejected and not items:
+            raise SourceSchemaError(missing)
+        quarantine = ({"quarantined_records": 1, "quarantine_reasons": {missing: 1},
+                       "quarantine_samples": rejected} if rejected else {})
         return ConnectorPage(items=items, next_cursor=procedures.next_cursor,
-            metadata={**procedures.metadata, "items_on_page": len(items),
+            metadata={**procedures.metadata, **quarantine, "items_on_page": len(items),
                       "procedure_count": len(procedures.items), "individual_lot_identity_verified": True})
 
     async def fetch_lot(self, external_id):

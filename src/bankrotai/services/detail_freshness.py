@@ -38,6 +38,12 @@ def without_failed_etp_details(lots: list[Any], source_system: str) -> list[Any]
 
 
 def needs_status_detail(lot, existing, raw):
+    if lot.source_system == "zakazrf.ru" and lot.auction_status == "unknown":
+        return not (existing and existing.source_status in {"active", "scheduled", "closed"}
+                    and existing.source_url == lot.source_url and existing.external_id == lot.external_id
+                    and existing.source_system == lot.source_system and raw.get("detail_status_verified") is True
+                    and raw.get("detail_identity_verified") is True
+                    and (existing.source_status == "closed" or (existing.is_active and not existing.is_archived)))
     if lot.source_system != "sistematorg.com" or lot.auction_status != "unknown":
         return False
     return not (
@@ -71,6 +77,11 @@ def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_r
         lot.public_offer_schedule = deepcopy(existing.public_offer_schedule)
     lot.detail_level = "detail"
     lot.raw_data = {**previous_raw, **current_raw}
+    if (getattr(lot, "source_system", None) == "zakazrf.ru" and lot.auction_status == "unknown"
+            and current_raw.get("detail_enrichment_status") != "failed"
+            and not needs_status_detail(lot, existing, previous_raw)):
+        lot.auction_status = existing.source_status
+        lot.category = existing.category
     if (getattr(lot, "source_system", None) == "sistematorg.com" and lot.auction_status == "unknown"
             and current_raw.get("detail_enrichment_status") != "failed"
             and not needs_status_detail(lot, existing, previous_raw)):

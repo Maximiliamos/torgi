@@ -395,6 +395,12 @@ def parse_detail(
     current_price = parse_current_price(text_value)
     status_text = parse_status_text(text_value)
     deadline, auction_at = parse_dates(text_value)
+    start = _datetime_after(
+        _lot_section(text_value),
+        r"(?:начало|дата начала)\s+(?:приема|приёма|представления)\s+заявок(?:\s+на участие)?\s*:",
+    )
+    if start and deadline and start > deadline:
+        start = None
 
     return NormalizedLot(
         external_id=external_id,
@@ -429,6 +435,7 @@ def parse_detail(
         },
         platform_name=PLATFORM_NAME,
         platform_code=PLATFORM_CODE,
+        application_start_at=start,
         application_deadline=deadline,
         auction_at=auction_at,
         public_offer_schedule=parse_public_offer_schedule(html),
@@ -657,6 +664,7 @@ class ZakazRfConnector(AuctionConnector):
     """Drop-in connector whose source behaviour is fully owned by this module."""
 
     source_id = SOURCE_ID
+    detail_enrichment_version = 2
     capabilities = frozenset(
         {"search", "fetch_lot", "healthcheck", "detail_enrichment"}
     )
@@ -691,7 +699,11 @@ class ZakazRfConnector(AuctionConnector):
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
         detail = await self.fetch_lot(lot.external_id)
-        return apply_detail(lot, detail, version=self.detail_enrichment_version)
+        merged = apply_detail(lot, detail, version=self.detail_enrichment_version)
+        for key in ("structured_property_classifier", "structured_property_classifier_verified", "lot_number"):
+            if key in detail.raw_data:
+                merged.raw_data[key] = detail.raw_data[key]
+        return merged
 
     async def healthcheck(self) -> ConnectorHealth:
         try:

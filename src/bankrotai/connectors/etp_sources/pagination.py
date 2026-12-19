@@ -107,6 +107,16 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
+    if source == "zakazrf.ru" and page > 1 and soup.select("td.pager"):
+        for nav in soup.select("td.pager"):
+            selected = [s.get_text(strip=True) for s in nav.select("span") if s.get_text(strip=True).isdecimal()]
+            links = nav.select("a")
+            if (selected != [str(page)] or not links or links[-1].get_text(strip=True) != str(page - 1)
+                    or any("__doPostBack" not in a.get("href", "") for a in links)
+                    or any(t in {">", ">>", "»", "Далее"} for t in nav.stripped_strings)
+                    or links[-1].find_next_sibling("span") != nav.select("span")[-1]):
+                return "unknown"
+        return "terminal"
     if source in {"nistp.ru", "sistematorg.com"} and soup.select("[onclick*=pagenum_send]"):
         controls = soup.select("ul.pagination")
         if not controls or page <= 1:

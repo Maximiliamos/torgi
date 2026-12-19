@@ -64,3 +64,10 @@ def test_vertrades_terminal_needs_disabled_forward_navigation():
     <span class="pagination_next"></span></div>"""
     assert page_evidence("vertrades.ru", html, 4, None, None, 10) == "terminal"
     assert page_evidence("vertrades.ru", html.replace("span", "a"), 4, None, None, 10) == "unknown"
+
+
+def test_postback_end_requires_current_span_after_previous_link():
+    html = """<table><tr><td class="pager"><span>Pages</span><a href="javascript:__doPostBack('p','')">383</a>
+    <span>384</span></td></tr></table>"""
+    assert page_evidence("zakazrf.ru", html, 384, None, None, 4) == "terminal"
+    assert page_evidence("zakazrf.ru", html.replace("</td>", "<a>&gt;&gt;</a></td>"), 384, None, None, 4) == "unknown"
