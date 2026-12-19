@@ -291,7 +291,8 @@ class AusibConnector(HtmlEtpConnector):
         procedures = await super().search(filters, cursor)
         from bankrotai.services.ingestion_quarantine import quarantine_sample
 
-        items, rejected = [], []
+        items = []
+        rejected: list[dict[str, str | None]] = []
         missing = "ausib.ru: numbered lot tables are absent"
         for procedure in procedures.items:
             trade = procedure.external_id.removeprefix("ausib.ru:")

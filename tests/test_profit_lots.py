@@ -63,8 +63,26 @@ def test_profit_rejects_unproven_facts(monkeypatch, old, new):
 
 
 def test_profit_never_expires_on_incomplete_schedule(monkeypatch):
+    item = fetch(monkeypatch, fixture("otpp").replace("<td>27.01.2027", "<td>26.01.2027"), "otpp")
+    assert item.raw_data["schedule_issue"] == "Missing or incomplete Profit schedule"
+    assert item.public_offer_schedule is None and item.current_price is None
+    assert item.application_deadline.isoformat() == "2027-01-27T14:00:00"
+
+
+def test_invalid_period_does_not_destroy_exact_offer_dates_or_authorize_price(monkeypatch):
+    item = fetch(monkeypatch, fixture("otpp").replace("<td>27.01.2027", "<td>28.01.2027"), "otpp")
+    assert item.raw_data["schedule_issue"] == "Invalid Profit period boundaries"
+    assert item.public_offer_schedule is item.next_interval_price is item.current_price is None
+    assert item.application_deadline.isoformat() == "2027-01-27T14:00:00"
+
+
+def test_contradictory_auction_time_only_omitted_for_verified_closed_card(monkeypatch):
+    html = fixture().replace("28.01.2027", "12.12.2026")
     with pytest.raises(SourceSchemaError):
-        fetch(monkeypatch, fixture("otpp").replace("<td>27.01.2027", "<td>26.01.2027"), "otpp")
+        fetch(monkeypatch, html)
+    item = fetch(monkeypatch, html.replace("объявлен", "торги завершены"))
+    assert item.auction_status == "closed" and item.auction_at is None
+    assert item.raw_data["auction_time_conflict"] and item.application_deadline
 
 
 def test_overlap_preserves_explicit_application_window_without_price_projection(monkeypatch):
