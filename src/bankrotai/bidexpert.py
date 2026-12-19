@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.bidexpert_dates import AUCTION_LABEL, detail_clock
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_address, extract_cadastral_numbers
 from bankrotai.logic import classify_category
@@ -18,6 +19,7 @@ from bankrotai.scraper_contracts import BidExpertSearchFilters, parse_money
 from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.bidexpert_gis_evidence import KEY as GIS_PUBLICATION_RECEIPT, make_bidexpert_gis_receipt
 from bankrotai.services.property_address_evidence import extract_asset_property_address
+from bankrotai.services.linked_timing import form_kind
 
 
 class BidExpertClient:
@@ -183,12 +185,12 @@ class BidExpertClient:
             raise ValueError("Invalid BidExpert lot identity")
         soup = BeautifulSoup(html, "lxml")
         page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
-        if not re.search(rf"\bлот\s*№\s*{re.escape(lot_id)}\b", page_title, re.I):
+        if set(re.findall(r"\bлот\s*№\s*(\d{1,20})\b", page_title, re.I)) != {lot_id}:
             raise ValueError("BidExpert detail identity mismatch")
 
-        cards = soup.select(".bid-card")
-        if not cards:
-            raise ValueError("BidExpert detail lot card is missing")
+        cards = soup.select(".bid-info > .bid-card") or soup.select("body > .bid-card")
+        if len(cards) != 1:
+            raise ValueError("BidExpert detail lot card is missing or ambiguous")
         card = cards[0]
 
         section = card.find_previous(class_="section-title")
@@ -239,9 +241,14 @@ class BidExpertClient:
         # Public notices can show a zero placeholder without offering a price.
         price = price if price is not None and price > 0 else None
         source_status = self._detail_field(card, "Статус") or ""
-        schedules = soup.select(".bid-info > .bids-stages > .stages-list")
-        if not schedules:
-            schedules = soup.select("body > .stages-list")
+        schedules = (
+            card.parent.select(":scope > .bids-stages > .stages-list")
+            if card.parent and "bid-info" in card.parent.get("class", []) else []
+        )
+        if not schedules and card.parent is soup.body:
+            # The older exact layout placed the main card next to its
+            # one direct timeline block, not inside it.
+            schedules = soup.select("body > .stages-list, body > .bid-info > .bids-stages > .stages-list")
         # The primary timeline is source-scoped; do not borrow a clock or a
         # status from a second embedded schedule.
         stages = schedules[0].find_all("div", class_="stage-item", recursive=False) if len(schedules) == 1 else []
@@ -252,7 +259,7 @@ class BidExpertClient:
         current_nodes = [stage for stage in stages if "current" in stage.get("class", [])]
         date_only_stage = bool(current_nodes) and all(
             (label := stage.select_one(".title")) is not None
-            and re.fullmatch(r"дата\s+проведения\s+торгов\s*:?", label.get_text(" ", strip=True), re.I)
+            and AUCTION_LABEL.fullmatch(label.get_text(" ", strip=True).casefold().rstrip(":").strip())
             for stage in current_nodes
         )
         # A highlighted date is context, not a status. Prefer the card's
@@ -267,20 +274,22 @@ class BidExpertClient:
         timeline: dict[str, set[datetime]] = {
             "application_start_at": set(), "application_deadline": set(), "auction_at": set(),
         }
+        timing_zones: set[str | None] = set()
         for stage in stages:
-            label = stage.select_one(".title")
+            label = stage.select_one(":scope > .title")
             if label is None:
                 continue
-            name = label.get_text(" ", strip=True).casefold().replace("ё", "е").rstrip(":")
+            name = " ".join(label.get_text(" ", strip=True).casefold().replace("ё", "е").rstrip(":").split())
             nodes = stage.select(".date")
             # Keep slots even when an individual value is missing. Filtering
             # them out first makes a one-sided application interval ambiguous.
-            dates = [self._parse_moscow_datetime(node.get_text(" ", strip=True)) for node in nodes]
+            parsed_clocks = [detail_clock(node.get_text(" ", strip=True)) for node in nodes]
+            dates = [value for value, _ in parsed_clocks]
             dates_by_field: list[tuple[str, datetime | None]] = []
-            if name in {"дата проведения торгов", "дата проведения аукциона"}:
+            if AUCTION_LABEL.fullmatch(name):
                 if len(set(dates)) == 1:
                     dates_by_field.append(("auction_at", dates[0]))
-            elif re.search(r"\b(?:прием\w*|подач\w*)\s+заявок\b", name):
+            elif re.search(r"\b(?:прием\w*|подач\w*)\s+(?:заявок|заявлений)\b", name):
                 if any(node.find_parent("div", class_="date-item") for node in nodes):
                     for node, value in zip(nodes, dates, strict=True):
                         slot = node.find_parent("div", class_="date-item")
@@ -301,9 +310,34 @@ class BidExpertClient:
                         dates_by_field.append(("application_start_at", dates[0]))
                     elif "оконча" in name or "конец" in name:
                         dates_by_field.append(("application_deadline", dates[0]))
+            if dates_by_field:
+                timing_zones.update(zone for value, zone in parsed_clocks if value is not None)
             for field, value in dates_by_field:
                 if value is not None:
                     timeline[field].add(value)
+        # Exact detail cards may repeat or split the timetable in named
+        # fields. Bind each field independently; conflicting repeated clocks
+        # leave that field unverified rather than choosing an arbitrary one.
+        for item in card.select(".bid-card-content-item"):
+            if item.find_parent(class_="bid-card") is not card:
+                continue
+            label = item.select_one(":scope > .title")
+            value = item.select_one(":scope > .content")
+            if label is None or value is None:
+                continue
+            name = " ".join(label.get_text(" ", strip=True).casefold().replace("ё", "е").rstrip(":").split())
+            if AUCTION_LABEL.fullmatch(name):
+                field = "auction_at"
+            elif re.fullmatch(r"(?:дата(?: и время)? )?(?:начала|начало) (?:приема|подачи) (?:заявок|заявлений)", name):
+                field = "application_start_at"
+            elif re.fullmatch(r"(?:дата(?: и время)? )?(?:окончания|окончание|конец) (?:приема|подачи) (?:заявок|заявлений)", name):
+                field = "application_deadline"
+            else:
+                continue
+            item_clock, zone = detail_clock(value.get_text(" ", strip=True))
+            if item_clock is not None:
+                timeline[field].add(item_clock)
+                timing_zones.add(zone)
         schedule = {field: next(iter(values)) if len(values) == 1 else None for field, values in timeline.items()}
         conflicts = {field for field, values in timeline.items() if len(values) > 1}
         application_start = schedule["application_start_at"]
@@ -322,13 +356,22 @@ class BidExpertClient:
             },
         } if image_urls else {}
         kind = self._detail_field(card, "Форма проведения торгов") or self._detail_field(card, "Форма торгов")
-        zone_tokens = {
-            token.upper() for stage in stages for node in stage.select(".date")
-            for token in re.findall(r"\b(?:МСК|UTC|GMT)(?:\s*[+-]\s*\d{1,2})?|"
-                                    r"(?<=\d:\d\d)[+-]\d{2}:?\d{2}", node.get_text(" ", strip=True), re.I)
-        }
-        declared_zone = ("moscow" if zone_tokens == {"МСК"} else "utc" if zone_tokens == {"UTC"}
-                         else "unknown" if zone_tokens else None)
+        # These exactly identified procedure types have application clocks,
+        # not a separate bidding start. The live notice also displays an
+        # incompatible placeholder bidding date before the deadline.
+        known_kind = (
+            "notice" if " ".join((kind or "").casefold().split()) == "сообщение о предоставлении (реализации)"
+            else form_kind({"name": kind})
+        )
+        if known_kind in {"notice", "public_offer", "minimum_price", "sealed_bids"}:
+            auction_at = None
+        elif known_kind == "auction" and deadline and auction_at and auction_at < deadline:
+            auction_at = None
+            conflicts.add("auction_at")
+        # If any clock was explicitly zoned and then normalized, only
+        # accept an all-fields Moscow comparison to GIS. We must not try
+        # treating an already normalized field as an unlabelled UTC clock.
+        declared_zone = "moscow" if "moscow" in timing_zones else None
         gis_publication = make_bidexpert_gis_receipt(
             f"bidexpert:{lot_id}", gis_id, numbers,
             {"application_start_at": application_start, "application_deadline": deadline, "auction_at": auction_at},

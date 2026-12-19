@@ -156,3 +156,33 @@ def test_long_sibling_views_do_not_displace_single_procedure_dates():
     ambiguous = body.replace(sibling, view("244025-МЭТС-6"), 1)
     html = _read_bounded_detail_html(Response(ambiguous), limit=2500, expected_sku=SKU, prefer_procedure=True)
     assert parse_mets_lot(html, URL).auction_at is None
+
+
+def test_normal_ingestion_keeps_bounded_exact_procedure_timing(monkeypatch):
+    from functools import partial
+    import asyncio
+    import requests
+
+    from bankrotai.connectors.registry import mets_public as mets
+
+    class SuccessfulResponse(Response):
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+    class Session(requests.Session):
+        def get(self, url, **kwargs):
+            assert kwargs["stream"] is True and kwargs["allow_redirects"] is False
+            return response
+
+    body = ("x" * 3000 + '<div class="competitions-block">' + view()
+            + _procedure_timeline() + "</div>" + "x" * 20000)
+    response = SuccessfulResponse(body)
+    monkeypatch.setattr(mets, "_read_bounded_detail_html", partial(_read_bounded_detail_html, limit=2000))
+    connector = mets.MetsConnector(session=Session())
+    lot = asyncio.run(connector.fetch_lot("244025-5"))
+    assert lot.application_start_at.isoformat() == "2026-12-01T09:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-20T18:00:00"
+    assert lot.auction_at.isoformat() == "2026-12-21T10:00:00"
+    assert response.closed and response.consumed < 6500

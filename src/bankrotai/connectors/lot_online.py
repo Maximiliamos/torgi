@@ -166,13 +166,13 @@ class LotOnlineClient:
                                         expected_external_id=expected_external_id, requested_url=url)
         reference = fields.pop("sales_reference", None)
         primary = fields.get("primary_auction_url")
-        from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
+        from bankrotai.connectors.lot_online_dates import rad_no_separate_auction
         form = str(fields.get("auction_type") or "").casefold()
-        minimum_price = rad_minimum_price_form(form)
-        date_fields = ("application_start_at", "application_deadline") if minimum_price else (
+        no_separate_auction = rad_no_separate_auction(form)
+        date_fields = ("application_start_at", "application_deadline") if no_separate_auction else (
             "application_start_at", "application_deadline", "auction_at",
         )
-        is_auction = form.startswith("аукцион")
+        is_auction = bool(re.search(r"\bаукцион\b", form))
         if (not primary and reference and ("публичн" in form or is_auction)
                 and (not fields.get("application_start_at") or not fields.get("application_deadline")
                      or (is_auction and not fields.get("auction_at")))):
@@ -197,7 +197,7 @@ class LotOnlineClient:
                 if fields.get(key) and primary_dates.get(key) and fields[key] != primary_dates[key]:
                     raise LotOnlineClientError("RAD primary dates conflict with catalogue")
             for key, value in primary_dates.items():
-                if value is not None and not (minimum_price and key == "auction_at"):
+                if value is not None and not (no_separate_auction and key == "auction_at"):
                     fields[key] = value
         # Exchange / linked platform clocks can each be individually valid
         # yet belong to different revisions. Validate the merged observation
@@ -246,55 +246,32 @@ class LotOnlineClient:
         if soup.get("name") != f"product_form_{expected}" or product is None or product.get("value") != expected:
             raise LotOnlineClientError("ЛОТ-ОНЛАЙН: main product identity mismatch")
         title_node = soup.select_one("h1.ty-product-block-title")
+        from bankrotai.connectors.lot_online_dates import catalogue_clocks as clocks, catalogue_interval_clocks
+
         labelled: dict[str, str] = {}
+        date_labels: dict[str, set[str]] = {}
+
+        def add_label(label: str, value: str) -> None:
+            if label and value:
+                labelled[label] = value
+                date_labels.setdefault(label.rstrip(":").strip().replace("ё", "е"), set()).add(value)
         for container in soup.select("dl > div"):
             label_node = container.find("dt")
             value_node = container.find("dd")
             label = self._detail_text(label_node).casefold()
             value = self._detail_text(value_node)
-            if label and value:
-                labelled[label] = value
+            add_label(label, value)
         for group in soup.select(".ty-control-group"):
             label = self._detail_text(group.select_one(".ty-control-group__label")).casefold()
             value = self._detail_text(group.select_one(".ty-control-group__item"))
-            if label and value:
-                labelled[label] = value
+            add_label(label, value)
         for row in soup.select(".row-request-date, .row-auction-date"):
             label = self._detail_text(row.select_one("dt, .label")).casefold()
             value = self._detail_text(row.select_one("dd"))
-            if label and value:
-                labelled[label] = value
+            add_label(label, value)
 
         def labelled_value(*needles: str) -> str | None:
             return next((value for label, value in labelled.items() if any(needle in label for needle in needles)), None)
-
-        def clocks(value: str | None) -> list[datetime]:
-            # A date without an explicit clock does not prove midnight.
-            text = value or ""
-            found: set[datetime] = set()
-            patterns = (
-                re.compile(
-                    r"\b(\d{2}\.\d{2}\.\d{4})\s+(?:в\s*)?(\d{1,2}:\d{2})\b",
-                    re.I,
-                ),
-                re.compile(
-                    r"\b(\d{2}\.\d{2}\.\d{4})\.?\s*(?:г\.?\s*)?"
-                    r"(?:в\s*)?(\d{1,2})\s*ч(?:ас(?:а|ов)?)?\.?\s*[:.]?\s*"
-                    r"(\d{2})\s*мин\.?(?=\s|$|[)])",
-                    re.I,
-                ),
-            )
-            for index, pattern in enumerate(patterns):
-                for match in pattern.finditer(text):
-                    try:
-                        if index == 0:
-                            found.add(datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"))
-                        else:
-                            day, hour, minute = match.groups()
-                            found.add(datetime.strptime(f"{day} {hour}:{minute}", "%d.%m.%Y %H:%M"))
-                    except ValueError:
-                        continue
-            return sorted(found)
 
         def labelled_text_clock(text: str, label_pattern: str) -> datetime | None:
             # Read only dates attached to an explicit label inside this exact
@@ -334,62 +311,53 @@ class LotOnlineClient:
                 return None
             return primary or fallback
 
-        def parse_datetime(value: str | None) -> datetime | None:
-            found = clocks(value)
-            return found[0] if found else None
+        day_labels = r"(?:прием\w*|подач\w*|предоставл\w*)\s+(?:заявок|заявлений)"
+        start_pattern = rf"(?:(?:дата(?: и время)? )?(?:начала|начало)\s+{day_labels})"
+        end_pattern = rf"(?:(?:дата(?: и время)? )?(?:окончания|окончание|конец)\s+{day_labels})"
+        auction_pattern = (
+            r"(?:дата\s+(?:и\s+время\s+)?(?:проведения\s+)?(?:торгов|аукциона)|"
+            r"начало\s+(?:проведения\s+)?(?:торгов|аукциона))"
+        )
 
-        def application_period() -> tuple[datetime | None, datetime | None]:
+        def unique_clock(values: set[datetime]) -> datetime | None:
+            return next(iter(values)) if len(values) == 1 else None
+
+        def application_period() -> tuple[set[datetime], set[datetime]]:
             starts: set[datetime] = set()
             ends: set[datetime] = set()
-            for label, value in labelled.items():
-                normalized = label.replace("ё", "е")
-                if not re.search(r"(?:прием|подач|предоставл).*заяв", normalized):
+            for label, values in date_labels.items():
+                if not re.search(day_labels, label):
                     continue
-                found = clocks(value)
-                start_label = "начал" in normalized
-                end_label = any(word in normalized for word in ("окончан", "конец"))
-                if start_label and not end_label and len(found) == 1:
-                    starts.add(found[0])
-                elif end_label and not start_label and len(found) == 1:
-                    ends.add(found[0])
-                elif (len(found) == 2 and found[0] <= found[1]
-                      and ((start_label and end_label)
-                           or any(word in normalized for word in ("период", "срок")))):
-                    starts.add(found[0])
-                    ends.add(found[1])
-            start = next(iter(starts)) if len(starts) == 1 else None
-            end = next(iter(ends)) if len(ends) == 1 else None
-            if start is not None and end is not None and start > end:
-                return None, None
-            return start, end
+                for value in values:
+                    found = clocks(value)
+                    start_label = bool(re.fullmatch(start_pattern, label))
+                    end_label = bool(re.fullmatch(end_pattern, label))
+                    if start_label and len(found) == 1:
+                        starts.add(found[0])
+                    elif end_label and len(found) == 1:
+                        ends.add(found[0])
+                    elif ((("начал" in label and ("окончан" in label or "конец" in label))
+                           or any(word in label for word in ("период", "срок"))) and len(found) == 2):
+                        if interval := catalogue_interval_clocks(value):
+                            starts.add(interval[0])
+                            ends.add(interval[1])
+            return starts, ends
 
-        application_start, application_deadline = application_period()
+        starts, deadlines = application_period()
+        auctions = {
+            time for label, values in date_labels.items()
+            if re.fullmatch(auction_pattern, label)
+            for value in values
+            for parsed in (clocks(value),)
+            for time in (parsed if len(parsed) <= 1 else catalogue_interval_clocks(value)[:1])
+        }
+        def date_field(values: set[datetime], fallback: datetime | None) -> datetime | None:
+            return merge_date(unique_clock(values), fallback) if len(values) <= 1 else None
+
         form_text = self._detail_text(soup)
-        application_start = merge_date(
-            application_start,
-            labelled_text_clock(
-                form_text,
-                r"(?:начало|дата начала)\s+(?:при[её]ма|подачи|предоставления)\s+заявок",
-            ),
-        )
-        application_deadline = merge_date(
-            application_deadline,
-            labelled_text_clock(
-                form_text,
-                r"(?:окончание|конец|дата окончания)\s+(?:при[её]ма|подачи|предоставления)\s+заявок",
-            ),
-        )
-        auction_at = merge_date(
-            parse_datetime(labelled_value(
-                "дата торгов", "дата аукцион", "дата и время аукциона",
-                "дата и время проведения торгов", "дата и время проведения аукциона",
-                "дата проведения торгов", "дата проведения аукциона")),
-            labelled_text_clock(
-                form_text,
-                r"(?:дата\s+(?:и\s+время\s+)?(?:проведения\s+)?(?:торгов|аукциона)|"
-                r"начало\s+(?:проведения\s+)?(?:торгов|аукциона))",
-            ),
-        )
+        application_start = date_field(starts, labelled_text_clock(form_text, start_pattern))
+        application_deadline = date_field(deadlines, labelled_text_clock(form_text, end_pattern))
+        auction_at = date_field(auctions, labelled_text_clock(form_text, auction_pattern))
 
         descriptions = [
             self._detail_text(node)
@@ -403,7 +371,7 @@ class LotOnlineClient:
         # Prefer the lot's own description and product title, both scoped to
         # the exact opened asset, before any generic labelled fallback.
         title_text = self._detail_text(title_node)
-        from bankrotai.connectors.lot_online_dates import primary_lot_url, rad_minimum_price_form
+        from bankrotai.connectors.lot_online_dates import primary_lot_url, rad_no_separate_auction
         from bankrotai.connectors.rad_sales import sales_reference
         primary_url = primary_lot_url(soup)
         address = self._compact_property_address(
@@ -434,14 +402,14 @@ class LotOnlineClient:
         schema_fingerprint = hashlib.sha256(json.dumps(
             schema_shape, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")).hexdigest()
-        auction_type = labelled_value("вид процедуры")
+        auction_type = labelled_value("вид процедуры", "форма проведения торгов", "форма торгов")
         return {
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
             "description": description or None,
             "application_start_at": application_start,
             "application_deadline": application_deadline,
-            "auction_at": None if rad_minimum_price_form(auction_type) else auction_at,
+            "auction_at": None if rad_no_separate_auction(auction_type) else auction_at,
             "primary_auction_url": primary_url,
             "sales_reference": sales_reference(soup),
             "auction_type": auction_type,

@@ -228,3 +228,54 @@ def test_minimum_price_bound_primary_updates_deadline_without_an_auction(monkeyp
         assert body["application_deadline"] == "2027-02-11T17:00:00+03:00"
         assert body["auction_at"] is None and body["auction_timing_kind"] == "minimum_price"
         assert not record.is_archived and record.auction_status == "active"
+
+
+def test_rad_exact_form_recovers_hyphenated_source_dates_and_normalizes_declared_offsets():
+    url = "https://catalog.lot-online.ru/lot/111"
+    html = """<form name="product_form_111">
+      <input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Продажа имущества</h1>
+      <dl>
+        <div><dt>Период приёма заявок:</dt><dd>19-12-2026 в 00:00 (UTC) – 27-12-2026 в 17:00 (МСК)</dd></div>
+        <div><dt>Дата и время проведения аукциона:</dt><dd>30-12-2026, 09:00 +05:00</dd></div>
+        <div><dt>Форма проведения торгов:</dt><dd>Электронный аукцион</dd></div>
+      </dl></form>""".encode()
+    got = LotOnlineClient().parse_detail_fields(html, url, expected_external_id="lot-online:111")
+    assert got["auction_type"] == "Электронный аукцион"
+    assert got["application_start_at"] == datetime(2026, 12, 19, 3)
+    assert got["application_deadline"] == datetime(2026, 12, 27, 17)
+    assert got["auction_at"] == datetime(2026, 12, 30, 7)
+
+
+def test_rad_duplicate_label_or_backwards_range_never_creates_a_date():
+    html = """<form name="product_form_111">
+      <input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Продажа имущества</h1>
+      <dl>
+        <div><dt>Период приёма заявок</dt><dd>27.12.2026 17:00 — 23.12.2026 09:00</dd></div>
+        <div><dt>Дата торгов</dt><dd>30.12.2026 09:00</dd></div>
+        <div><dt>Дата торгов</dt><dd>31.12.2026 09:00</dd></div>
+      </dl></form>""".encode()
+    fields = LotOnlineClient().parse_detail_fields(html, "https://catalog.lot-online.ru/lot/111")
+    assert all(fields[f] is None for f in ("application_start_at", "application_deadline", "auction_at"))
+
+
+def test_rad_public_offer_does_not_republish_a_stale_auction_clock():
+    html = """<form name="product_form_111">
+      <input name="product_data[111][product_id]" value="111">
+      <h1 class="ty-product-block-title">Продажа имущества</h1>
+      <dl>
+        <div><dt>Вид процедуры</dt><dd>Посредством публичного предложения</dd></div>
+        <div><dt>Период приема заявок</dt><dd>19.12.2026 09:00 — 23.12.2026 09:00</dd></div>
+        <div><dt>Дата торгов</dt><dd>30.12.2026 09:00</dd></div>
+      </dl></form>""".encode()
+    fields = LotOnlineClient().parse_detail_fields(html, "https://catalog.lot-online.ru/lot/111")
+    assert fields["application_start_at"] == datetime(2026, 12, 19, 9)
+    assert fields["application_deadline"] == datetime(2026, 12, 23, 9)
+    assert fields["auction_at"] is None
+
+
+@pytest.mark.parametrize("clock", ["23.12.2026 09:00 местное время", "23.12.2026 09:00 (YEKT)"])
+def test_rad_unbound_declared_local_time_is_not_moscow(clock):
+    from bankrotai.connectors.lot_online_dates import catalogue_clocks
+    assert catalogue_clocks(clock) == []

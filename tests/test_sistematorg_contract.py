@@ -265,3 +265,51 @@ def test_structural_section_cannot_omit_independent_number_field():
         parse_sistematorg_detail_lots(html,detail_url='https://sistematorg.com/trade_view.php?trade_nid=66404')
 import pytest
 
+
+
+def test_scheduled_catalogue_search_preserves_moscow_dates_from_labelled_columns(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.integration import SistematorgConnector
+
+    html = """
+    <table><thead><tr><th>Торги</th><th>Предмет торгов</th>
+    <th>Окончание приема заявок</th><th>Начало приема заявок</th></tr></thead>
+    <tbody><tr onclick="window.location='/trade_view.php?trade_nid=68253'">
+    <td>20831-ОАОФ</td><td>Всего лотов: 1. Лот №1: Земельный участок 10.10.2023 08:00.</td>
+    <td>03.02.2027 19:00 Время московское</td><td>21.12.2026 10:00 Время московское</td>
+    </tr></tbody></table>
+    """
+    connector = SistematorgConnector()
+    monkeypatch.setattr(connector.client, "fetch_catalogue_page", lambda _: SimpleNamespace(
+        content=html.encode(), url="https://sistematorg.com/tradelist.php",
+    ))
+    result = asyncio.run(connector.search({}))
+    assert len(result.items) == 1
+    lot = result.items[0]
+    assert lot.application_start_at.isoformat() == "2026-12-21T10:00:00"
+    assert lot.application_deadline.isoformat() == "2027-02-03T19:00:00"
+    assert lot.auction_timezone == "Europe/Moscow"
+
+
+def test_sistematorg_detail_leaves_date_only_start_unset_and_public_offer_has_no_auction():
+    html = """
+    <html><body>
+    Идентификационный номер: 68241-ОТПП
+    Вид торгов: Публичное предложение
+    Дата начала представления заявок на участие: 01.11.2026
+    Дата окончания представления заявок на участие: 20.11.2026 00:00 (время московское)
+    Дата проведения: 25.11.2026 10:00
+    Всего лотов: 1.
+    Лот № 1:
+      Номер лота: 1
+      Наименование имущества: Земельный участок
+      Сведения об имуществе: кадастровый номер 76:12:0000123:456
+      Начальная цена: 800 000.00 руб.
+      Статус торгов: Торги объявлены
+    </body></html>
+    """
+    [lot] = parse_sistematorg_detail_lots(html, detail_url="https://sistematorg.com/trade_view.php?trade_nid=68241")
+    assert lot.application_start_at is None
+    assert lot.application_deadline.isoformat() == "2026-11-20T00:00:00"
+    assert lot.auction_at is None

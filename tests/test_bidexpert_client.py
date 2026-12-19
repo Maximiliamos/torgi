@@ -316,3 +316,63 @@ def test_title_deadline_never_replaces_the_native_lot_id_and_sources_are_canonic
     assert [lot.external_id for lot in lots] == ["bidexpert:1512"]
     assert lots[0].source_url == "https://bidexpert.ru/bids/lot/?n=1512"
     assert lots[0].application_deadline.isoformat() == "2027-01-14T09:00:00"
+
+
+def test_verified_detail_refresh_recovers_named_fields_and_explicit_timezones(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://bidexpert.ru/bids/lot/?n=1121014"
+    connector = BidExpertConnector()
+    html = """<html><title>Карточка, лот №1121014</title><body>
+      <div class="bid-info"><div class="bid-card">
+        <div class="bid-card-content-item"><div class="title">Дата и время начала приема заявок:</div>
+          <div class="content">18.12.2026 в 00:00 (UTC)</div></div>
+        <div class="bid-card-content-item"><div class="title">Окончание подачи заявлений:</div>
+          <div class="content">19.01.2027, 11:30 +05:30</div></div>
+        <div class="bid-card-content-item"><div class="title">Дата и время проведения торгов:</div>
+          <div class="content">22.01.2027, 10:00 (МСК+2)</div></div>
+        <div class="bid-card-content-item"><div class="title">Форма проведения торгов:</div>
+          <div class="content">Электронный аукцион</div></div>
+      </div></div>
+      <section><div class="bid-info"><div class="bid-card-content-item"><div class="title">Дата торгов:</div>
+          <div class="content">22.02.2027, 10:00 (МСК)</div></div></div></section>
+      </body></html>"""
+    monkeypatch.setattr(connector.client, "_get_detail_with_retry", lambda u: SimpleNamespace(text=html, url=u))
+    row = SimpleNamespace(source_system="bidexpert.ru", external_id="bidexpert:1121014")
+    detail = asyncio.run(fetch_dates(connector, row))
+    assert detail.source_url == url
+    assert (detail.application_start_at, detail.application_deadline, detail.auction_at) == (
+        datetime(2026, 12, 18, 3), datetime(2027, 1, 19, 9), datetime(2027, 1, 22, 8),
+    )
+
+
+def test_known_bidexpert_notice_keeps_the_two_application_clocks_not_bidding_placeholder():
+    from datetime import datetime
+
+    html = """<title>Лот №1150655</title><div class="bid-info">
+    <div class="bids-stages"><div class="stages-list">
+      <div class="stage-item current"><div class="title">Прием заявок:</div><div class="dates">
+        <div class="date-item"><div class="prefix">с</div><div class="date">04-12-2026, 03:00</div></div>
+        <div class="date-item"><div class="prefix">по</div><div class="date">03-01-2027, 12:00</div></div>
+      </div></div>
+      <div class="stage-item"><div class="title">Дата проведения торгов:</div>
+        <div class="date">23-12-2026, 00:00</div></div>
+    </div></div><div class="bid-card">
+      <div class="bid-card-content-item"><div class="title">Форма проведения торгов:</div>
+        <div class="content">Сообщение о предоставлении (реализации)</div></div>
+    </div></div>"""
+    lot = BidExpertClient().parse_detail_html(html, lot_id="1150655", endpoint="fixture")
+    assert lot.application_start_at == datetime(2026, 12, 4, 3)
+    assert lot.application_deadline == datetime(2027, 1, 3, 12)
+    assert lot.auction_at is None
+
+
+@pytest.mark.parametrize("clock", ["22.01.2027", "22.01.2027 10:00 UTC-19", "22.01.2027 10:00 UTC+",
+                                "22.01.2027 10:00 местное время", "22.01.2027 10:00 (YEKT)"])
+def test_bidexpert_does_not_invent_invalid_auction_timestamp(clock):
+    lot = BidExpertClient().parse_detail_html(f"""<title>Лот №491</title><div class="bid-card">
+        <div class="bid-card-content-item"><div class="title">Дата торгов:</div>
+          <div class="content">{clock}</div></div></div>""", lot_id="491", endpoint="fixture")
+    assert lot.auction_at is None

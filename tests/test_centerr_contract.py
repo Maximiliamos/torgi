@@ -204,3 +204,41 @@ def test_detail_decoding_preserves_cyrillic_identity_price_and_cadastre(encoding
     assert lot.raw_data['trade_id']=='0101344' and lot.raw_data['lot_number']=='1'
     assert lot.start_price==88830 and lot.cadastral_number=='74:12:1408001:41'
     assert lot.title.startswith('Земельный участок') and lot.auction_status=='active'
+
+
+def test_exact_lot_timing_beats_nearby_procedure_and_public_offer_has_no_auction_clock():
+    html = """
+    Информация об аукционе №0101489
+    <fieldset><legend>Информация о лоте №3</legend>
+    <table><tr><td>Номер:</td><td>3</td><td>Дата проведения:</td><td>11.12.2026 14:00</td></tr>
+    <tr><td>Наименование:</td><td>Жилое помещение (квартира)</td>
+        <td>Дата начала приема заявок:</td><td>03.11.2026 11:00</td></tr>
+    <tr><td>Статус:</td><td>Прием заявок</td><td>Дата окончания представления заявок:</td><td>09.12.2026 15:00</td></tr>
+    <tr><td>Начальная цена, руб.:</td><td>15 232 320,00</td></tr></table></fieldset>
+    <fieldset><legend>Результаты</legend><table>
+    <tr><td>Дата проведения:</td><td>11.12.2026 14:30</td></tr></table></fieldset>
+    """
+    url = "https://bankrupt.centerr.ru/public/auctions/lots/view/1171636/"
+    facts = parse_detail_facts(html, detail_url=url)
+    assert facts.application_start_at.isoformat() == "2026-11-03T11:00:00"
+    assert facts.application_deadline.isoformat() == "2026-12-09T15:00:00"
+    assert facts.auction_at.isoformat() == "2026-12-11T14:00:00"
+    public = parse_detail_facts(html.replace("об аукционе", "о публичном предложении"),
+                               detail_url=url.replace("/auctions/", "/public-offers/"))
+    assert public.auction_at is None
+
+
+def test_legacy_exact_lot_does_not_make_date_only_or_conflicting_clocks_into_dates():
+    html = """
+    Информация об аукционе №0101489
+    Информация о лоте №3 Номер: 3 Дата проведения: 11.12.2026
+    Наименование: Жилое помещение (квартира)
+    Дата начала представления заявок на участие: 03.11.2026 11:00
+    Дата начала представления заявок на участие: 04.11.2026 11:00
+    Статус: Прием заявок Дата окончания представления заявок на участие: 09.12.2026 15:00
+    Начальная цена, руб.: 15 232 320,00
+    """
+    lot = parse_detail(html, detail_url="https://bankrupt.centerr.ru/public/auctions/lots/view/1171636/")
+    assert lot.application_start_at is None
+    assert lot.application_deadline.isoformat() == "2026-12-09T15:00:00"
+    assert lot.auction_at is None

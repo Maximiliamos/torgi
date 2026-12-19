@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import re
 import time
 from urllib.parse import urlencode
@@ -37,6 +38,8 @@ def _pagination(content, trade, page):
 def _read(connector, url, trade, number):
     found, native = {}, set()
     code = None
+    procedure_kind = None
+    shared_dates: dict[str, datetime] = {}
     last = 1
     for page in range(1, 33):
         target = url if page == 1 else url + "&" + urlencode({"lots_pagenum": page})
@@ -50,6 +53,13 @@ def _read(connector, url, trade, number):
             raise NistpCardError("missing_next_lot_page")
         sections = parse_nistp_shared_trade_card(content, trade_nid=trade)
         dates, kind = procedure_dates(content), procedure_auction_type(content)
+        if procedure_kind is not None and kind is not None and procedure_kind != kind:
+            raise NistpCardError("conflicting_procedure_types_across_lot_pages")
+        procedure_kind = kind or procedure_kind
+        for field, value in dates.items():
+            if field in shared_dates and shared_dates[field] != value:
+                raise NistpCardError("conflicting_procedure_dates_across_lot_pages")
+            shared_dates[field] = value
         for key, section in sections.items():
             code = code or section.trade_code
             if (section.trade_code != code or key in found
@@ -57,9 +67,16 @@ def _read(connector, url, trade, number):
                 raise NistpCardError("conflicting_lot_page_identity")
             if section.native_lot_nid:
                 native.add(section.native_lot_nid)
-            found[key] = section, dates, kind
+            found[key] = section
         if page == last:
-            return found, True
+            start = shared_dates.get("application_start_at")
+            deadline = shared_dates.get("application_deadline")
+            if start is not None and deadline is not None and start > deadline:
+                raise NistpCardError("reversed_procedure_application_dates")
+            # Lots retain their own section identity; only the independently
+            # labelled procedure-level timeline is shared across its pages.
+            return {key: (section, shared_dates, procedure_kind)
+                    for key, section in found.items()}, True
     raise NistpCardError("too_many_lot_pages")
 
 

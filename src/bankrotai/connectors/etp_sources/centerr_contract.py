@@ -6,7 +6,7 @@ trade number and lot number are retained as independent cross-checks.
 """
 from __future__ import annotations
 
-from bankrotai.connectors.etp_sources.interval_timing import application_window, sale_form
+from bankrotai.connectors.etp_sources.interval_timing import labelled_clock, lot_timing, sale_form
 
 import hashlib
 import re
@@ -16,7 +16,6 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from bankrotai.connectors.etp_sources.source_specific import datetime_after
 from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.property_address_evidence import extract_asset_property_address
@@ -368,7 +367,20 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
     status = _clean(status_match.group(1)) if status_match else ""
     cadastral = CADASTRE_RE.search(title)
     classifier = _efrsb_classifier(segment)
-    start, end = application_window(soup, sale_type)
+    start, end, auction, structured = lot_timing(soup, sale_type)
+    if not structured and sale_type != "public-offers":
+        # Compatibility for the legacy exact card without a numbered fieldset.
+        # Do not let prose instructions or results labels supply an event clock.
+        labels = re.split(r"Порядок\s+оформления|Сведения\s+об\s+имуществе", segment, maxsplit=1, flags=re.I)[0]
+        start = start or labelled_clock(
+            labels, r"Дата\s+начала\s+представления\s+заявок(?:\s+на\s+участие)?"
+        )
+        end = end or labelled_clock(
+            labels, r"Дата\s+окончания\s+представления\s+заявок(?:\s+на\s+участие)?"
+        )
+        auction = auction or labelled_clock(labels, r"Дата\s+проведения(?:\s+торгов)?")
+        if start and end and start > end:
+            start = end = None
     return CenterRDetailFacts(
         external_id=external_id,
         provider_lot_id=provider_lot_id,
@@ -390,13 +402,9 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
         ),
         category=_category(classifier or title),
         efrsb_classifier=classifier,
-        application_start_at=start or datetime_after(
-            segment, r"Дата\s+начала\s+представления\s+заявок(?:\s+на\s+участие)?"
-        ),
-        application_deadline=end or datetime_after(
-            segment, r"Дата\s+окончания\s+представления\s+заявок(?:\s+на\s+участие)?"
-        ),
-        auction_at=datetime_after(segment, r"Дата\s+проведения"),
+        application_start_at=start,
+        application_deadline=end,
+        auction_at=auction,
     )
 
 

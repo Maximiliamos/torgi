@@ -331,3 +331,45 @@ def test_numbered_get_pages_are_shared_and_checked_for_duplicate_lots():
     pages[1] = page(1, CASES[1])
     with pytest.raises(NistpCardError, match="unexpected_lot_page_identity"):
         asyncio.run(resolve())
+
+
+def test_date_refresh_keeps_procedure_dates_from_page_one_for_a_verified_page_two_lot():
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources import SOURCE_CONNECTOR_TYPES
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    def numbered(number, case, timeline=""):
+        return (_document(case).replace("<body>", "<body>" + timeline) + f"""
+        <form id="nodesearch" method="GET"><input name="trade_nid" value="502957"/>
+          <input name="lots_pagenum"/></form><ul class="pagination">
+          <li class="active"><a onclick="pagenum_send({number})">{number}</a></li>
+          <li><a onclick="pagenum_send({3-number})">{3-number}</a></li></ul>""").encode()
+
+    timeline = """<span>Время московское</span><table>
+    <tr><td class="label">Тип торгов</td><td>Аукцион</td></tr>
+    <tr><td class="label">Дата начала представления заявок на участие</td><td>20.11.2026 00:00:00</td></tr>
+    <tr><td class="label">Дата окончания представления заявок на участие</td><td>25.12.2026 18:30:00</td></tr>
+    <tr><td class="label">Дата проведения</td><td>29.12.2026 15:00:00</td></tr></table>"""
+    pages = [numbered(1, CASES[0], timeline), numbered(2, CASES[1])]
+
+    def read(method, url, **kwargs):
+        assert method == "get" and kwargs["allow_redirects"] is False
+        return SimpleNamespace(content=pages[int("lots_pagenum=2" in url)])
+
+    def fetch():
+        connector = SOURCE_CONNECTOR_TYPES["nistp.ru"]()
+        connector._read_request = read
+        return asyncio.run(fetch_dates(connector, SimpleNamespace(
+            source_system="nistp.ru", external_id="nistp.ru:502957:2",
+        )))
+
+    lot = fetch()
+    assert lot.cadastral_number == CASES[1][1]
+    assert lot.application_start_at.isoformat() == "2026-11-20T00:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-25T18:30:00"
+    assert lot.auction_at.isoformat() == "2026-12-29T15:00:00"
+    assert lot.auction_timezone == "Europe/Moscow"
+    pages[1] = numbered(2, CASES[1], timeline.replace("15:00:00", "16:00:00"))
+    with pytest.raises(NistpCardError, match="conflicting_procedure_dates_across_lot_pages"):
+        fetch()

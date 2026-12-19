@@ -30,7 +30,9 @@ from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
-from bankrotai.services.source_auction_facts import AUCTION_DATE_FIELDS, auction_timing_kind, source_auction_date
+from bankrotai.services.source_auction_facts import (
+    AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
+)
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.source_resilience import (
@@ -314,6 +316,35 @@ def _lot_online_url_matches(url: object, external_id: str) -> bool:
     )
 
 
+class StoredPublicationIdentityError(ValueError):
+    """The local identity is insufficient to submit a first-party request."""
+
+
+def _parsed_detail_dates(detail: NormalizedLot) -> dict[str, datetime]:
+    # Connector objects normally carry datetime; reject unclocked strings
+    # here rather than letting the general time formatter invent midnight.
+    observed = {}
+    for field in AUCTION_DATE_FIELDS:
+        value = getattr(detail, field)
+        if isinstance(value, str):
+            value = value.strip()
+            if not re.fullmatch(
+                r"(?:\d{4}-\d{2}-\d{2}[T ]|\d{2}\.\d{2}\.\d{4} )"
+                r"\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?",
+                value,
+            ):
+                continue
+            if value[2] == ".":
+                value = f"{value[6:10]}-{value[3:5]}-{value[:2]}T{value[11:]}"
+            try:
+                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if clock := to_moscow_datetime(value):
+            observed[field] = clock
+    return observed
+
+
 async def fetch_dates(
     connector,
     row: SourceLot,
@@ -331,7 +362,7 @@ async def fetch_dates(
         raw = row.raw_data or {}
         trade, number = str(raw.get("trade_id") or ""), str(raw.get("trade_lot_id") or "")
         if row.external_id != "cdtrf:" + number:
-            raise ValueError("CDTRF publication has no exact trade/lot binding")
+            raise StoredPublicationIdentityError("CDTRF publication has no exact trade/lot binding")
         mark_submitted()
         lot = await asyncio.to_thread(fetch_verified_cdtrf_lot, trade, number, session=connector.session)
     elif row.source_system == "alfalot.ru":
@@ -351,12 +382,12 @@ async def fetch_dates(
             stored = row.external_id.removeprefix("m-ets.ru:")
             if native is not None:
                 if not re.fullmatch(r"\d{4,9}-\d{1,5}", stored) or tuple(map(int, stored.split("-"))) != tuple(map(int, native.split("-"))):
-                    raise ValueError("M-ETS legacy publication identity conflicts with provider ID")
+                    raise StoredPublicationIdentityError("M-ETS legacy publication identity conflicts with provider ID")
         if native is None:
-            raise ValueError("M-ETS publication lacks an exact native trade/lot identity")
+            raise StoredPublicationIdentityError("M-ETS publication lacks an exact native trade/lot identity")
         expected_mets_native = native
         if not _mets_url_matches(row.source_url or row.lot_url, native):
-            raise ValueError("M-ETS stored publication URL does not match its trade/lot identity")
+            raise StoredPublicationIdentityError("M-ETS stored publication URL does not match its trade/lot identity")
         requested = native
         fetch = getattr(connector, "fetch_auction_dates", connector.fetch_lot)
         mark_submitted()
@@ -370,17 +401,18 @@ async def fetch_dates(
                 not row.external_id.startswith("lot-online:")
                 or not _lot_online_url_matches(row.source_url or row.lot_url, row.external_id)
             ):
-                raise ValueError("Lot-online stored publication URL does not match its product identity")
+                raise StoredPublicationIdentityError("Lot-online stored publication URL does not match its product identity")
         elif row.source_system == "torgi-russia.ru":
             if not _torgi_russia_url_matches(row.source_url or row.lot_url, row.external_id):
-                raise ValueError("Torgi Russia stored publication URL does not match its lot identity")
+                raise StoredPublicationIdentityError("Torgi Russia stored publication URL does not match its lot identity")
         mark_submitted()
         enriched = await connector.enrich_lot(lot)
         if isinstance(enriched, NormalizedLot):
             lot = enriched
     else:
+        fetch = getattr(connector, "fetch_auction_dates", None)
         mark_submitted()
-        lot = await connector.fetch_lot(row.external_id)
+        lot = await (fetch if callable(fetch) else connector.fetch_lot)(row.external_id)
     if (lot.source_system, lot.external_id) != (row.source_system, row.external_id):
         raise ValueError("Auction date response identity differs from exact publication")
     if row.source_system == "m-ets.ru":
@@ -420,16 +452,16 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     if row is None or (row.source_system, row.external_id) != (detail.source_system, detail.external_id):
         raise ValueError("Auction date target identity changed")
     raw = dict(row.raw_data or {})
-    previous_receipt = raw.get(RECEIPT) or {}
+    previous_receipt = raw.get(RECEIPT)
+    previous_receipt = previous_receipt if isinstance(previous_receipt, dict) else {}
+    previous_form_receipt = exact_timing_form_receipt(row, raw)
     proofs = dict(raw.get("verified_source_fields") or {})
-    checked = parse_timestamp(previous_receipt.get("checked_at_utc"))
+    checked = parse_timestamp(previous_receipt.get("checked_at_utc")) if (
+        previous_receipt.get("source_system"), previous_receipt.get("external_id")
+    ) == (row.source_system, row.external_id) else None
     if checked is not None and checked > fetched_at:
         raise ValueError("A newer auction date observation already exists")
-    observed: dict[str, datetime] = {}
-    for field in AUCTION_DATE_FIELDS:
-        value = to_moscow_datetime(getattr(detail, field))
-        if value is not None:
-            observed[field] = value
+    observed = _parsed_detail_dates(detail)
     effective = {}
     for field in ("application_start_at", "application_deadline"):
         proof_time = parse_timestamp((proofs.get(field) or {}).get("checked_at_utc"))
@@ -458,7 +490,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "observed": {k: v.isoformat() for k, v in observed.items()},
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": not (auction_timing_kind(detail) in {
-            "public_offer", "minimum_price", "sealed_bids", "notice"} and detail.auction_at is None),
+            "public_offer", "minimum_price", "sealed_bids", "notice"} and "auction_at" not in observed),
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
@@ -491,6 +523,21 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raw["verified_timing_links"] = {key: detail_raw.get(key) for key in (
             "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
             "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
+    if row.source_system == "bidexpert.ru":
+        from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_gis_notice
+
+        # A normal date wave is often the first time we read the exact card.
+        # Keep its scoped canonical GIS link for independent display-side
+        # clock corroboration, without replacing an explicit notice number.
+        notice = bidexpert_gis_notice(detail_raw, row.source_system, row.external_id)
+        if detail_raw.get("date_conflicts"):
+            raw.pop(KEY, None)
+        elif KEY in detail_raw:
+            if notice and (row.notice_number is None or row.notice_number == notice):
+                raw[KEY] = detail_raw[KEY]
+                row.notice_number = notice
+            else:
+                raw.pop(KEY, None)
     from bankrotai.services.torgi_gov_normalization import GIS_TIMING_KEY, gis_timing_receipt
     gis_receipt = gis_timing_receipt(row.source_system, row.external_id, detail_raw)
     if gis_receipt:
@@ -511,6 +558,10 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         raw[RECEIPT]["schema_fingerprint"] = schema_fingerprint
+    if isinstance(detail.auction_type, str) and detail.auction_type.strip():
+        raw[TIMING_FORM_RECEIPT] = dict(raw[RECEIPT])
+    elif previous_form_receipt:
+        raw[TIMING_FORM_RECEIPT] = previous_form_receipt
     row.raw_data = raw
     log_action(session, "system", "map_auction_dates_refresh", "lot", str(row.processed_lot_id),
                {"source_lot_id": row.id, "run_id": run_id, "changes": changes, "observed_fields": sorted(observed),
@@ -639,18 +690,22 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 result.error, result.phase = error, "access_deferred"
                 stopped = True
                 break
+            submitted = False
+
+            def on_submit():
+                nonlocal last_request, submitted
+                outcomes["submitted"] += 1
+                last_request = time.monotonic()
+                submitted = True
+
             try:
                 fetched_at = datetime.now(timezone.utc)
-                last_request = time.monotonic()
                 detail = await self._await_with_lease_heartbeat(
                     run_id,
-                    fetch_dates(connector, row, on_submit=lambda: outcomes.update(["submitted"])),
+                    fetch_dates(connector, row, on_submit=on_submit),
                 )
                 outcomes["accepted"] += 1
-                observed_fields = [
-                    field for field in AUCTION_DATE_FIELDS
-                    if to_moscow_datetime(getattr(detail, field)) is not None
-                ]
+                observed_fields = _parsed_detail_dates(detail)
                 closed = False
                 geo_updated = 0
                 with self.session_factory() as session:
@@ -682,7 +737,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             except Exception as exc:
                 result.items_failed += 1
                 result.error = str(exc)[:500]
-                failures += 1
+                local_identity_error = isinstance(exc, StoredPublicationIdentityError) and not submitted
+                if not local_identity_error:
+                    failures += 1
                 failure = classify_source_error(exc)
                 outcome = _date_refresh_error_outcome(exc, failure)
                 outcomes[outcome] += 1
@@ -690,20 +747,33 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 # outcome. A later wave can distinguish access, schema and parser
                 # failures without treating any of them as a successful parse.
                 with self.session_factory() as session:
-                    failed_row = session.get(SourceLot, source_id)
-                    if failed_row is not None:
-                        failed_row.raw_data = {**(failed_row.raw_data or {}), RECEIPT: {
-                            "version": VERSION, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
-                            "status": "error", "outcome": outcome, "outcome_version": 1,
-                            "category": failure.category, "error_type": type(exc).__name__,
-                            "source_system": failed_row.source_system, "external_id": failed_row.external_id,
-                            "source_lot_id": failed_row.id, "processed_lot_id": failed_row.processed_lot_id,
-                            "source_url": failed_row.source_url or failed_row.lot_url,
-                            "run_id": run_id}}
-                        if self.refresh_closures:
-                            record_status_review(
-                                failed_row, fetched_at=fetched_at, outcome=outcome, run_id=run_id)
-                        session.commit()
+                    failed_row = session.scalar(select(SourceLot).where(SourceLot.id == source_id).with_for_update())
+                    if failed_row is not None and (failed_row.source_system, failed_row.external_id) == (
+                        row.source_system, row.external_id
+                    ):
+                        raw = dict(failed_row.raw_data or {})
+                        last = raw.get(RECEIPT)
+                        checked = parse_timestamp(last.get("checked_at_utc")) if (
+                            isinstance(last, dict) and (last.get("source_system"), last.get("external_id"))
+                            == (row.source_system, row.external_id)
+                        ) else None
+                        if checked is None or checked <= fetched_at:
+                            if form := exact_timing_form_receipt(failed_row, raw):
+                                raw[TIMING_FORM_RECEIPT] = form
+                            raw[RECEIPT] = {
+                                "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
+                                "status": "error", "outcome": outcome, "outcome_version": 1,
+                                "category": failure.category, "error_type": type(exc).__name__,
+                                "source_system": failed_row.source_system, "external_id": failed_row.external_id,
+                                "source_lot_id": failed_row.id, "processed_lot_id": failed_row.processed_lot_id,
+                                "source_url": failed_row.source_url or failed_row.lot_url,
+                                "run_id": run_id,
+                            }
+                            failed_row.raw_data = raw
+                            if self.refresh_closures:
+                                record_status_review(
+                                    failed_row, fetched_at=fetched_at, outcome=outcome, run_id=run_id)
+                            session.commit()
                 refused = failure.http_status in {401, 403, 429, 451} or failure.category in {"authentication", "access_limited"}
                 # Account for the final detail outcome, not the generic exception class.
                 # Empty/schema-invalid detail pages are not transport outages.
@@ -726,7 +796,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     break
             finally:
                 result.items_seen += 1
-                result.pages_scanned += 1
+                result.pages_scanned += int(submitted)
                 result.progress_current = result.items_seen
                 result.resume_cursor = str(source_id)
                 self._upsert_source_run(run_id, result)

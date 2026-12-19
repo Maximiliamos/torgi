@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from bankrotai.connectors.etp_sources.application_timing_columns import catalogue_application_clocks
 from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.property_address_evidence import extract_asset_property_address
@@ -66,6 +67,8 @@ class SistematorgProcedure:
     detail_url: str
     declared_lot_count: int
     lots: tuple[SistematorgCatalogueLot, ...]
+    application_start_at: datetime | None = None
+    application_deadline: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,21 +102,23 @@ def _float_money(value: str) -> float | None:
 
 
 def _parse_datetime(value: str) -> datetime | None:
-    cleaned = value.strip()
-    try:
-        return datetime.fromisoformat(cleaned)
-    except ValueError:
-        pass
-    match = re.search(r"\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?", cleaned)
-    if match is None:
-        return None
-    raw = match.group(0)
-    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y"):
+    cleaned = _clean(value)
+    iso = re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?", cleaned)
+    if iso:
         try:
-            return datetime.strptime(raw, fmt)
+            return datetime.fromisoformat(cleaned)
         except ValueError:
-            continue
-    return None
+            return None
+    # The source supplies civil Moscow clocks. Read only the clock immediately
+    # following a verified label, never a later timestamp in arbitrary prose.
+    match = re.match(r"^(\d{2}\.\d{2}\.\d{4})[ ,]+(?:в\s+)?(\d{1,2}:\d{2}(?::\d{2})?)(?![\d:])", cleaned, re.I)
+    if not match:
+        return None
+    clock = match[2]
+    try:
+        return datetime.strptime(f"{match[1]} {clock}", "%d.%m.%Y %H:%M:%S" if clock.count(":") == 2 else "%d.%m.%Y %H:%M")
+    except ValueError:
+        return None
 
 
 def classify_sistematorg_asset(value: str) -> str:
@@ -248,12 +253,18 @@ def parse_sistematorg_catalogue_page(
             continue
 
         number_match = _PROCEDURE_RE.search(row_text)
+        start, deadline = catalogue_application_clocks(
+            row, start_labels=frozenset({"начало приема заявок"}),
+            end_labels=frozenset({"окончание приема заявок"}), parse_clock=_parse_datetime,
+        )
         procedures.append(SistematorgProcedure(
             trade_id=trade_id,
             procedure_number=number_match.group(0) if number_match else None,
             detail_url=detail_url,
             declared_lot_count=declared_count,
             lots=tuple(lots),
+            application_start_at=start,
+            application_deadline=deadline,
         ))
 
     return SistematorgCataloguePage(
@@ -305,9 +316,9 @@ def _schedule(segment: str) -> list[dict]:
         price = _decimal_money(match.group(3))
         deposit = _decimal_money(match.group(4))
         if start_at is None or end_at is None or price is None or deposit is None:
-            continue
-        if end_at < start_at:
-            continue
+            return []
+        if end_at < start_at or (result and start_at < datetime.fromisoformat(result[-1]["application_deadline"])):
+            return []
         result.append({
             "application_start_at": start_at.isoformat(),
             "application_deadline": end_at.isoformat(),
@@ -516,6 +527,9 @@ def parse_sistematorg_detail_lots(
         if schedule:
             application_start = _parse_datetime(schedule[0]["application_start_at"])
             application_deadline = _parse_datetime(schedule[-1]["application_deadline"])
+        if application_start and application_deadline and application_start > application_deadline:
+            application_start = application_deadline = None
+        public_offer = bool(re.search(r"публичн\w*\s+предложен", auction_type or "", re.I))
 
         lots.append(NormalizedLot(
             external_id=f"sistematorg.com:{trade_id}:{lot_id}",
@@ -561,7 +575,8 @@ def parse_sistematorg_detail_lots(
             deposit_amount=deposit,
             application_start_at=application_start,
             application_deadline=application_deadline,
-            auction_at=_parse_datetime(global_auction or ""),
+            auction_at=None if public_offer else _parse_datetime(global_auction or ""),
+            auction_timezone="Europe/Moscow",
             auction_step_amount=auction_step,
             auction_type=auction_type,
             public_offer_schedule=schedule or None,

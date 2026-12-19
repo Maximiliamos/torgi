@@ -438,3 +438,106 @@ def test_exact_auction_clock_required_not_results_or_proposals(clock, expected):
     detail = parse_detail(PROFILE, html, detail_url_value=detail_request_url(key), external_id=key)
     assert (detail.auction_at.isoformat() if detail.auction_at else None) == expected
     assert detail.auction_status == "active"
+
+
+def _procedure_page(*, external_id="103550001", lot_number=1, public_offer=False, bid="04.02.2027 11:00"):
+    # Shape captured from first-party trade 7560-ОАОФ; synthetic/sanitized values.
+    form = "Открытые торги посредством публичного предложения" if public_offer else "Открытый аукцион"
+    return f"""
+    <h1>Торги (идентификационный номер: 7560-ОАОФ)</h1>
+    <input type="hidden" name="referer" value="/trade/view/purchase/general.html?id={external_id}&amp;lotNumber={lot_number}">
+    <script>
+    changeLotsPage({external_id}, 1, {lot_number});
+    </script>
+    <div id="info"><div><table class="data">
+    <tr><td>Форма проведения торгов и подачи предложений</td><td>{form}</td></tr>
+    <tr><td>Начало предоставления заявок на участие</td><td>18.12.2026 10:00</td></tr>
+    <tr><td>Окончание предоставления заявок на участие</td><td>02.02.2027 10:00</td></tr>
+    <tr><td>Начало подачи предложений о цене имущества</td><td>{bid}</td></tr>
+    <tr><td>Дата и время подведения результатов торгов</td><td>04.02.2027 12:00</td></tr>
+    <tr><td>Порядок подачи заявок</td><td>Время МСК</td></tr>
+    </table></div></div>
+    """
+
+
+def test_scheduled_auction_dates_join_the_actual_procedure_with_its_exact_lot(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.integration import AukcionCenterConnector
+
+    connector = AukcionCenterConnector()
+    external_id = "aukcioncenter.ru:103550001:1"
+    urls = []
+
+    def request(method, url, **kwargs):
+        assert method == "get" and kwargs["allow_redirects"] is False
+        urls.append(url)
+        body = _fixture("inner_lot.html") if url == detail_request_url(external_id) else _procedure_page()
+        return SimpleNamespace(content=body.encode("cp1251"), url=url)
+
+    monkeypatch.setattr(connector, "_read_request", request)
+    lot = asyncio.run(connector.fetch_auction_dates(external_id))
+    assert urls == [detail_request_url(external_id), browser_url(external_id)]
+    assert lot.external_id == external_id
+    assert lot.application_start_at.isoformat() == "2026-12-18T10:00:00"
+    assert lot.application_deadline.isoformat() == "2027-02-02T10:00:00"
+    assert lot.auction_at.isoformat() == "2027-02-04T11:00:00"
+    assert lot.auction_timezone == "Europe/Moscow"
+    assert lot.auction_status == "unknown"
+
+
+@pytest.mark.parametrize("offer,bid", [(True, "04.02.2027 11:00"), (False, "04.02.2027")])
+def test_procedure_results_or_date_without_clock_are_not_an_auction(offer, bid):
+    from bankrotai.connectors.etp_sources.aukcioncenter_timing import apply_procedure_timing
+
+    external_id = "aukcioncenter.ru:103550001:1"
+    lot = parse_detail(PROFILE, _fixture("inner_lot.html"), detail_url_value=detail_request_url(external_id),
+                       external_id=external_id)
+    lot = apply_procedure_timing(lot, _procedure_page(public_offer=offer, bid=bid), page_url=browser_url(external_id))
+    assert lot.auction_at is None
+    assert lot.application_start_at is not None
+    assert lot.raw_data["auction_at_applicable"] is not offer
+
+
+def test_procedure_timing_does_not_accept_echoed_referer_with_wrong_grid():
+    from bankrotai.connectors.etp_sources.aukcioncenter_timing import apply_procedure_timing
+
+    external_id = "aukcioncenter.ru:103550001:1"
+    lot = parse_detail(PROFILE, _fixture("inner_lot.html"), detail_url_value=detail_request_url(external_id),
+                       external_id=external_id)
+    page = _procedure_page().replace("changeLotsPage(103550001, 1, 1)", "changeLotsPage(103550002, 1, 1)")
+    with pytest.raises(ValueError, match="lot_grid_identity"):
+        apply_procedure_timing(lot, page, page_url=browser_url(external_id))
+
+
+def test_catalogue_missing_start_does_not_shift_dates_from_description_or_end():
+    html = _fixture("listing_mixed.html").replace("01.11.2026 09:00", "") \
+        .replace("Автомобиль", "Автомобиль 03.10.2026 08:00")
+    selected = parse_listing(PROFILE, html)[0]
+    assert selected.application_start_at is None
+    assert selected.application_deadline.isoformat() == "2026-12-01T18:00:00"
+
+
+def test_malformed_lot_public_offer_schedule_cannot_be_replaced_by_procedure_window():
+    from dataclasses import replace
+    from bankrotai.connectors.etp_sources.aukcioncenter_timing import apply_procedure_timing
+
+    external_id = "aukcioncenter.ru:103550001:1"
+    lot = parse_detail(PROFILE, _fixture("inner_lot.html"), detail_url_value=detail_request_url(external_id),
+                       external_id=external_id)
+    lot = replace(lot, raw_data={**lot.raw_data, "lot_schedule_bounds_state": "invalid"})
+    patched = apply_procedure_timing(lot, _procedure_page(public_offer=True), page_url=browser_url(external_id))
+    assert patched.application_start_at is patched.application_deadline is patched.auction_at is None
+
+
+def test_explicit_competing_procedure_timezone_is_not_silently_normalized():
+    from bankrotai.connectors.etp_sources.aukcioncenter_timing import apply_procedure_timing
+
+    external_id = "aukcioncenter.ru:103550001:1"
+    lot = parse_detail(PROFILE, _fixture("inner_lot.html"), detail_url_value=detail_request_url(external_id),
+                       external_id=external_id)
+    with pytest.raises(ValueError, match="timezone_conflict"):
+        apply_procedure_timing(
+            lot, _procedure_page().replace("Время МСК", "По местному времени UTC+08:00"),
+            page_url=browser_url(external_id),
+        )
