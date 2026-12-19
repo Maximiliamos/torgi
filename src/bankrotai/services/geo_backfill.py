@@ -378,6 +378,7 @@ def _work_key(item: GeoWorkItem) -> str:
         "nspdmps": os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"},
         "photon_index_epoch": os.environ.get("GEO_PHOTON_INDEX_EPOCH") or "unversioned",
         "bulk_optional_providers": [settings.geo_bulk_ik12_fallback, settings.geo_bulk_nominatim_fallback],
+        **({"reestr54_pilot": True} if settings.geo_reestr54_enabled and settings.geo_bulk_reestr54_fallback else {}),
         # Keep order and exact text: fallback candidates are derived from all
         # these fields, not just the first address suggestions.
         "cadastral_number": item.cadastral_number,
@@ -538,6 +539,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         "ik12": 0,
         "nspd": 0,
         "nspdmps": 0,
+        "reestr54": 0,
         "address": 0,
         "low_confidence": 0,
         "geocoding_failed": int(
@@ -552,6 +554,8 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
             if source == "nspd"
             else "nspdmps"
             if source == "nspdmps"
+            else "reestr54"
+            if source == "reestr54"
             else "address"
             if source in {"nominatim", "photon"}
             else None
