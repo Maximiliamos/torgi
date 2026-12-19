@@ -20,7 +20,9 @@ EXPLICIT_TERMINAL = frozenset({
 _GIS_OPEN = frozenset({"PUBLISHED", "APPLICATIONS_SUBMISSION", "APPLICATIONS_ACCEPTANCE",
                        "BIDDING", "DETERMINING_WINNER", "APPLICATIONS_SUBMISSION_SUSPENDED"})
 _GIS_TERMINAL = frozenset({"COMPLETED", "SUCCEED", "CANCELED", "CANCELLED", "FAILED", "ANNULLED", "ARCHIVE"})
-_OPERATIONAL = frozenset({"source_access_error", "parser_error", "schema_mismatch", "detail_empty"})
+_OPERATIONAL = frozenset({
+    "source_access_error", "parser_error", "schema_mismatch", "detail_empty", "publication_unavailable",
+})
 
 
 def stale_clock(row, now: datetime) -> datetime | None:

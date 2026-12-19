@@ -6,17 +6,42 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from bankrotai.db import LotSyncRun, utc_now
+from bankrotai.connectors.registry import connector_registry
+from bankrotai.db import LotSyncRun, LotSyncSourceRun, utc_now
 from bankrotai.services.ingestion import SyncAlreadyRunningError
-from bankrotai.services.map_auction_dates import MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs
+from bankrotai.services.map_auction_dates import (
+    MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs, source_access_error,
+)
 from bankrotai.services.map_publication_job import GEO_YIELD_KEY
 
 AUTO = "scheduled_auction_dates"
 # Leave time for an in-flight GEO batch, the 180s map quiet period,
 # the minute watchdog and promotion. Stay below the 15-minute recovery tick.
 _CLOSURE_WINDOW_SECONDS = 12 * 60
+
+
+def _ready_deferred_sources(session) -> list[str]:
+    """Recover a source skipped in an earlier wave only after its gate is ready."""
+    run, step = LotSyncRun, LotSyncSourceRun
+    ranked = (
+        select(step.source_system.label("source"), step.checkpoint_json["phase"].as_string().label("phase"),
+               func.row_number().over(
+                   partition_by=step.source_system,
+                   order_by=(run.created_at.desc(), run.id.desc(), step.id.desc()),
+               ).label("position"))
+        .join(run, run.id == step.sync_run_id)
+        .where(run.trigger_type == "auction_dates", run.triggered_by == AUTO,
+               step.finished_at.is_not(None), step.source_system != "tbankrot.ru")
+    ).subquery()
+    known = set(connector_registry.source_ids())
+    candidates = session.scalars(select(ranked.c.source).where(
+        ranked.c.position == 1, ranked.c.phase == "access_deferred",
+    ).order_by(ranked.c.source))
+    # Access is checked again by the worker before every request. Terminal
+    # source-stopped (e.g. direct 403) and still-paused sources are not revived.
+    return [source for source in candidates if source in known and source_access_error(session, source) is None]
 
 
 def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str] | None]:
@@ -43,8 +68,9 @@ def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str]
     if not parent_run_id and age < timedelta(minutes=15):
         return False, None
     more = (latest.result_json or {}).get("more_sources")
-    if more:
-        return True, list(more)
+    deferred = _ready_deferred_sources(session)
+    if more or deferred:
+        return True, list(dict.fromkeys([*(more or ()), *deferred]))
     if latest.status == "failed":
         return age >= timedelta(hours=1), None
     return age >= MAX_AGE, None

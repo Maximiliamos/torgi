@@ -25,9 +25,9 @@ from bankrotai.services.torgi_gov_normalization import GIS_NO_AUCTION_KINDS, gis
 
 EXCLUDED = frozenset({"tbankrot", "tbankrot.ru"})
 NON_CLOCK = frozenset({"notice", "minimum_price", "public_offer", "sealed_bids"})
-ERRORS = frozenset({"parser_error", "schema_mismatch", "detail_empty", "source_access_error"})
+ERRORS = frozenset({"parser_error", "schema_mismatch", "detail_empty", "source_access_error", "publication_unavailable"})
 RESPONSE_REASONS = (
-    "not_applicable", "schema_mismatch", "parser_error", "detail_empty", "source_access_error",
+    "not_applicable", "schema_mismatch", "parser_error", "detail_empty", "source_access_error", "publication_unavailable",
     "observed_empty", "observed_partial", "unscoped_identity", "no_exact_source",
     "source_blocked", "no_exact_receipt", "hidden_legacy_value",
 )

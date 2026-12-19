@@ -9,6 +9,9 @@ from bankrotai.business_time import to_moscow_datetime
 GIS = re.compile(r"https://torgi[.]gov[.]ru/new/public/lots/lot/([0-9]{20})_([1-9][0-9]*)(?:/[(]lotInfo:info[)])?/?(?:[?]fromRec=(?:false|true))?")
 CDT = re.compile(r"https://torgi[.]cdtrf[.]ru/trades/([1-9][0-9]{0,11})/?")
 KEY = "linked_timing_v1"
+GIS_PROOF = "native_gis_timing_proof"
+_GIS_FIELDS = ("application_start_at", "application_deadline", "auction_at")
+_GIS_EVIDENCE_KINDS = frozenset({"exact_gis_receipt", "exact_gis_raw_reparse"})
 
 
 def target(row):
@@ -41,6 +44,19 @@ def evidence(row):
     key = target(row)
     if not key or key[2] != item.get("url"):
         return {}
+    if key[0] == "torgi.gov.ru":
+        # Old overlay versions could mirror a bare stored clock. Do not keep
+        # publishing it after moving to exact native proof.
+        proof = item.get(GIS_PROOF)
+        if (not isinstance(proof, dict) or type(proof.get("version")) is not int or proof["version"] != 1
+                or proof.get("external_id") != key[1] or proof.get("kind") != item.get("kind")
+                or not isinstance(proof.get("provenance"), str)
+                or proof["provenance"] not in _GIS_EVIDENCE_KINDS
+                or not isinstance(proof.get("fields"), dict)):
+            return {}
+        clocks = {field: item[field] for field in _GIS_FIELDS if item.get(field)}
+        if not clocks or clocks != proof["fields"]:
+            return {}
     try:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(item["checked"])
     except (ValueError, KeyError, TypeError):
@@ -74,12 +90,55 @@ def form_kind(form):
     return None
 
 
+def _native_gis_observation(official, identity, raw):
+    from bankrotai.services.source_auction_facts import source_auction_date
+    from bankrotai.services.torgi_gov_normalization import (
+        GIS_TIMING_KEY, gis_form_kind, gis_timing_receipt, parse_torgi_gov_clock,
+        torgi_gov_form, torgi_gov_root_identity, torgi_gov_schedule,
+    )
+
+    receipt = gis_timing_receipt(official.source_system, identity, raw)
+    extra_conflicts = raw.get("date_conflicts") or []
+    if not isinstance(extra_conflicts, (list, tuple, set)):
+        return None
+    if receipt:
+        clocks = {field: parse_torgi_gov_clock(receipt["fields"].get(field)) for field in _GIS_FIELDS}
+        conflicts = receipt["conflicts"]
+        kind = receipt.get("kind")
+        provenance = "exact_gis_receipt"
+    else:
+        # A conflicting/foreign receipt is not the same as a legacy row with
+        # no receipt. Do not silently override it with an older payload.
+        if GIS_TIMING_KEY in raw:
+            return None
+        payload = raw.get("raw")
+        if (not isinstance(payload, dict)
+                or torgi_gov_root_identity(payload) != identity.removeprefix("torgi_gov:")):
+            return None
+        clocks, _, conflicts = torgi_gov_schedule(payload, external_id=identity)
+        kind = gis_form_kind(torgi_gov_form(payload, identity))
+        provenance = "exact_gis_raw_reparse"
+    confirmed = {}
+    for field in _GIS_FIELDS:
+        if field in conflicts or field in extra_conflicts:
+            continue
+        clock = clocks.get(field)
+        if clock is not None and clock == source_auction_date(official, field):
+            confirmed[field] = clock
+    if not confirmed:
+        return None
+    if not isinstance(kind, str) or kind not in {"auction", "minimum_price", "public_offer", "notice"}:
+        kind = None
+    return confirmed, kind, provenance
+
+
 def linked_observation(row, official, now):
     key = target(row)
     if not key:
         return None
     provider, identity, url = key
     result = None
+    gis_proof = None
     if provider == "torgi.gov.ru":
         if (official.source_system != provider or official.external_id != identity
                 or official.is_archived or not official.lot_url):
@@ -95,15 +154,17 @@ def linked_observation(row, official, now):
                     return None
             except (TypeError, ValueError):
                 return None
-        original = data.get("raw")
-        form = original.get("biddForm") if isinstance(original, dict) else None
         if data.get("notice_number") and str(data["notice_number"]) != match[1]:
             return None
         if data.get("lot_number") and str(data["lot_number"]) != match[2]:
             return None
-        kind = form_kind(form)
-        start, end, clock = (to_moscow_datetime(getattr(official, field)) for field in
-                             ("application_start_at", "application_deadline", "auction_at"))
+        native = _native_gis_observation(official, identity, data)
+        if not native:
+            return None
+        clocks, kind, provenance = native
+        start, end, clock = (clocks.get(field) for field in _GIS_FIELDS)
+        gis_proof = {"version": 1, "external_id": identity, "kind": kind, "provenance": provenance,
+                     "fields": {field: clock.isoformat() for field, clock in clocks.items()}}
     else:
         if not official.get("verified_detail") or official.get("trade_id") != identity:
             return None
@@ -129,6 +190,8 @@ def linked_observation(row, official, now):
             if current and current != value:
                 return None
             item[field] = value.isoformat()
+    if gis_proof:
+        item[GIS_PROOF] = gis_proof
     effective_start = start or to_moscow_datetime(row.application_start_at)
     effective_end = end or to_moscow_datetime(row.application_deadline)
     if effective_start and effective_end and effective_start > effective_end:

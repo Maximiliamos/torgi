@@ -79,6 +79,7 @@ def _auction_dates(soup, url, code):
     if not " ".join(scope.stripped_strings).casefold().startswith("аукцион"):
         return {}
     ranges: dict[str, tuple[datetime, datetime | None]] = {}
+    seen: set[str] = set()
     for paragraph in scope.find_all("p", recursive=False):
         text = " ".join(paragraph.get_text(" ", strip=True).casefold().replace("ё", "е").split())
         if text.startswith("период приема заявок"):
@@ -87,33 +88,40 @@ def _auction_dates(soup, url, code):
             key = "auction"
         else:
             continue
-        if key in ranges:
-            return {}
+        if key in seen:
+            return {}  # conflicting/repeated primary timeline shape
+        seen.add(key)
         nodes = paragraph.select("em.gray1 span.gray1")
         stamps = [n.get_text(strip=True) for n in nodes]
         if key == "auction" and len(stamps) == 1:
             match = re.match(r"^время проведения процедуры (\d\d\.\d\d\.\d{4}) [сc] (\d\d:\d\d)\b", text)
             if not match or match[1] != stamps[0]:
-                return {}
+                continue
             try:
                 ranges[key] = (datetime.strptime(" ".join(match.groups()), "%d.%m.%Y %H:%M"), None)
             except ValueError:
-                return {}
+                continue
             continue
         if len(stamps) != 2 or not all(re.fullmatch(r"\d\d\.\d\d\.\d{4} \d\d:\d\d", x) for x in stamps):
-            return {}
+            continue
         try:
             a, b = [datetime.strptime(x, "%d.%m.%Y %H:%M") for x in stamps]
         except ValueError:
-            return {}
+            continue
         if a >= b:
+            # An inverted advertised range is not missing evidence and may
+            # indicate competing revisions. Reject rather than cherry-pick.
             return {}
         ranges[key] = (a, b)
-    if "apps" not in ranges or "auction" not in ranges:
+    apps, auction = ranges.get("apps"), ranges.get("auction")
+    if apps and auction and apps[1] is not None and apps[1] > auction[0]:
         return {}
-    deadline = ranges["apps"][1]
-    if deadline is None or deadline > ranges["auction"][0]:
+    result: dict[str, object] = {}
+    if apps and apps[1] is not None:
+        result.update(application_start_at=apps[0], application_deadline=apps[1])
+    if auction:
+        result["auction_at"] = auction[0]
+    if not result:
         return {}
-    return {"application_start_at": ranges["apps"][0], "application_deadline": ranges["apps"][1],
-            "auction_at": ranges["auction"][0], "primary_auction_url": url,
-            "primary_auction_identity_verified": True, "primary_auction_id": code}
+    return {**result, "primary_auction_url": url, "primary_auction_identity_verified": True,
+            "primary_auction_id": code}

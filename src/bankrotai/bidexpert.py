@@ -81,6 +81,8 @@ class BidExpertClient:
         raise RuntimeError("BidExpert request retry loop exhausted")
 
     def _get_detail_with_retry(self, url: str):
+        from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
+
         attempts = len(self.RETRY_DELAYS_SECONDS) + 1
         for attempt in range(attempts):
             try:
@@ -98,6 +100,11 @@ class BidExpertClient:
                     raise
                 time.sleep(self.RETRY_DELAYS_SECONDS[attempt])
                 continue
+            if response.status_code in {404, 410}:
+                raise ExactPublicationUnavailable("bidexpert.ru", f"http_{response.status_code}")
+            if response.status_code == 429:
+                # The outer source worker owns cooldown and Retry-After.
+                response.raise_for_status()
             if response.status_code in self.RETRY_STATUS_CODES:
                 if attempt == attempts - 1:
                     response.raise_for_status()
@@ -106,6 +113,16 @@ class BidExpertClient:
                 continue
             response.raise_for_status()
             if 300 <= response.status_code < 400:
+                location = str(getattr(response, "headers", {}).get("Location") or "")
+                try:
+                    destination = urlsplit(urljoin(url, location))
+                    known_catalogue = (destination.scheme, destination.netloc, destination.path) in {
+                        ("https", "bidexpert.ru", "/bids/"), ("https", "bidexpert.ru", "/bids"),
+                    } and not destination.query and not destination.fragment
+                except ValueError:
+                    known_catalogue = False
+                if response.status_code in {301, 302, 303, 307, 308} and known_catalogue:
+                    raise ExactPublicationUnavailable("bidexpert.ru", "exact_card_redirects_to_catalogue")
                 raise RuntimeError("BidExpert detail redirected; exact lot identity is unverified")
             return response
         raise RuntimeError("BidExpert detail request retry loop exhausted")

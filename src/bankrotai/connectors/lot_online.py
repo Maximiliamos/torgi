@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
 from bankrotai.logic import classify_category
@@ -159,6 +160,15 @@ class LotOnlineClient:
         try:
             response = self._get_with_retry(url)
         except requests.RequestException as exc:
+            from bankrotai.connectors.lot_online_dates import catalogue_publication_id
+
+            response = exc.response
+            requested = catalogue_publication_id(url)
+            returned = catalogue_publication_id(getattr(response, "url", None))
+            expected = str(expected_external_id or "").removeprefix("lot-online:") or requested
+            status = getattr(response, "status_code", None)
+            if status in {404, 410} and requested is not None and requested == returned == expected:
+                raise ExactPublicationUnavailable("lot-online.ru", f"http_{status}") from None
             error = LotOnlineClientError(f"Не удалось загрузить карточку ЛОТ-ОНЛАЙН: {exc}")
             error.response = exc.response
             raise error from exc
@@ -180,25 +190,36 @@ class LotOnlineClient:
             linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("RAD sales redirect refused")
-            linked.raise_for_status()
-            dates = sales_period_dates(linked.content, reference=reference, http_date=linked.headers.get("Date"), auction=is_auction)
-            if any(fields.get(k) and fields[k] != dates.get(k) for k in (
-                "application_start_at", "application_deadline", "auction_at") if k in dates):
-                raise LotOnlineClientError("RAD sales dates conflict with catalogue")
-            fields.update(dates)
+            if linked.status_code in {404, 410}:
+                fields["linked_date_outcome"] = "publication_unavailable"
+                fields["unavailable_primary_auction_url"] = reference[0]
+            else:
+                linked.raise_for_status()
+                dates = sales_period_dates(
+                    linked.content, reference=reference, http_date=linked.headers.get("Date"), auction=is_auction,
+                )
+                if any(fields.get(k) and fields[k] != dates.get(k) for k in date_fields if k in dates):
+                    raise LotOnlineClientError("RAD sales dates conflict with catalogue")
+                fields.update(dates)
         if primary and any(fields.get(field) is None for field in date_fields):
             from bankrotai.connectors.lot_online_dates import parse_primary_dates
             linked = self.session.get(primary, timeout=self.timeout, allow_redirects=False)
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
-            linked.raise_for_status()
-            primary_dates = parse_primary_dates(linked.content, primary)
-            for key in date_fields:
-                if fields.get(key) and primary_dates.get(key) and fields[key] != primary_dates[key]:
-                    raise LotOnlineClientError("RAD primary dates conflict with catalogue")
-            for key, value in primary_dates.items():
-                if value is not None and not (no_separate_auction and key == "auction_at"):
-                    fields[key] = value
+            if linked.status_code in {404, 410}:
+                # The linked supplement disappeared, not the exact catalogue
+                # publication. Keep the fields already observed on its live form.
+                fields["linked_date_outcome"] = "publication_unavailable"
+                fields["unavailable_primary_auction_url"] = fields.pop("primary_auction_url")
+            else:
+                linked.raise_for_status()
+                primary_dates = parse_primary_dates(linked.content, primary)
+                for key in date_fields:
+                    if fields.get(key) and primary_dates.get(key) and fields[key] != primary_dates[key]:
+                        raise LotOnlineClientError("RAD primary dates conflict with catalogue")
+                for key, value in primary_dates.items():
+                    if value is not None and not (no_separate_auction and key == "auction_at"):
+                        fields[key] = value
         # Exchange / linked platform clocks can each be individually valid
         # yet belong to different revisions. Validate the merged observation
         # before either ingestion or the date-only worker can certify it.

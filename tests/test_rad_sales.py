@@ -55,3 +55,21 @@ def test_rad_auction_scoped_windows(clock):
     assert not read(content.replace("29.01", "09.02"))
     assert not read(content.replace("16:54:40", "21:54:40"))
     assert not read(content.replace('class="tender"', 'class="related"'))
+
+
+@pytest.mark.parametrize(("block", "fields"), [
+    ("""<p>Период приёма заявок <em class="gray1"><span class="gray1">14.12.2026 09:00</span>
+      <span class="gray1">29.01.2027 17:00</span></em></p>""",
+     {"application_start_at": "2026-12-14T09:00:00", "application_deadline": "2027-01-29T17:00:00"}),
+    ("""<p>Время проведения процедуры <em class="gray1"><span class="gray1">01.02.2027</span>
+      c 11:00</em></p>""", {"auction_at": "2027-02-01T11:00:00"}),
+])
+def test_rad_auction_saves_independently_verified_partial_timetable(block, fields):
+    prefix = HTML.split("<table>")[0]
+    content = prefix + f'''
+      <div id="new-form-prop"><div class="page-product"><div class="tender">
+      Аукцион с открытой формой подачи предложений {block}</div></div></div>'''
+    dates = sales_period_dates(content.encode(), reference=(URL, "РАД-123"), http_date=DATE, auction=True)
+    observed = {field: value.isoformat() for field, value in dates.items() if not field.startswith("primary_")}
+    assert observed == fields
+    assert dates["primary_auction_identity_verified"] is True

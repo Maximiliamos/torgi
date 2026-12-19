@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from sqlalchemy import func, select, text
 
 from bankrotai.business_time import to_moscow_datetime
+from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import log_action
@@ -45,7 +46,7 @@ RECEIPT = "map_auction_dates_refresh"
 MAX_AGE = timedelta(hours=12)
 DATE_REFRESH_OUTCOMES = (
     "submitted", "accepted", "completed", "no_date_found", "source_access_error",
-    "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+    "parser_error", "schema_mismatch", "detail_empty", "publication_unavailable", "not_attempted",
 )
 
 
@@ -166,7 +167,7 @@ def _candidate_rows(session, published_ids, source):
 
 
 def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
-               include_complete=False) -> list[int]:
+               include_complete=False, prioritize_zero=False) -> list[int]:
     if published_ids == []:
         return []
     from bankrotai.services.individual_lot_identity import unscoped_procedure_identity
@@ -174,6 +175,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     rows = _candidate_rows(session, published_ids, source)
     result: list[tuple[datetime, int, int]] = []
     overdue: set[int] = set()
+    zero: set[int] = set()
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
         # its stored history, but do not let three such refusals stop valid lots.
@@ -197,6 +199,10 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             overdue.add(row.id)
         core_missing = needs_date_refresh(item)
         start_missing = source_auction_date(item, "application_start_at") is None
+        if core_missing and start_missing and prioritize_zero and all(
+            source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")
+        ):
+            zero.add(row.id)
         if core_missing or start_missing or include_complete:
             # Never-checked/oldest observations must advance across the whole
             # source. Otherwise persistent core gaps can starve application
@@ -216,6 +222,23 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     # only inside its closure lane, never mark their projection closed.
     if include_complete:
         complete.sort(key=lambda entry: (entry[0], entry[2] not in overdue, entry[2]))
+    if zero:
+        without_dates = deque(entry[2] for entry in gaps if entry[2] in zero)
+        partial = deque(entry[2] for entry in gaps if entry[2] not in zero)
+        closures = deque(entry[2] for entry in complete)
+        scheduled: list[int] = []
+        # Preserve the three-gap/one-closure cadence. Within the gap slots
+        # reserve two for the oldest zero-date rows, while a continuous
+        # stream of zero-date rows still cannot starve the partial lane.
+        while without_dates or partial or closures:
+            for index in range(3):
+                use_zero = bool(without_dates) and (index < 2 or not partial)
+                lane = without_dates if use_zero else partial
+                if lane:
+                    scheduled.append(lane.popleft())
+            if closures:
+                scheduled.append(closures.popleft())
+        return scheduled
     if not include_complete or not complete:
         return [entry[2] for entry in ordered]
     if not gaps:
@@ -651,7 +674,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     SourceLot.is_active.is_(True), ProcessedLot.duplicate_of_id.is_(None),
                 ).order_by(SourceLot.id)).all()
             else:
-                ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures)
+                ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
+                                 prioritize_zero=spec.source_id != "tbankrot.ru")
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -735,13 +759,20 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 self.field_counts.update(changes.keys())
                 failures = 0
             except Exception as exc:
-                result.items_failed += 1
-                result.error = str(exc)[:500]
+                unavailable = (submitted and isinstance(exc, ExactPublicationUnavailable)
+                               and exc.source_system == spec.source_id)
+                if unavailable:
+                    # An exactly missing individual publication is not
+                    # evidence of a source outage or of auction closure.
+                    result.items_unchanged += 1
+                else:
+                    result.items_failed += 1
+                    result.error = str(exc)[:500]
                 local_identity_error = isinstance(exc, StoredPublicationIdentityError) and not submitted
-                if not local_identity_error:
+                if not local_identity_error and not unavailable:
                     failures += 1
                 failure = classify_source_error(exc)
-                outcome = _date_refresh_error_outcome(exc, failure)
+                outcome = "publication_unavailable" if unavailable else _date_refresh_error_outcome(exc, failure)
                 outcomes[outcome] += 1
                 # Persist the exact attempted publication and its classified
                 # outcome. A later wave can distinguish access, schema and parser

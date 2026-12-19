@@ -93,6 +93,26 @@ def catalogue_interval_clocks(value: str) -> list[datetime]:
     return values if len(values) == 2 and values[0] <= values[1] else []
 
 
+def catalogue_publication_id(url: object) -> str | None:
+    """Extract the exact catalogue ID; never qualify another route's HTTP error."""
+    if not isinstance(url, str) or len(url) > 1024:
+        return None
+    try:
+        split = urlsplit(url)
+        query = parse_qs(split.query, keep_blank_values=True, max_num_fields=16)
+    except ValueError:
+        return None
+    if split.scheme != "https" or split.netloc != "catalog.lot-online.ru" or split.fragment:
+        return None
+    values = query.get("product_id", [])
+    if match := re.fullmatch(r"/lot/([1-9][0-9]{0,19})/?", split.path):
+        return match[1] if values in ([], [match[1]]) else None
+    if (split.path == "/index.php" and query.get("dispatch") == ["products.view"]
+            and len(values) == 1 and re.fullmatch(r"[1-9][0-9]{0,19}", values[0])):
+        return values[0]
+    return None
+
+
 def checked_primary_url(url: str) -> tuple[str, str] | None:
     try:
         parsed = urlsplit(url)

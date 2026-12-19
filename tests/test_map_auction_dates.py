@@ -454,7 +454,7 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
 
     assert DATE_REFRESH_OUTCOMES == (
         "submitted", "accepted", "completed", "no_date_found", "source_access_error",
-        "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+        "parser_error", "schema_mismatch", "detail_empty", "publication_unavailable", "not_attempted",
     )
     assert _date_refresh_error_outcome(
         RuntimeError("HTTP 403 provider refused access"),
@@ -947,3 +947,100 @@ def test_exact_bidexpert_minimum_price_form_suppresses_legacy_auction_clock():
         detail.auction_at = None
         apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
         assert source_auction_date(row, "auction_at") is None
+
+
+def test_zero_date_lane_does_not_starve_partial_or_closure_checks():
+    from bankrotai.services.map_auction_dates import MAX_AGE
+
+    factory = sessions()
+    mapped(factory, count=9)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows[:4]:
+            row.application_deadline = datetime(2026, 12, 31, 12)
+        for row in rows[7:]:
+            row.application_start_at = datetime(2026, 12, 24, 10)
+            row.application_deadline = datetime(2026, 12, 30, 12)
+            row.auction_at = datetime(2026, 12, 31, 12)
+        rows[4].raw_data = {RECEIPT: {
+            "version": 1, "checked_at_utc": (now - MAX_AGE / 2).isoformat(),
+            "source_system": rows[4].source_system, "external_id": rows[4].external_id,
+        }}
+        session.commit()
+        got = candidates(session, None, "bidexpert.ru", now=now, include_complete=True, prioritize_zero=True)
+        assert got[:4] == [rows[i].id for i in (5, 6, 0, 7)]
+        assert set(got) == {row.id for idx, row in enumerate(rows) if idx != 4}
+        assert len(got) == len(set(got)) == 8
+
+
+def test_individual_unavailable_cards_do_not_stop_the_source_or_archive_rows():
+    from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
+
+    factory = sessions()
+    mapped(factory, count=4)
+
+    class ExactMissing(FreshDetails):
+        async def fetch_lot(self, external):
+            if external.endswith((":0", ":1", ":2")):
+                self.calls.append(external)
+                raise ExactPublicationUnavailable(self.source, "http_404")
+            return await super().fetch_lot(external)
+
+    connector = ExactMissing()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0,
+                                    refresh_closures=True)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert len(connector.calls) == 4
+    stats = result["sources"][0]["outcomes"]
+    assert stats["publication_unavailable"] == 3 and stats["completed"] == 1
+    assert result["sources"][0]["items_failed"] == 0
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        assert all(not row.is_archived and row.auction_at is None for row in rows[:3])
+        assert all(row.raw_data[RECEIPT]["outcome"] == "publication_unavailable" for row in rows[:3])
+        assert rows[3].auction_at is not None
+
+
+def test_synthetic_large_zero_cohort_advances_across_bounded_waves(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.services import map_auction_dates as dates
+
+    now = datetime.now(timezone.utc)
+    clock = datetime(2026, 12, 31, 12)
+    # Older database IDs are partial rows. Previously they could exhaust
+    # every initial bounded wave before later completely empty publications.
+    rows = {}
+    empty_ids = set(range(1601, 2801))
+    for ident in range(1, 3801):
+        rows[ident] = {
+            "id": ident, "external_id": f"bidexpert:{ident}", "source_system": "bidexpert.ru",
+            "application_start_at": clock if ident > 2800 else None,
+            "application_deadline": None if ident in empty_ids else clock,
+            "auction_at": clock if ident > 2800 else None,
+            "auction_type": "Аукцион",
+            "raw_data": {},
+        }
+
+    def rows_for_test(*_args):
+        return [SimpleNamespace(_mapping=row, **row) for row in rows.values()]
+
+    monkeypatch.setattr(dates, "_candidate_rows", rows_for_test)
+    before = dates.candidates(None, None, "bidexpert.ru", now=now, include_complete=True)[:500]
+    assert not (set(before) & empty_ids)
+    attempted = set()
+    for _ in range(5):
+        wave = dates.candidates(None, None, "bidexpert.ru", now=now, include_complete=True,
+                                prioritize_zero=True)[:500]
+        assert len(wave) == 500 and not attempted.intersection(wave)
+        assert any(ident <= 1600 for ident in wave) and any(ident > 2800 for ident in wave)
+        attempted.update(wave)
+        for ident in wave:
+            row = rows[ident]
+            row["raw_data"] = {RECEIPT: {
+                "version": dates.VERSION, "checked_at_utc": now.isoformat(),
+                "source_system": row["source_system"], "external_id": row["external_id"],
+            }}
+    assert attempted >= empty_ids

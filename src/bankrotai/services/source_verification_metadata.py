@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import json
+import re
 from typing import Any
 
 
@@ -82,9 +83,73 @@ def geo_input_sha256(
     return source_field_value_sha256(payload)
 
 
+def _preserve_catalogue_only_gis_link(result: dict, previous: dict) -> None:
+    """Keep an exact prior GIS binding when a sparse catalogue adds no new evidence."""
+    from bankrotai.business_time import to_moscow_datetime
+    from bankrotai.services.linked_timing import GIS, KEY
+
+    catalogue = result.get("catalogue_date_evidence")
+    if not isinstance(catalogue, dict) or type(catalogue.get("version")) is not int or catalogue["version"] != 1:
+        return
+    external_id = catalogue.get("external_id")
+    parent = re.fullmatch(r"torgi-russia:([1-9][0-9]{0,19})", external_id or "") if isinstance(external_id, str) else None
+    clock_fields = catalogue.get("fields")
+    if not parent or not isinstance(clock_fields, dict):
+        return
+    # Fresh detail, an explicit negative proof or a conflicting observation is authoritative.
+    if (result.get("detail_identity_verified") is True or result.get("detail_external_id")
+            or result.get("torgi_russia_url") or result.get("gis_torgi_url") or result.get("etp_url")
+            or result.get("date_conflicts") or "verified_timing_links" in result):
+        return
+    if previous.get("date_conflicts"):
+        return
+    old = previous.get("verified_timing_links", previous)
+    if not isinstance(old, dict) or old.get("detail_identity_verified") is not True:
+        return
+    if (old.get("detail_external_id") != external_id
+            or type(old.get("detail_enrichment_version")) is not int
+            or old["detail_enrichment_version"] not in (7, 8)
+            or old.get("date_conflicts")):
+        return
+    parent_url = old.get("torgi_russia_url")
+    if not isinstance(parent_url, str) or not re.fullmatch(
+        rf"https://xn----etbpba5admdlad[.]xn--p1ai/lot/{parent[1]}/?", parent_url,
+    ):
+        return
+    url = old.get("gis_torgi_url")
+    gis = GIS.fullmatch(url) if isinstance(url, str) else None
+    if not gis:
+        return
+    # A new exact native lot reference may contradict the previous binding.
+    # A generic notice/procedure URL is not equivalent to an exact lot.
+    current_gis = result.get("trade_link")
+    current = GIS.fullmatch(current_gis) if isinstance(current_gis, str) else None
+    if current and current.groups() != gis.groups():
+        return
+    result["verified_timing_links"] = {
+        "detail_identity_verified": True,
+        "detail_external_id": external_id,
+        "detail_enrichment_version": old["detail_enrichment_version"],
+        "torgi_russia_url": parent_url,
+        "gis_torgi_url": url,
+        "date_conflicts": [],
+    }
+    linked = previous.get(KEY)
+    if not isinstance(linked, dict) or linked.get("external_id") != external_id or linked.get("url") != url:
+        return
+    for field in ("application_start_at", "application_deadline", "auction_at"):
+        if (field in clock_fields and linked.get(field)
+                and to_moscow_datetime(clock_fields[field]) != to_moscow_datetime(linked[field])):
+            return
+    # Keep the original receipt time. The display-side evidence reader still
+    # enforces expiry, current exact identity and agreement with stored clocks.
+    result.setdefault(KEY, deepcopy(linked))
+
+
 def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, Any]:
     result = dict(incoming or {})
     previous = previous if isinstance(previous, dict) else {}
+    _preserve_catalogue_only_gis_link(result, previous)
     linked = previous.get("linked_timing_v1")
     if (isinstance(linked, dict) and linked.get("external_id")
             and linked["external_id"] == result.get("detail_external_id")
