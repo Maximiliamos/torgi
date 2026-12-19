@@ -71,6 +71,13 @@ def test_sistematorg_multi_lot_detail_never_copies_first_price() -> None:
     assert [lot.start_price for lot in lots] == [800_000.0, 1_950_000.5]
     assert lots[0].category == "vehicle"
     assert lots[1].category == "land"
+    multi = parse_sistematorg_detail_lots(
+        html.replace("76:12:0000123:456", "76:12:0000123:456, 76:12:0000123:457"),
+        detail_url=lots[1].source_url,
+    )[1]
+    assert multi.cadastral_number is None
+    assert multi.raw_data["cadastral_numbers"] == ["76:12:0000123:456", "76:12:0000123:457"]
+    assert not multi.raw_data.get("region_code")
     assert lots[1].cadastral_number == "76:12:0000123:456"
     assert lots[1].area == 1200
     assert lots[1].raw_data["price_trade_id"] == "70001"
@@ -222,7 +229,8 @@ def test_sistematorg_landmark_postal_address_is_asset_scoped() -> None:
         "ул. Центральная, д. 16"
     )
     assert "ориентира:" not in lot.address.casefold()
-    assert lot.cadastral_number == "02:53:120401:131"
+    assert lot.cadastral_number is None
+    assert lot.raw_data["cadastral_numbers"] == ["02:53:120401:131", "02:53:120401:62"]
 
 
 

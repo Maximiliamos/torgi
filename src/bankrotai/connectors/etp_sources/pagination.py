@@ -107,6 +107,36 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
+    if source in {"nistp.ru", "sistematorg.com"} and soup.select("[onclick*=pagenum_send]"):
+        controls = soup.select("ul.pagination")
+        if not controls or page <= 1:
+            return "unknown"
+        for link in soup.select("[onclick*=pagenum_send]"):
+            match = re.fullmatch(r"\s*pagenum_send\((\d+)\);?\s*", link["onclick"])
+            if not match or int(match[1]) > page:
+                return "unknown"
+        for nav in controls:
+            for number, selector in ((page, "li.active a"), (page - 1, "li a")):
+                if not any(a.get_text(strip=True) == str(number)
+                           and a.get("onclick", "").strip().rstrip(";") == f"pagenum_send({number})"
+                           for a in nav.select(selector)):
+                    return "unknown"
+            if any(t in {">>", "»", ">", "…", "...", "Далее"} for t in nav.stripped_strings):
+                return "unknown"
+        return "terminal"
+    if source == "vertrades.ru" and page > 1 and soup.select(".pagination-work"):
+        for nav in soup.select(".pagination-work"):
+            current_link = nav.select_one("a.pagination_link.last.active")
+            if (not current_link or current_link.get_text(strip=True) != str(page)
+                    or not nav.select_one("span.pagination_next") or nav.select_one("a.pagination_next")
+                    or nav.select_one("a[rel=next]")):
+                return "unknown"
+            targets = [parse_qs(urlparse(a["href"]).query).get("page", [""])[-1]
+                       for a in nav.select("a[href]")]
+            if (str(page - 1) not in targets or str(page) not in targets
+                    or any(not t.isdecimal() or int(t) > page for t in targets)):
+                return "unknown"
+        return "terminal"
     if current == {page} and page > 1 and any(
         any(anchor.get_text(strip=True) == str(page - 1) for anchor in nav.select("a[href]"))
         and not any(t in {">>", "»", ">", "…", "...", "Далее"} for t in nav.stripped_strings)

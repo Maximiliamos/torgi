@@ -621,6 +621,7 @@ class AukcionCenterConnector(HtmlEtpConnector):
 
 
 class SistematorgConnector(AuctionConnector):
+    detail_enrichment_version = 2
     source_id = "sistematorg.com"
     safe_for_reconciliation = False
     capabilities = DETAIL_CAPABILITIES

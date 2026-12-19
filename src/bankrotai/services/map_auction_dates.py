@@ -613,7 +613,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             raise ValueError("Exact refresh requires a bounded list of Torgi Russia publication IDs")
         self.include_unmapped = bool(include_unmapped)
         self.refresh_closures = bool(refresh_closures)
-        self.closed_publications = 0
+        self.closed_publications = self.restored_publications = 0
         self.refresh_geo_inputs = bool(refresh_geo_inputs)
         self.geo_inputs_filled = 0
         self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
@@ -661,6 +661,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             "sources": [self._result_payload(r) for r in results], "expired_after_auction": 0,
             "profile": {}, "more_sources": sorted(self.more_sources), "failed_sources": failed,
             "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts),
+            "restored_publications": self.restored_publications,
             "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled}
 
     async def _refresh_source(self, run_id, spec):
@@ -730,7 +731,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 )
                 outcomes["accepted"] += 1
                 observed_fields = _parsed_detail_dates(detail)
-                closed = False
+                restored = closed = False
                 geo_updated = 0
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
@@ -740,8 +741,12 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         if status == "terminal":
                             closed = apply_observed_closure(
                                 session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                        elif status == "open":
+                            from bankrotai.services.publication_recovery import restore_confirmed_status
+                            restored = restore_confirmed_status(
+                                session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                         observed_row = session.get(SourceLot, source_id)
-                        if observed_row is not None:
+                        if observed_row is not None and not restored:
                             record_status_review(
                                 observed_row, fetched_at=fetched_at, outcome=status, detail=detail, run_id=run_id)
                     if self.refresh_geo_inputs and row.processed_lot_id is not None:
@@ -750,6 +755,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                             session, details=[(row.processed_lot_id, detail)], apply=True)
                         geo_updated = repair["updated"]
                     session.commit()
+                self.restored_publications += restored
                 self.closed_publications += closed
                 self.geo_inputs_filled += geo_updated
                 outcomes["completed" if observed_fields else "no_date_found"] += 1

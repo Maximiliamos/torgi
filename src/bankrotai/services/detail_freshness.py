@@ -37,6 +37,20 @@ def without_failed_etp_details(lots: list[Any], source_system: str) -> list[Any]
     return [lot for lot in lots if (lot.raw_data or {}).get("detail_enrichment_status") != "failed"]
 
 
+def needs_status_detail(lot, existing, raw):
+    if lot.source_system != "sistematorg.com" or lot.auction_status != "unknown":
+        return False
+    return not (
+        existing and existing.is_active and not existing.is_archived
+        and existing.source_status in {"active", "scheduled"}
+        and existing.source_system == lot.source_system and existing.external_id == lot.external_id
+        and existing.source_url == lot.source_url
+        and all(raw.get(key) is True for key in (
+            "individual_lot_identity_verified", "detail_status_verified", "per_lot_detail_verified"
+        ))
+    )
+
+
 def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_raw: dict) -> None:
     """Merge a shallow refresh without erasing independently observed detail facts."""
     for field in ("address", "cadastral_number", "description", "procedure_number"):
@@ -57,6 +71,12 @@ def reuse_detail_evidence(lot: Any, existing: Any, previous_raw: dict, current_r
         lot.public_offer_schedule = deepcopy(existing.public_offer_schedule)
     lot.detail_level = "detail"
     lot.raw_data = {**previous_raw, **current_raw}
+    if (getattr(lot, "source_system", None) == "sistematorg.com" and lot.auction_status == "unknown"
+            and current_raw.get("detail_enrichment_status") != "failed"
+            and not needs_status_detail(lot, existing, previous_raw)):
+        lot.auction_status = existing.source_status
+        lot.raw_data["per_lot_detail_verified"] = True
+        lot.region_name = lot.region_name or existing.region_name
     if not current_raw.get("cadastral_numbers") and previous_raw.get("cadastral_numbers"):
         lot.raw_data["cadastral_numbers"] = previous_raw["cadastral_numbers"]
     if len(set(lot.raw_data.get("cadastral_numbers") or [])) > 1:
