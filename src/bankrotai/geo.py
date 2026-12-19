@@ -1831,6 +1831,9 @@ def resolve_lot_geo(
                     remember_provider_address(ik12_candidate, candidate)
             if ik12_result:
                 return ik12_result
+        from bankrotai.services.reestr54_geocoder import try_reestr54
+        if reestr54 := try_reestr54(candidate, bulk=bulk, address=address, accept=accept, attempts=attempts):
+            return reestr54
 
     # Local Photon is the cheap bulk address provider. The candidate builder
     # already produces progressively simpler/structured variants, but the bulk
@@ -1937,12 +1940,18 @@ def validate_geocoding_result(
         return False, "low_confidence"
     expected_cad = (cadastral_number or "").replace(" ", "")
     observed_cad = (result.cadastral_number or "").replace(" ", "")
+    if result.source == "reestr54" and (not expected_cad or expected_cad != observed_cad
+            or not result.has_boundary or not result.geometry_json
+            or result.geometry_json.get("type") not in {"Polygon", "MultiPolygon"}):
+        return False, "reestr54_requires_exact_verified_boundary"
     if expected_cad and observed_cad and expected_cad != observed_cad:
         return False, "cadastral_number_mismatch"
 
     from bankrotai.regions import region_code_from_cadastral_number
 
     expected_region = region_code_from_cadastral_number(expected_cad)
+    if result.source == "reestr54" and not expected_region:
+        return False, "unsupported_region_code"
     if expected_region and address:
         from bankrotai.regions import region_code_from_text
 
