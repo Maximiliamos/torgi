@@ -27,7 +27,6 @@ MONEY_LIMIT = Decimal("1e15")
 PROPERTY_CATEGORIES = frozenset({"real_estate", "land"})
 
 _SPACE_RE = re.compile(r"\s+")
-_CADASTRAL_RE = re.compile(r"(?<!\d)(\d{2}:\d{2}(?::\d{1,7}){2,4})(?!\d)")
 _AREA_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:кв\.?\s*м|м[²2])", re.IGNORECASE)
 _VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
 _PROCEDURE_RE = re.compile(
@@ -511,13 +510,19 @@ def parse_sistematorg_detail_lots(
             category = classify_sistematorg_asset(combined)
         schedule = _schedule(segment)
 
-        cadastral = _CADASTRAL_RE.search(combined)
-        cadastral_number = cadastral.group(1) if cadastral else None
+        from bankrotai.extractors import extract_cadastral_numbers
+        from bankrotai.regions import region_code_from_cadastral_number, region_code_from_text
+        numbers = extract_cadastral_numbers(combined)
+        cadastral_number = numbers[0] if len(numbers) == 1 else None
         asset_address = extract_asset_property_address(
             title=title,
             description=description,
             cadastral_number=cadastral_number,
         ) or _address(combined)
+        region = region_code_from_cadastral_number(cadastral_number)
+        address_region = region_code_from_text(asset_address)
+        if address_region and address_region != region:
+            region = None
         area_match = _AREA_RE.search(combined)
         vin = _VIN_RE.search(combined)
         area = float(area_match.group(1).replace(",", ".")) if area_match else None
@@ -551,6 +556,8 @@ def parse_sistematorg_detail_lots(
             source_url=canonical_url,
             detail_level="detail",
             raw_data={
+                "cadastral_numbers": numbers,
+                **({"region_code": region} if region else {}),
                 "trade_id": trade_id,
                 "lot_id": lot_id,
                 "individual_lot_identity_verified": True,

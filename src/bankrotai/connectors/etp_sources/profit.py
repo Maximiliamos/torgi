@@ -79,15 +79,27 @@ def parse_profit(profile, content, url, external_id):
     deadline = _clock(fields.get("Окончание приема заявок", ""))
     offer = match.group(1) == "otpp"
     auction = None if offer else _clock(fields.get("Прием ценовых предложений", ""))
-    if start >= deadline or (auction and auction < deadline):
-        raise SourceSchemaError("Invalid Profit application period")
     title = fields.get("Наименование лота", "")
     kind = fields.get("Тип имущества", "")
     status = _status("Статус торгов по лоту " + fields.get("Статус торгов по лоту", ""))
     if not title or status == "unknown":
         raise SourceSchemaError("Unverified Profit subject or status")
+    conflict = bool(auction and auction < deadline)
+    if start >= deadline or (conflict and status != "closed"):
+        raise SourceSchemaError("Invalid Profit application period")
+    if conflict:
+        # The closed card proves the application window, not a valid bidding time.
+        auction = None
     price = _amount(fields.get("Начальная цена продажи имущества", ""))
-    periods, overlap, gap = _periods(soup, start, deadline) if offer else (None, False, False)
+    schedule_issue = None
+    try:
+        periods, overlap, gap = _periods(soup, start, deadline) if offer else (None, False, False)
+    except SourceSchemaError as exc:
+        # A partial timetable cannot drive a price, transition or expiry.
+        if str(exc) not in {"Invalid Profit period boundaries", "Missing or incomplete Profit schedule"}:
+            raise
+        schedule_issue = str(exc)
+        periods, overlap, gap = None, False, True
     active = active_schedule_period(periods, now=datetime.now(timezone.utc).replace(tzinfo=None)) if periods else None
     numbers = list(dict.fromkeys(re.findall(r"(?<![\d:])\d{2}:\d{2}:\d{6,7}:\d{1,10}\b", title)))
     return NormalizedLot(
@@ -106,5 +118,6 @@ def parse_profit(profile, content, url, external_id):
                   "detail_evidence_sha256": hashlib.sha256(content).hexdigest(),
                   "cadastral_numbers": numbers, "source_status": fields["Статус торгов по лоту"],
                   "schedule_overlap": overlap, "schedule_gap": gap,
+                  "schedule_issue": schedule_issue, "auction_time_conflict": conflict,
                   "detail_enrichment_status": "success", "detail_enrichment_version": 2,
                   "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False})

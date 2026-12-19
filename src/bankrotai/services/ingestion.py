@@ -33,7 +33,7 @@ from bankrotai.services.regional_specs import regional_source_specs as regional_
 from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
-from bankrotai.services.detail_freshness import cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
+from bankrotai.services.detail_freshness import needs_status_detail, cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
 from bankrotai.services.mets_identity_aliases import resolve_mets_alias_lots, source_presence_identities
@@ -705,7 +705,7 @@ class NationwideIngestionService:
                 detail_expired = cached_detail_expired(previous_raw, connector.detail_max_age_hours)
                 needs_detail = (
                     existing is None
-                    or detail_expired
+                    or detail_expired or needs_status_detail(lot, existing, previous_raw)
                     or (
                         connector.detail_enrichment_on_listing_change
                         and listing_changed

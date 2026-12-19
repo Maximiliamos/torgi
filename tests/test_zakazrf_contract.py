@@ -62,6 +62,7 @@ def test_public_offer_detail_uses_individual_labels_and_structured_classifier() 
     assert lot.address == (
         "Республика Татарстан, г. Казань, ул. Япеева, д. 19, № 13, подземный этаж"
     )
+    assert lot.application_start_at.isoformat() == "2026-10-14T00:00:00"
     assert lot.application_deadline.isoformat() == "2026-11-20T14:00:00"
     assert lot.auction_at.isoformat() == "2026-11-24T00:00:00"
     assert lot.raw_data["lot_number"] == "1"

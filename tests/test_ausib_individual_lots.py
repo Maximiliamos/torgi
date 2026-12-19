@@ -177,3 +177,29 @@ def test_numbered_loader_can_jump_to_owning_page_but_not_substitute_a_sibling():
         parse_lots(PROFILE, general(), html, trade=TRADE)
     with pytest.raises(SourceSchemaError, match="requested numbered"):
         parse_lots(PROFILE, general(), html, trade=TRADE, selected_number="83")
+
+
+def test_isolated_absent_table_retains_sibling_and_cursor(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.connectors.base import ConnectorPage
+    from bankrotai.connectors.etp_sources.common import HtmlEtpConnector
+
+    async def search(self, filters, cursor):
+        return ConnectorPage(items=[SimpleNamespace(external_id="ausib.ru:" + t) for t in (TRADE, "104700002")],
+                             next_cursor="22", metadata={})
+
+    class Connector(AusibConnector):
+        async def _trade(self, trade):
+            if trade == TRADE or self.fail_all:
+                raise SourceSchemaError("ausib.ru: numbered lot tables are absent")
+            return [trade]
+
+    monkeypatch.setattr(HtmlEtpConnector, "search", search)
+    connector = Connector.__new__(Connector)
+    connector.fail_all = False
+    result = asyncio.run(connector.search({}))
+    assert result.items == ["104700002"] and result.next_cursor == "22"
+    assert result.metadata["quarantine_samples"][0]["external_id"] == "ausib.ru:" + TRADE
+    connector.fail_all = True
+    with pytest.raises(SourceSchemaError):
+        asyncio.run(connector.search({}))
