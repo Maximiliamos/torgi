@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bankrotai.connectors.etp_sources.pagination import page_evidence
-from bankrotai.connectors.etp_sources.interval_timing import application_window, sale_form
+from bankrotai.connectors.etp_sources.interval_timing import lot_timing, sale_form
 
 import asyncio
 import hashlib
@@ -459,9 +459,10 @@ def parse_detail(
     lot.raw_data["source_status_text"] = source_status
     sale_type = expected_external_id.split(":")[1].rsplit("-", 1)[0]
     lot.auction_type = sale_form(sale_type)
-    start, end = application_window(soup, sale_type)
-    if start and end:
-        lot.application_start_at, lot.application_deadline = start, end
+    start, end, auction, _ = lot_timing(soup, sale_type)
+    # The generic parser scans the entire document, including the procedure,
+    # disclosures and unrelated clocks. Only the exact labelled contract counts.
+    lot.application_start_at, lot.application_deadline, lot.auction_at = start, end, auction
     return lot
 
 

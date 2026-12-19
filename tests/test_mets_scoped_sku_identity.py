@@ -442,3 +442,44 @@ def test_open_auction_parses_primary_torgi_sostoyatsya_clock() -> None:
     )
     lot = parse_mets_lot(page, "https://m-ets.ru/247761-1")
     assert lot.auction_at.isoformat() == "2026-12-29T07:00:00"
+
+
+def test_date_refresh_reads_explicit_summary_labels_even_with_mixed_css_and_precise_clocks():
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.registry.mets_public import MetsConnector
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    primary = BeautifulSoup(_page(), "html.parser").select_one(".lot-container")
+    for item in BeautifulSoup("""
+      <div class="lot-cost-item"><div class="title">Начало приёма заявок:</div>
+      <div class="value">10.11.2026 9:01:07</div></div>
+      <div class="lot-cost-item"><div class="title">Дата и время проведения торгов:</div>
+      <div class="value">21.11.2026 г. в 9:03:12</div></div>
+    """, "html.parser").select(".lot-cost-item"):
+        primary.append(item)
+    requests = []
+
+    def fake_get(url, *, prefer_procedure_dates):
+        requests.append((url, prefer_procedure_dates))
+        return str(primary)
+
+    connector = MetsConnector()
+    connector.pilot._get = fake_get
+    detail = asyncio.run(fetch_dates(connector, SimpleNamespace(
+        source_system="m-ets.ru", external_id="244025-5",
+        lot_url=URL, source_url=URL, raw_data={},
+    )))
+    assert requests == [(URL, True)]
+    assert detail.application_start_at.isoformat() == "2026-11-10T09:01:07"
+    assert detail.application_deadline.isoformat() == "2026-11-20T11:00:00"
+    assert detail.auction_at.isoformat() == "2026-11-21T09:03:12"
+
+
+def test_duplicate_explicit_procedure_start_is_not_last_entry_wins():
+    page = _procedure_page("244025-5", "Открытый аукцион", (
+        ("Начало предоставления заявок на участие", "01.11.2026 10:00"),
+        ("Начало предоставления заявок на участие", "02.11.2026 10:00"),
+    ))
+    detail = parse_mets_lot(page, URL)
+    assert detail.application_start_at is None

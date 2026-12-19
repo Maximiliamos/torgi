@@ -138,3 +138,42 @@ def test_catalogue_pause_blocks_scheduled_date_requests_including_continuations(
         assert dispatch.scheduled_plan(session, now=utc_now()) == (False, None)
         assert dispatch.scheduled_plan(session, now=utc_now(), parent_run_id="prior") == (False, None)
         assert "paused" in service._access_error(session, "torgi-russia.ru")
+
+
+def test_deferred_marketplace_survives_other_source_continuations(monkeypatch):
+    from bankrotai.db import LotSyncSourceRun
+
+    factory = sessions()
+    now = utc_now()
+    blocked = {"torgi-russia.ru"}
+    inspected = []
+
+    def gate(session, source):
+        inspected.append(source)
+        return "still blocked" if source in blocked else None
+
+    monkeypatch.setattr(dispatch, "source_access_error", gate)
+    with factory() as session:
+        earlier = LotSyncRun(id="early", trigger_type="auction_dates", triggered_by=dispatch.AUTO,
+                             status="partial", created_at=now - timedelta(hours=2),
+                             finished_at=now - timedelta(hours=1))
+        latest = LotSyncRun(id="latest", trigger_type="auction_dates", triggered_by=dispatch.AUTO,
+                            status="partial", created_at=now - timedelta(minutes=31),
+                            finished_at=now - timedelta(minutes=30),
+                            result_json={"more_sources": ["lot-online.ru"]})
+        session.add_all([earlier, latest])
+        session.flush()
+        for source in ("bidexpert.ru", "torgi-russia.ru", "tbankrot.ru", "centerr.ru"):
+            session.add(LotSyncSourceRun(sync_run_id=earlier.id, source_system=source, status="failed",
+                                         finished_at=earlier.finished_at, checkpoint_json={"phase": "access_deferred"}))
+        session.add(LotSyncSourceRun(sync_run_id=latest.id, source_system="centerr.ru", status="success",
+                                     finished_at=latest.finished_at, checkpoint_json={"phase": "complete"}))
+        session.flush()
+        assert dispatch.scheduled_plan(session, now=now) == (True, ["lot-online.ru", "bidexpert.ru"])
+        assert "tbankrot.ru" not in inspected and "centerr.ru" not in inspected
+        latest.result_json = {"more_sources": []}
+        session.flush()
+        assert dispatch.scheduled_plan(session, now=now) == (True, ["bidexpert.ru"])
+        blocked.add("bidexpert.ru")
+        assert dispatch.scheduled_plan(session, now=now) == (False, None)
+        assert dispatch.scheduled_plan(session, now=now, parent_run_id="early") == (False, None)

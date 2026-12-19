@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from bankrotai.connectors.registry.mets_sync import MetsSourceCrawler
 
 BASE = "https://m-ets.ru"
-METS_AUCTION_DATES_CONTRACT_VERSION = 2
+METS_AUCTION_DATES_CONTRACT_VERSION = 3
 # Official public detail mirror: allow a single exact-identity HTTPS hop only.
 # The source/system identifier and normalized canonical URL remain m-ets.ru.
 DETAIL_MIRROR = "https://meetings.m-ets.ru"
@@ -39,13 +39,13 @@ APARTMENTS_URL = (
 DETAIL_PATH = re.compile(r"^/(\d{4,9})-(\d{1,5})/?$")
 CADASTRE = re.compile(r"(?<!\d)(\d{2}:\d{1,3}:\d{5,9}:\d{1,9})(?!\d)")
 PRICE = re.compile(r"(?<!\w)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,12})(?:[,\.](\d{1,2}))?\s*₽")
-DATE = re.compile(r"(\d{2}\.\d{2}\.\d{4})\s+(\d{2}:\d{2})")
+DATE = re.compile(r"(\d{2}\.\d{2}\.\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?)(?![\d:])")
 RUSSIAN_DATE_TIME = re.compile(
     r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2})\s*ч\.?\s*(\d{2})\s*мин\.?",
     re.IGNORECASE,
 )
 RUSSIAN_DATE_TIME_COLON = re.compile(
-    r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2}:\d{2})",
+    r"(\d{2}\.\d{2}\.\d{4})\s*г?\.?\s*в\s*(\d{1,2}:\d{2}(?::\d{2})?)(?![\d:])",
     re.IGNORECASE,
 )
 MAX_HTML_BYTES = 2_000_000
@@ -84,7 +84,7 @@ def _read_bounded_detail_html(
     body = bytearray()
     truncated = False
     extractor = ExactMetsView(expected_sku, limit) if expected_sku else None
-    # Date-only reads may retain a complete, uniquely identified procedure.
+    # Prefer the complete, uniquely identified procedure when its dates fit.
     # Never enlarge the network or per-scope memory budget for that fallback.
     procedure = (ExactMetsView(expected_sku, limit, capture_class="competitions-block",
                               require_single_sku=True)
@@ -221,11 +221,17 @@ def _price_before_label(text: str, label: str) -> float | None:
 
 
 def _date_after_label(text: str, label: str) -> datetime | None:
-    prefix = re.escape(label) + r"\s*:?\s*"
+    text, label = text.casefold().replace("ё", "е"), label.casefold().replace("ё", "е")
+    prefix = r"(?<!\w)" + re.escape(label) + r"\s*:?\s*"
+    def clock_date(found):
+        clock = found.group(2)
+        return datetime.strptime(found.group(1) + " " + clock,
+                                 "%d.%m.%Y %H:%M" + (":%S" if clock.count(":") == 2 else ""))
+
     found = re.search(prefix + DATE.pattern, text, flags=re.IGNORECASE)
     if found is not None:
         try:
-            return datetime.strptime(found.group(1) + " " + found.group(2), "%d.%m.%Y %H:%M")
+            return clock_date(found)
         except ValueError:
             return None
     found = re.search(prefix + RUSSIAN_DATE_TIME.pattern, text, flags=re.IGNORECASE)
@@ -239,9 +245,7 @@ def _date_after_label(text: str, label: str) -> datetime | None:
     if found is None:
         return None
     try:
-        hour, minute = found.group(2).split(":")
-        clock = f"{int(hour):02d}:{minute}"
-        return datetime.strptime(found.group(1) + " " + clock, "%d.%m.%Y %H:%M")
+        return clock_date(found)
     except ValueError:
         return None
 
@@ -423,18 +427,33 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
         status = "scheduled"
     else:
         status = "unknown"
-    dates = " ".join(x.get_text(" ", strip=True)
-                     for x in scope.select(".lot-cost-item.date"))
-    date_source = dates or text[:5000]
-    deadline = _date_after_label(date_source, "Окончание приема заявок")
-    period_deadline = _date_after_label(
-        date_source, "Окончание приема заявок на периоде"
+    # Some exact lot timing blocks omit the CSS "date" class, while
+    # another (usually the current period deadline) still has it.
+    summary_labels = (
+        "Начало приема заявок", "Окончание приема заявок",
+        "Окончание приема заявок на периоде", "Дата торгов",
+        "Дата проведения торгов", "Дата и время проведения торгов",
     )
-    auction_at = (
-        _date_after_label(date_source, "Дата торгов")
-        or _date_after_label(date_source, "Дата проведения торгов")
-    )
-    application_start = _date_after_label(date_source, "Начало приема заявок")
+    summary_parts = []
+    for item in scope.select(".lot-cost-item"):
+        label = item.select_one(".title")
+        if "date" not in item.get("class", ()) and (
+            label is None or label.get_text(" ", strip=True).casefold().replace("ё", "е").rstrip(":")
+            not in {value.casefold() for value in summary_labels}
+        ):
+            continue
+        summary_parts.append(item.get_text(" ", strip=True))
+    summary_parts = summary_parts or [text[:5000]]
+
+    def summary_clock(*labels):
+        observed = {value for snippet in summary_parts for label in labels
+                    if (value := _date_after_label(snippet, label)) is not None}
+        return next(iter(observed)) if len(observed) == 1 else None
+
+    deadline = summary_clock("Окончание приема заявок")
+    period_deadline = summary_clock("Окончание приема заявок на периоде")
+    auction_at = summary_clock("Дата торгов", "Дата проведения торгов", "Дата и время проведения торгов")
+    application_start = summary_clock("Начало приема заявок")
     auction_type = None
     # Current HTML places the procedure timeline beside the primary lot,
     # outside .lot-container and inside a noindex disclosure block. Bind that
@@ -445,7 +464,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     if matching_skus and (not truncated_detail or complete_procedure):
         procedure = matching_skus[0].find_parent(class_="competitions-block")
         if procedure is not None and procedure.select('[itemprop="sku"][content]') == matching_skus:
-            fields = {}
+            fields: dict[str, set[str]] = {}
             for item in procedure.select(".lot-info-block.info-type_3 .lot-info-item"):
                 if (item.find_parent(class_="competitions-block") is not procedure
                         or item.find_parent(class_="card-item") is not None):
@@ -453,19 +472,30 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 label, value = item.select_one(".title"), item.select_one(".value")
                 if label is not None and value is not None:
                     key = " ".join(label.get_text(" ", strip=True).casefold().replace("ё", "е").split()).rstrip(":")
-                    fields[key] = value.get_text(" ", strip=True)
-            def clock(label):
-                value = fields.get(label)
-                return _date_after_label(label + " " + value, label) if value else None
-            application_start = clock("начало предоставления заявок на участие") or application_start
-            deadline = clock("окончание предоставления заявок на участие") or deadline
-            auction_type = fields.get("форма проведения торгов и подачи предложений")
+                    observed = value.get_text(" ", strip=True)
+                    if observed:
+                        fields.setdefault(key, set()).add(observed)
+
+            def clocks(*labels):
+                return {date for label in labels for value in fields.get(label, ())
+                        if (date := _date_after_label(label + " " + value, label)) is not None}
+
+            def procedure_clock(summary, *labels):
+                dates = clocks(*labels)
+                return next(iter(dates)) if len(dates) == 1 else (summary if not dates else None)
+
+            application_start = procedure_clock(
+                application_start, "начало предоставления заявок на участие", "начало приема заявок",
+            )
+            deadline = procedure_clock(
+                deadline, "окончание предоставления заявок на участие", "окончание приема заявок",
+            )
+            forms = fields.get("форма проведения торгов и подачи предложений", set())
+            auction_type = next(iter(forms)) if len(forms) == 1 else None
             auction_candidates = [
                 auction_at,
-                clock("дата торгов"),
-                clock("дата проведения торгов"),
-                clock("дата и время проведения торгов"),
-                clock("дата и время начала торгов"),
+                *clocks("дата торгов", "дата проведения торгов",
+                        "дата и время проведения торгов", "дата и время начала торгов"),
             ]
             auction_form = " ".join(str(auction_type or "").casefold().replace("ё", "е").split())
             is_public_offer = bool(re.search(r"публичн\w*\s+предлож", auction_form))
@@ -474,12 +504,10 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 # M-ETS open-auction cards publish the actual bidding start as
                 # "Начало подачи предложений о цене имущества". The later
                 # "Дата и время подведения результатов торгов" is not auction_at.
-                auction_candidates.append(
-                    clock("начало подачи предложений о цене имущества")
-                )
+                auction_candidates.extend(clocks("начало подачи предложений о цене имущества"))
                 # Some primary cards repeat the same start in the official
                 # procedure's long application/price-offer instructions.
-                procedure_values = " ".join(fields.values())
+                procedure_values = " ".join(value for group in fields.values() for value in sorted(group))
                 auction_candidates.extend((
                     _date_after_label(procedure_values, "Торги будут проводиться"),
                     _date_after_label(procedure_values, "Торги состоятся"),
@@ -492,6 +520,8 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 next(iter(observed_auction_dates))
                 if len(observed_auction_dates) == 1 else None
             )
+    if application_start and deadline and application_start > deadline:
+        application_start = deadline = None
     category = classify_category(title, (title + " " + description)[:3000] or text[:3000])
     # Retain the source-local safeguard for transport disclosure text. Property
     # inventory acceptance still requires independently scoped cadastral evidence;
@@ -635,7 +665,7 @@ class MetsPublicPilot:
 
     def _get(
         self, url: str, *, before_request: Callable[[str], None] | None = None,
-        prefer_procedure_dates: bool = False,
+        prefer_procedure_dates: bool = True,
     ) -> str:
         detail = url != APARTMENTS_URL
         candidates: tuple[str, ...] = detail_request_candidates(url) if detail else (url,)

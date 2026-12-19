@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup, Tag
 
+from bankrotai.connectors.etp_sources.application_timing_columns import catalogue_application_clocks
 from bankrotai.domain import NormalizedLot
 
 
@@ -64,7 +65,6 @@ _AREA_EXPLICIT_RE = re.compile(
     r"(?:кв\.?\s*м|м[²2])",
     re.I,
 )
-_DATETIME_RE = re.compile(r"\b(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2})\b")
 _PROPERTY_RE = re.compile(
     r"недвижим|земельн|участок|квартир|комнат|помещен|здани|сооружен|"
     r"гараж|машино.?мест|жилой\s+дом|склад|кадастров",
@@ -244,14 +244,12 @@ def _lifecycle_kind(raw_status: str | None) -> str:
     return "unknown"
 
 
-def _dates_from_row(text: str) -> tuple[datetime | None, datetime | None]:
-    observed = [_parse_datetime(value) for value in _DATETIME_RE.findall(text)]
-    dates = [value for value in observed if value is not None]
-    if len(dates) < 2:
-        return None, None
-    # The verified active register columns are "Начало приема заявок" then
-    # "Завершение приема заявок".
-    return dates[-2], dates[-1]
+def _dates_from_row(row: Tag) -> tuple[datetime | None, datetime | None]:
+    return catalogue_application_clocks(
+        row, start_labels=frozenset({"начало приема заявок"}),
+        end_labels=frozenset({"завершение приема заявок", "окончание приема заявок"}),
+        parse_clock=lambda value: _parse_datetime(_clean(value)),
+    )
 
 
 def catalogue_params(page: int) -> dict[str, str]:
@@ -325,7 +323,7 @@ def parse_procedure_observations(
                 segments.append((next(iter(url_lots)), row_text))
         classes = {_asset_class(segment) for _, segment in segments}
         _, raw_status = _source_status(row_text, active_filter=active_filter)
-        start_at, deadline = _dates_from_row(row_text)
+        start_at, deadline = _dates_from_row(row)
         result.append(ProcedureObservation(
             trade_number=trade.group("trade").upper(),
             provider_id=provider_id,
@@ -419,7 +417,7 @@ def parse_listing(
             continue
 
         auction_status, raw_status = _source_status(row_text, active_filter=active_filter)
-        application_start, application_deadline = _dates_from_row(row_text)
+        application_start, application_deadline = _dates_from_row(row)
         for lot_number, segment in segments:
             asset_class = _asset_class(segment)
             external_id = f"{profile.source_id}:{provider_id}:{lot_number}"
@@ -816,6 +814,9 @@ def parse_detail(
             "individual_lot_identity_verified": True,
             "individual_lot_section_verified": True,
             "detail_endpoint": _INNER_LOTS_PATH,
+            "lot_schedule_bounds_state": (
+                "unobserved" if bounds is None else "verified" if all(bounds) else "invalid"
+            ),
             "detail_start_price_verified": start_price is not None,
             "detail_current_price_verified": current_price is not None,
             "complete_source_inventory": False,

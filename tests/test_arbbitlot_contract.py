@@ -458,3 +458,53 @@ def test_detail_retains_structured_efrsb_classifier(
     assert lot.property_type == classifier
     assert lot.raw_data["efrsb_classifier"] == classifier
     assert lot.category == expected_category
+
+
+def test_date_refresh_reads_exact_auction_fieldset_and_retains_one_observed_bound():
+    from types import SimpleNamespace
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    url = "https://torgi.arbbitlot.ru/public/auctions/lots/view/44914/"
+    html = """
+    <h1>Земельный участок</h1>
+    <fieldset><legend>Информация об аукционе №0036931</legend>
+     <table><tr><td>Дата проведения:</td><td>01.01.1999 12:00</td></tr></table>
+    </fieldset>
+    <fieldset><legend>Информация о лоте №1</legend><table>
+     <tr><td>Номер:</td><td>1</td><td>Дата проведения:</td><td>09.12.2026 12:00</td></tr>
+     <tr><td>Наименование:</td><td>Земельный участок</td>
+         <td>Дата начала представления заявок на участие:</td><td>30.10.2026 08:00</td></tr>
+     <tr><td>Начальная цена, руб.:</td><td>270 000,00</td>
+         <td>Дата окончания представления заявок на участие:</td><td>07.12.2026</td></tr>
+     <tr><td>Дата подведения результатов:</td><td>07.12.2026 22:19</td></tr>
+    </table></fieldset>
+    """
+    s = FakeSession(FakeResponse(200, html.encode(), url=url))
+    detail = asyncio.run(fetch_dates(ArbbitlotConnector(session=s), SimpleNamespace(
+        source_system="arbbitlot.ru", external_id="arbbitlot.ru:auctions-44914",
+    )))
+    assert s.requested_urls == [url]
+    assert detail.application_start_at.isoformat() == "2026-10-30T08:00:00"
+    assert detail.application_deadline is None
+    assert detail.auction_at.isoformat() == "2026-12-09T12:00:00"
+
+
+def test_exact_public_offer_uses_sibling_applications_grid_not_procedure_or_results():
+    html = """
+    <h1>Земельный участок</h1>
+    <fieldset><legend>Информация о публичном предложении №0033332</legend></fieldset>
+    <fieldset><legend>Информация о лоте №1</legend>
+    Начальная цена, руб.: 242 100,00
+    Дата проведения: 14.09.2026 09:00
+    </fieldset>
+    <fieldset><legend>Интервалы снижения цены</legend><table>
+      <tr><th>Дата начала интервала</th><th>Дата начала приема заявок на интервале</th>
+          <th>Дата окончания приема заявок на интервале</th><th>Дата окончания интервала</th></tr>
+      <tr><td>14.09.2026 09:00</td><td>14.09.2026 09:00</td><td>21.09.2026 08:00</td><td>21.09.2026 09:00</td></tr>
+      <tr><td>21.09.2026 09:00</td><td>21.09.2026 09:00</td><td>28.09.2026 08:00</td><td>28.09.2026 09:00</td></tr>
+    </table></fieldset>
+    """
+    lot = parse_detail(html, detail_url="https://torgi.arbbitlot.ru/public/public-offers/lots/view/40663/")
+    assert lot.application_start_at.isoformat() == "2026-09-14T09:00:00"
+    assert lot.application_deadline.isoformat() == "2026-09-28T08:00:00"
+    assert lot.auction_at is None

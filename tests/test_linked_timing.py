@@ -1,12 +1,14 @@
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from sqlalchemy import select
 
 from bankrotai.db import SourceLot
 from bankrotai.logic import persist_lot
 from bankrotai.services.linked_refresh import pending, reconcile_gis, save
-from bankrotai.services.linked_timing import KEY, evidence, linked_observation, target
+from bankrotai.services.linked_timing import GIS_PROOF, KEY, evidence, linked_observation, target
 from bankrotai.services.source_auction_facts import auction_timing_kind, source_auction_date
 from test_gis_batch_persistence import make_lot, sessions
 
@@ -76,9 +78,15 @@ def test_exact_gis_lot_reconciliation_and_sibling_rejection():
         persist_lot(db, lot)
         other = make_lot("torgi_gov:24000004800000000048_1")
         other.lot_url = other.source_url = URL
-        other.raw_data = {"raw": {"biddForm": {"code": "SMP"}}}
         other.application_start_at = datetime(2026, 12, 1, 8)
         other.application_deadline = END
+        other.raw_data = {
+            "raw": {"biddForm": {"code": "SMP"}},
+            "gis_exact_timing_v1": {"source_system": "torgi.gov.ru", "external_id": other.external_id,
+                                    "kind": "minimum_price", "conflicts": [],
+                                    "fields": {"application_start_at": other.application_start_at.isoformat(),
+                                               "application_deadline": END.isoformat()}},
+        }
         persist_lot(db, other)
         db.commit()
         entries = pending(db.scalars(select(SourceLot)), NOW)["torgi.gov.ru"]
@@ -92,3 +100,110 @@ def test_exact_gis_lot_reconciliation_and_sibling_rejection():
         official = db.scalar(select(SourceLot).where(SourceLot.source_system == "torgi.gov.ru"))
         official.lot_url = URL.replace("_1/", "_2/")
         assert linked_observation(row, official, NOW) is None
+
+
+def _retained_exact_gis():
+    exact = {
+        "detail_identity_verified": True, "detail_external_id": "torgi-russia:123",
+        "detail_enrichment_version": 8, "torgi_russia_url": "https://xn----etbpba5admdlad.xn--p1ai/lot/123",
+        "gis_torgi_url": URL, "etp_url": "https://torgi.cdtrf.ru/trades/401390", "date_conflicts": [],
+    }
+    return {
+        "verified_timing_links": exact,
+        KEY: {"external_id": "torgi-russia:123", "url": URL, "checked": NOW.isoformat(),
+              "application_deadline": END.isoformat(), "kind": "minimum_price",
+              GIS_PROOF: {"version": 1, "external_id": "torgi_gov:24000004800000000048_1",
+                          "kind": "minimum_price", "provenance": "exact_gis_receipt",
+                          "fields": {"application_deadline": END.isoformat()}}},
+    }
+
+
+def _same_catalogue(**fields):
+    return {"catalogue_date_evidence": {"version": 1, "external_id": "torgi-russia:123", "fields": fields}}
+
+
+def test_exact_gis_link_survives_catalogue_only_ingestion_without_refreshing_receipt_age():
+    from bankrotai.services.source_verification_metadata import ingestion_metadata
+
+    old = _retained_exact_gis()
+    raw = ingestion_metadata(_same_catalogue(), old, run_id="catalogue", observed_at=NOW + timedelta(hours=5))
+    assert raw["verified_timing_links"]["gis_torgi_url"] == URL
+    assert "etp_url" not in raw["verified_timing_links"]
+    assert raw[KEY]["checked"] == old[KEY]["checked"]
+    row = card()
+    row.application_deadline = None
+    row.raw_data = raw
+    assert target(row) == ("torgi.gov.ru", "torgi_gov:24000004800000000048_1", URL)
+    assert source_auction_date(row, "application_deadline") == END
+
+
+def test_catalogue_rejects_retained_link_when_identity_is_uncertain_or_fresh_proof_conflicts():
+    from bankrotai.services.source_verification_metadata import preserve_verification_metadata
+
+    old = _retained_exact_gis()
+    for incoming in (
+        {"catalogue_date_evidence": {"version": 1, "external_id": "torgi-russia:124", "fields": {}}},
+        {**_same_catalogue(), "date_conflicts": ["auction_at"]},
+        {**_same_catalogue(), "trade_link": URL.replace("_1/", "_2/")},
+        {**_same_catalogue(), "gis_torgi_url": URL.replace("_1/", "_2/"),
+         "detail_identity_verified": True, "detail_external_id": "torgi-russia:123"},
+    ):
+        assert "verified_timing_links" not in preserve_verification_metadata(incoming, old)
+        assert KEY not in preserve_verification_metadata(incoming, old)
+    old["verified_timing_links"]["torgi_russia_url"] += "4"
+    assert "verified_timing_links" not in preserve_verification_metadata(_same_catalogue(), old)
+
+
+def test_disagreeing_catalogue_clock_retires_overlay_but_not_its_exact_official_target():
+    from bankrotai.services.source_verification_metadata import preserve_verification_metadata
+
+    raw = preserve_verification_metadata(
+        _same_catalogue(application_deadline="2027-01-15T10:00:00"), _retained_exact_gis(),
+    )
+    assert raw["verified_timing_links"]["gis_torgi_url"] == URL
+    assert KEY not in raw
+
+def _official_zero_cohort(raw):
+    return SimpleNamespace(
+        source_system="torgi.gov.ru", external_id="torgi_gov:24000004800000000048_1",
+        lot_url=URL, raw_data=raw, is_archived=False, application_start_at=None,
+        application_deadline=END, auction_at=None, auction_type=None,
+    )
+
+
+def test_linked_deadline_requires_exact_native_gis_proof():
+    parent = card()
+    parent.application_deadline = None
+    parent.raw_data = {**parent.raw_data, "gis_torgi_url": URL, "trade_form": None}
+    # A scalar retained in a local row, without an exact native payload or
+    # timing receipt, used to be displayed as if independently verified.
+    assert linked_observation(parent, _official_zero_cohort({"raw": {"biddEndTime": "2027-01-15T06:00:00Z"}}), NOW) is None
+    payload = {"id": "24000004800000000048_1", "biddEndTime": "2027-01-15T06:00:00Z"}
+    official = _official_zero_cohort({"raw": payload})
+    assert save(parent, target(parent), official, NOW)
+    assert source_auction_date(parent, "application_deadline") == END
+    assert evidence(parent)[GIS_PROOF]["provenance"] == "exact_gis_raw_reparse"
+    assert parent.application_deadline is None
+    # Existing unproven GIS overlays are no longer displayed.
+    del parent.raw_data[KEY][GIS_PROOF]
+    assert source_auction_date(parent, "application_deadline") is None
+
+
+@pytest.mark.parametrize("change", [
+    {"raw": {"id": "24000004800000000048_2", "biddEndTime": "2027-01-15T06:00:00Z"}},
+    {"raw": {"id": "24000004800000000048_1", "biddEndTime": "2027-01-15T09:00:00Z"}},
+    {"raw": {"id": "24000004800000000048_1", "biddEndTime": "2027-01-15"}},
+    {"date_conflicts": ["application_deadline"]},
+    {"gis_exact_timing_v1": {"source_system": "torgi.gov.ru", "external_id": "foreign", "fields": {}, "conflicts": []}},
+    {"gis_exact_timing_v1": {"source_system": "torgi.gov.ru", "external_id": "torgi_gov:24000004800000000048_1",
+                             "fields": {"application_deadline": "2027-01-15T09:00:00"},
+                             "conflicts": ["application_deadline"]}},
+])
+def test_gis_raw_and_receipt_reject_identity_time_and_schema_conflicts(change):
+    parent = card()
+    parent.application_deadline = None
+    parent.raw_data = {**parent.raw_data, "gis_torgi_url": URL, "trade_form": None}
+    official = _official_zero_cohort({
+        "raw": {"id": "24000004800000000048_1", "biddEndTime": "2027-01-15T06:00:00Z"}, **change,
+    })
+    assert linked_observation(parent, official, NOW) is None

@@ -589,6 +589,22 @@ class AukcionCenterConnector(HtmlEtpConnector):
             external_id=external_id,
         )
 
+    async def fetch_auction_dates(self, external_id: str) -> NormalizedLot:
+        from bankrotai.connectors.etp_sources.aukcioncenter import browser_url
+        from bankrotai.connectors.etp_sources.aukcioncenter_timing import apply_procedure_timing
+
+        detail = await self.fetch_lot(external_id)
+        url = _trusted(self.profile, browser_url(external_id))
+        response = await asyncio.to_thread(
+            self._read_request, "get", url, timeout=self.timeout, allow_redirects=False,
+        )
+        if response.url != url:
+            raise SourceSchemaError("aukcioncenter.ru: unexpected procedure timing response URL")
+        try:
+            return apply_procedure_timing(detail, response.content, page_url=url)
+        except ValueError as exc:
+            raise SourceSchemaError(str(exc)) from exc
+
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
         return _merge_detail(lot, await self.fetch_lot(lot.external_id))
 
@@ -666,6 +682,11 @@ class SistematorgConnector(AuctionConnector):
                         platform_name="Систематорг",
                         platform_code="sistematorg",
                         procedure_number=procedure.procedure_number,
+                        application_start_at=procedure.application_start_at,
+                        application_deadline=procedure.application_deadline,
+                        auction_timezone="Europe/Moscow" if any((
+                            procedure.application_start_at, procedure.application_deadline,
+                        )) else None,
                     )
                 )
         if not lots and not parsed.procedures:

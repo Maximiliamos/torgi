@@ -207,3 +207,16 @@ def test_home_deploy_pre_migration_backup_uses_d_drive() -> None:
     assert "$backupRoot = 'C:\\BankrotAI\\storage\\db-backups'" in workflow
     assert "Pre-migration backup refused: C: drive is not available" in workflow
     assert "Select-Object -Skip 1" in workflow
+
+
+def test_preserve_tbankrot_auth_is_read_only_and_fails_closed() -> None:
+    workflow = Path(".github/workflows/home-secondary-deploy.yml").read_text(encoding="utf-8")
+    assert "contains(github.event.head_commit.message, '[preserve-tbankrot-auth]')" in workflow
+    assert "inputs.preserve_tbankrot_auth == true" in workflow
+    guard = "if ($env:PRESERVE_TBANKROT_AUTH -eq 'true') {"
+    preserve, migrate = workflow.split(guard, 1)[1].split("\n          } else {", 1)
+    assert "Test-Path -LiteralPath $tbankrotAuthRoot -PathType Container" in preserve
+    assert "throw 'Cannot preserve TBankrot auth" in preserve
+    for mutation in ("New-Item", "Copy-Item", "icacls.exe", "CookiePath"):
+        assert mutation not in preserve
+        assert mutation in migrate.split("\n\n      - name:", 1)[0]

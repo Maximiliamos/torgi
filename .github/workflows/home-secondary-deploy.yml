@@ -2,6 +2,11 @@ name: Deploy home secondary origin
 
 on:
   workflow_dispatch:
+    inputs:
+      preserve_tbankrot_auth:
+        description: Preserve the existing TBankrot Auth Center directory, credentials, and permissions
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -21,6 +26,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64, bankrotai-home]
     timeout-minutes: 120
     env:
+      PRESERVE_TBANKROT_AUTH: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[preserve-tbankrot-auth]')) || (github.event_name == 'workflow_dispatch' && inputs.preserve_tbankrot_auth == true) }}
       IMAGE_NAME: bankrotai-home-api
       CONTAINER_NAME: bankrotai-home-secondary
       WORKER_CONTAINER: bankrotai-home-ingestion-worker
@@ -572,24 +578,30 @@ jobs:
               'SYSTEM:F' '*S-1-5-32-544:F' '*S-1-5-20:M' | Out-Null
           }
           $tbankrotAuthRoot = Join-Path $env:CONFIG_ROOT 'tbankrot-auth'
-          New-Item -ItemType Directory -Path $tbankrotAuthRoot -Force | Out-Null
-          $legacyTbankrotCookiePath = Join-Path $env:CONFIG_ROOT 'tbankrot-cookies.json'
-          $tbankrotCookiePath = Join-Path $tbankrotAuthRoot 'cookies.json'
-          if ((Test-Path -LiteralPath $legacyTbankrotCookiePath) -and -not (Test-Path -LiteralPath $tbankrotCookiePath)) {
-            try {
-              Copy-Item -LiteralPath $legacyTbankrotCookiePath -Destination $tbankrotCookiePath -Force -ErrorAction Stop
-              Write-Output "Migrated legacy TBankrot session into Auth Center storage"
-            } catch {
-              Write-Warning "Legacy TBankrot session could not be migrated; Auth Center will request a fresh login"
+          if ($env:PRESERVE_TBANKROT_AUTH -eq 'true') {
+            if (-not (Test-Path -LiteralPath $tbankrotAuthRoot -PathType Container)) {
+              throw 'Cannot preserve TBankrot auth: the existing bind-mount directory is missing'
             }
-          }
-          & icacls.exe $tbankrotAuthRoot /inheritance:r /grant:r `
-            'SYSTEM:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-20:(OI)(CI)M' | Out-Null
-          if (Test-Path -LiteralPath $tbankrotCookiePath) {
-            & icacls.exe $tbankrotCookiePath /inheritance:r /grant:r `
-              'SYSTEM:F' '*S-1-5-32-544:F' '*S-1-5-20:M' | Out-Null
           } else {
-            Write-Output 'TBankrot session is not configured yet; Auth Center will request interactive login'
+            New-Item -ItemType Directory -Path $tbankrotAuthRoot -Force | Out-Null
+            $legacyTbankrotCookiePath = Join-Path $env:CONFIG_ROOT 'tbankrot-cookies.json'
+            $tbankrotCookiePath = Join-Path $tbankrotAuthRoot 'cookies.json'
+            if ((Test-Path -LiteralPath $legacyTbankrotCookiePath) -and -not (Test-Path -LiteralPath $tbankrotCookiePath)) {
+              try {
+                Copy-Item -LiteralPath $legacyTbankrotCookiePath -Destination $tbankrotCookiePath -Force -ErrorAction Stop
+                Write-Output "Migrated legacy TBankrot session into Auth Center storage"
+              } catch {
+                Write-Warning "Legacy TBankrot session could not be migrated; Auth Center will request a fresh login"
+              }
+            }
+            & icacls.exe $tbankrotAuthRoot /inheritance:r /grant:r `
+              'SYSTEM:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-20:(OI)(CI)M' | Out-Null
+            if (Test-Path -LiteralPath $tbankrotCookiePath) {
+              & icacls.exe $tbankrotCookiePath /inheritance:r /grant:r `
+                'SYSTEM:F' '*S-1-5-32-544:F' '*S-1-5-20:M' | Out-Null
+            } else {
+              Write-Output 'TBankrot session is not configured yet; Auth Center will request interactive login'
+            }
           }
 
       - name: Refuse production redeploy while nationwide ingestion is active

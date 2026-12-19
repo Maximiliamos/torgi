@@ -9,6 +9,24 @@ from bankrotai.services.source_verification_metadata import verification_value
 from bankrotai.services.torgi_gov_normalization import GIS_NO_AUCTION_KINDS, GIS_SOURCE, gis_form_kind, gis_timing_receipt
 
 AUCTION_DATE_FIELDS = ("application_start_at", "application_deadline", "auction_at")
+TIMING_FORM_RECEIPT = "map_auction_timing_form_v1"
+
+
+def exact_timing_form_receipt(source, raw: dict) -> dict:
+    """A later transport/error or one sparse read cannot erase an observed form."""
+    external_id = getattr(source, "external_id", None)
+    if not isinstance(external_id, str) or not external_id:
+        return {}
+    for key in (TIMING_FORM_RECEIPT, "map_auction_dates_refresh"):
+        receipt = raw.get(key)
+        if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
+                and receipt.get("external_id") == external_id
+                and receipt.get("status") in {"completed", "no_date_found"}
+                and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))
+                and isinstance(receipt.get("observed_auction_type"), str)
+                and receipt["observed_auction_type"].strip()):
+            return receipt
+    return {}
 
 
 def auction_timing_kind(source) -> str:
@@ -28,14 +46,7 @@ def auction_timing_kind(source) -> str:
         official_kind = gis_form_kind(original.get("biddForm"))
         if official_kind is not None:
             return official_kind
-    receipt = raw.get("map_auction_dates_refresh")
-    refreshed_type = None
-    if (isinstance(receipt, dict) and receipt.get("source_system") == source.source_system
-            and isinstance(external_id, str) and external_id
-            and receipt.get("external_id") == external_id
-            and receipt.get("status") in {"completed", "no_date_found"}
-            and re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))):
-        refreshed_type = receipt.get("observed_auction_type")
+    refreshed_type = exact_timing_form_receipt(source, raw).get("observed_auction_type")
     if source.source_system == "lot-online.ru" and (
         rad_minimum_price_form(refreshed_type)
         or (not refreshed_type and _scoped_identity(source, raw, 4)
@@ -56,6 +67,9 @@ def auction_timing_kind(source) -> str:
     if any(re.fullmatch(r"сообщение\s+о\s+предоставлении\s*\(реализации\)", name.strip(), re.I)
            for name in names):
         return "notice"
+    if any(re.fullmatch(r"продажа\s+по\s+минимально\s+допустимой\s+цене", name.strip(), re.I)
+           for name in names):
+        return "minimum_price"
     compact = re.sub(r"[\s_-]", "", text)
     if (re.search(r"публичн\w*\s+предлож", text)
             or any(term in compact for term in ("publicoffer", "publicproposal", "pubproposal"))):
@@ -126,7 +140,7 @@ def source_auction_date(source, field: str) -> datetime | None:
         return None
     value = getattr(source, field, None)
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
-    receipt = raw.get("map_auction_dates_refresh")
+    receipt = exact_timing_form_receipt(source, raw)
     if source.source_system == "torgi-russia.ru" and _scoped_identity(source, raw, 8):
         blocked = field in (raw.get("date_conflicts") or []) or (
             field == "auction_at" and raw.get("auction_at_applicable") is False

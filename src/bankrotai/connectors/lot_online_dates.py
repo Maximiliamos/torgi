@@ -2,16 +2,115 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
+
+from bankrotai.business_time import to_moscow_datetime
 
 PRIMARY_HOSTS = frozenset({"arrested.lot-online.ru", "privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
 
 
 def rad_minimum_price_form(value: object) -> bool:
     return isinstance(value, str) and " ".join(value.casefold().split()) == "продажа по минимально допустимой цене"
+
+
+def rad_no_separate_auction(value: object) -> bool:
+    if rad_minimum_price_form(value):
+        return True
+    return isinstance(value, str) and bool(re.search(r"\bпубличн\w*\s+предложен\w*\b", value, re.I))
+
+
+_CATALOGUE_CLOCK = re.compile(
+    r"(?<!\d)(?P<day>\d{1,2})(?P<sep>[./-])(?P<month>\d{1,2})(?P=sep)(?P<year>\d{4})"
+    r"\.?\s*(?:г\.)?(?:[\s,]+(?:в\s+)?|\s*в\s+)(?P<hour>\d{1,2})"
+    r"(?::(?P<min>\d{2})(?::(?P<sec>\d{2}))?(?![\d:])"
+    r"|\s*ч(?:ас(?:а|ов)?)?\.?\s*[:.]?\s*(?P<word_min>\d{2})\s*мин\b\.?)",
+    re.I,
+)
+_CATALOGUE_ZONE = re.compile(
+    r"\s*\(?\s*(?:(МСК|MCK|MSK|UTC|GMT)(?![А-ЯA-Z])\s*(?:([+-])\s*(\d{1,2})(?::(\d{2}))?)?"
+    r"|([+-])(\d{2}):?(\d{2})(?!\d)|(Z)(?![A-Z])|московское\s+время)\s*\)?",
+    re.I,
+)
+
+_UNBOUND_ZONE = re.compile(
+    r"\s*\(?\s*(?:по\s+)?(?:местн\w*\s+врем\w*|"
+    r"врем\w*\s+(?:местн\w*|площадк\w*|организатор\w*|региона)|"
+    r"(?:CET|CEST|EET|EEST|EST|EDT|PST|PDT|YEKT|NOVT|OMST|VLAT|MAGT|YAKT|SAKT|KAMT|SAMT)\b)",
+    re.I,
+)
+
+
+def catalogue_clocks(value: str | None) -> list[datetime]:
+    """Read explicit RAD catalogue clocks in provider order, never sort a range."""
+    if not value:
+        return []
+    found: list[datetime] = []
+    for match in _CATALOGUE_CLOCK.finditer(value):
+        try:
+            date = datetime(int(match["year"]), int(match["month"]), int(match["day"]), int(match["hour"]),
+                            int(match["min"] or match["word_min"]), int(match["sec"] or 0))
+            tail = value[match.end():]
+            zone = _CATALOGUE_ZONE.match(tail)
+            if zone:
+                name, sign, hour, minute, numeric_sign, numeric_hours, numeric_minutes, zulu = zone.groups()
+                if re.match(r"\s*[+-]\s*\d{1,2}:?\d{2}(?![.\d])|\d|:", tail[zone.end():]):
+                    return []  # malformed declared zone
+                offset = 0 if numeric_sign or zulu or (name and name.upper() in {"UTC", "GMT"}) else 180
+                if sign or numeric_sign:
+                    h, m = int(hour or numeric_hours or 0), int(minute or numeric_minutes or 0)
+                    if h > 14 or m >= 60 or (h == 14 and m):
+                        return []
+                    offset += (60 * h + m) * (-1 if (sign or numeric_sign) == "-" else 1)
+                if abs(offset) > 840:
+                    return []
+                exact = to_moscow_datetime(date.replace(tzinfo=timezone(timedelta(minutes=offset))))
+                assert exact is not None
+                date = exact
+            elif _UNBOUND_ZONE.match(tail):
+                return []
+            elif re.match(r"\s*\(?\s*(?:[+-]\s*\d{1,2}:?\d{2}(?![.\d])|МСК|MCK|MSK|UTC|GMT|Z\b)", tail, re.I):
+                return []
+        except ValueError:
+            return []
+        found.append(date)
+    return found
+
+
+def catalogue_interval_clocks(value: str) -> list[datetime]:
+    """A documented start–end range, not simply two clocks in adjacent prose."""
+    matches = list(_CATALOGUE_CLOCK.finditer(value))
+    if len(matches) != 2:
+        return []
+    boundary = value[matches[0].end():matches[1].start()]
+    if zone := _CATALOGUE_ZONE.match(boundary):
+        boundary = boundary[zone.end():]
+    if not re.fullmatch(r"\s*(?:[-–—]|до|по)\s*", boundary, re.I):
+        return []
+    values = catalogue_clocks(value)
+    return values if len(values) == 2 and values[0] <= values[1] else []
+
+
+def catalogue_publication_id(url: object) -> str | None:
+    """Extract the exact catalogue ID; never qualify another route's HTTP error."""
+    if not isinstance(url, str) or len(url) > 1024:
+        return None
+    try:
+        split = urlsplit(url)
+        query = parse_qs(split.query, keep_blank_values=True, max_num_fields=16)
+    except ValueError:
+        return None
+    if split.scheme != "https" or split.netloc != "catalog.lot-online.ru" or split.fragment:
+        return None
+    values = query.get("product_id", [])
+    if match := re.fullmatch(r"/lot/([1-9][0-9]{0,19})/?", split.path):
+        return match[1] if values in ([], [match[1]]) else None
+    if (split.path == "/index.php" and query.get("dispatch") == ["products.view"]
+            and len(values) == 1 and re.fullmatch(r"[1-9][0-9]{0,19}", values[0])):
+        return values[0]
+    return None
 
 
 def checked_primary_url(url: str) -> tuple[str, str] | None:

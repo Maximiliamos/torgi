@@ -454,7 +454,7 @@ def test_date_refresh_reports_all_nine_machine_readable_outcomes():
 
     assert DATE_REFRESH_OUTCOMES == (
         "submitted", "accepted", "completed", "no_date_found", "source_access_error",
-        "parser_error", "schema_mismatch", "detail_empty", "not_attempted",
+        "parser_error", "schema_mismatch", "detail_empty", "publication_unavailable", "not_attempted",
     )
     assert _date_refresh_error_outcome(
         RuntimeError("HTTP 403 provider refused access"),
@@ -800,3 +800,247 @@ def test_full_wave_reserves_capacity_for_closure_checks_and_gaps():
         db.commit()
         order = candidates(db, ids, "bidexpert.ru", now=now, include_complete=True)
         assert order == [rows[i].id for i in [2, 3, 4, 0, 5, 6, 1]]
+
+
+def test_local_card_identity_errors_do_not_spend_network_failure_budget():
+    factory = sessions()
+    with factory() as session:
+        for index in range(1, 5):
+            detail = make_lot(f"m-ets.ru:215033-{index}", "m-ets.ru")
+            detail.lot_url = detail.source_url = f"https://m-ets.ru/215033-{index if index==4 else 20}"
+            persist_lot(session, detail)
+        session.commit()
+    connector = FreshDetails(source="m-ets.ru")
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0,
+                                    include_unmapped=True)
+    specs = date_refresh_specs(factory, include_unmapped=True)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    source = result["sources"][0]
+    assert connector.calls == ["215033-4"]
+    assert source["outcomes"]["schema_mismatch"] == 3
+    assert source["outcomes"]["submitted"] == source["pages_scanned"] == 1
+    assert source["outcomes"]["completed"] == 1
+
+
+def test_later_access_failure_does_not_restore_a_fake_public_offer_clock():
+    from bankrotai.services.map_auction_dates import MAX_AGE
+    from bankrotai.services.source_auction_facts import TIMING_FORM_RECEIPT
+
+    factory = sessions()
+    mapped(factory, count=1)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        row.auction_at = datetime(2026, 12, 4, 9)
+        row.auction_type = None
+        detail = make_lot(row.external_id, row.source_system)
+        detail.auction_type = "Публичное предложение"
+        detail.auction_at = None
+        apply_dates(session, source_id=row.id, detail=detail,
+                    fetched_at=datetime.now(timezone.utc) - MAX_AGE - timedelta(hours=1))
+        raw = dict(row.raw_data)
+        # Reproduce an existing production observation created before this change.
+        del raw[TIMING_FORM_RECEIPT]
+        row.raw_data = raw
+        session.commit()
+    connector = FreshDetails(refuse=True)
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    asyncio.run(service.run(run, date_refresh_specs(factory)))
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        assert row.raw_data[RECEIPT]["status"] == "error"
+        assert row.raw_data[TIMING_FORM_RECEIPT]["observed_auction_type"] == "Публичное предложение"
+        assert row.auction_at == datetime(2026, 12, 4, 9)
+        assert source_auction_date(row, "auction_at") is None
+
+
+def test_date_refresh_rejects_bare_dates_but_keeps_explicit_midnight_and_offset():
+    factory = sessions()
+    mapped(factory, count=1)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        detail = make_lot(row.external_id, row.source_system)
+        detail.application_start_at = "2026-12-01"
+        detail.application_deadline = "15.12.2026 00:00:00"
+        detail.auction_at = "2026-12-16T19:00:11+05:00"
+        changes = apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
+        assert set(changes) == {"application_deadline", "auction_at"}
+        assert row.application_start_at is None
+        assert row.application_deadline == datetime(2026, 12, 15, 0)
+        assert row.auction_at == datetime(2026, 12, 16, 17, 0, 11)
+
+
+def test_slow_failed_attempt_cannot_overwrite_a_newer_successful_observation():
+    factory = sessions()
+    mapped(factory, count=1)
+
+    class DelayedFailure(FreshDetails):
+        async def fetch_lot(self, external):
+            with factory() as writer:
+                live = writer.scalar(select(SourceLot))
+                winner = make_lot(external, self.source)
+                winner.application_deadline = datetime(2026, 12, 15, 17)
+                apply_dates(writer, source_id=live.id, detail=winner,
+                            fetched_at=datetime.now(timezone.utc) + timedelta(seconds=1))
+                writer.commit()
+            raise ValueError("unrecognised date token")
+
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: DelayedFailure(), interval=0)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, date_refresh_specs(factory)))
+    assert result["sources"][0]["outcomes"]["parser_error"] == 1
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        assert row.raw_data[RECEIPT]["status"] == "completed"
+        assert row.application_deadline == datetime(2026, 12, 15, 17)
+
+
+def test_date_worker_uses_specific_timeline_adapter_with_exact_identity():
+    from bankrotai.services.map_auction_dates import fetch_dates
+
+    class Timeline(FreshDetails):
+        async def fetch_auction_dates(self, external):
+            return make_lot(external, self.source)
+
+        async def fetch_lot(self, external):
+            raise AssertionError("ordinary detail lacks the verified timeline")
+
+    row = SourceLot(source_system="aukcioncenter.ru", external_id="aukcioncenter.ru:103570806:1")
+    assert asyncio.run(fetch_dates(Timeline("aukcioncenter.ru"), row)).external_id == row.external_id
+    with pytest.raises(ValueError, match="exact publication"):
+        asyncio.run(fetch_dates(Timeline("nistp.ru"), row))
+
+
+def test_date_worker_retains_exact_bidexpert_gis_binding_but_not_conflicts():
+    from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_target
+
+    factory = sessions()
+    with factory() as session:
+        persist_lot(session, make_lot("bidexpert:11", "bidexpert.ru"))
+        row = session.scalar(select(SourceLot))
+        now = datetime.now(timezone.utc)
+        detail = make_lot(row.external_id, row.source_system)
+        detail.raw_data = {KEY: {
+            "bidexpert_id": row.external_id, "gis_id": "torgi_gov:21000000000000000000_1",
+        }}
+        row.notice_number = "22000000000000000000"
+        apply_dates(session, source_id=row.id, detail=detail, fetched_at=now)
+        assert bidexpert_target(row) is None
+        assert row.notice_number == "22000000000000000000"
+        row.notice_number = None
+        apply_dates(session, source_id=row.id, detail=detail, fetched_at=now + timedelta(seconds=1))
+        assert bidexpert_target(row) == "torgi_gov:21000000000000000000_1"
+        detail.raw_data["date_conflicts"] = ["auction_at"]
+        apply_dates(session, source_id=row.id, detail=detail, fetched_at=now + timedelta(seconds=2))
+        assert bidexpert_target(row) is None
+
+
+def test_exact_bidexpert_minimum_price_form_suppresses_legacy_auction_clock():
+    factory = sessions()
+    mapped(factory, count=1)
+    with factory() as session:
+        row = session.scalar(select(SourceLot))
+        row.auction_at = datetime(2026, 12, 4, 9)
+        detail = make_lot(row.external_id, row.source_system)
+        detail.auction_type = "Продажа по минимально допустимой цене"
+        detail.auction_at = None
+        apply_dates(session, source_id=row.id, detail=detail, fetched_at=datetime.now(timezone.utc))
+        assert source_auction_date(row, "auction_at") is None
+
+
+def test_zero_date_lane_does_not_starve_partial_or_closure_checks():
+    from bankrotai.services.map_auction_dates import MAX_AGE
+
+    factory = sessions()
+    mapped(factory, count=9)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows[:4]:
+            row.application_deadline = datetime(2026, 12, 31, 12)
+        for row in rows[7:]:
+            row.application_start_at = datetime(2026, 12, 24, 10)
+            row.application_deadline = datetime(2026, 12, 30, 12)
+            row.auction_at = datetime(2026, 12, 31, 12)
+        rows[4].raw_data = {RECEIPT: {
+            "version": 1, "checked_at_utc": (now - MAX_AGE / 2).isoformat(),
+            "source_system": rows[4].source_system, "external_id": rows[4].external_id,
+        }}
+        session.commit()
+        got = candidates(session, None, "bidexpert.ru", now=now, include_complete=True, prioritize_zero=True)
+        assert got[:4] == [rows[i].id for i in (5, 6, 0, 7)]
+        assert set(got) == {row.id for idx, row in enumerate(rows) if idx != 4}
+        assert len(got) == len(set(got)) == 8
+
+
+def test_individual_unavailable_cards_do_not_stop_the_source_or_archive_rows():
+    from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
+
+    factory = sessions()
+    mapped(factory, count=4)
+
+    class ExactMissing(FreshDetails):
+        async def fetch_lot(self, external):
+            if external.endswith((":0", ":1", ":2")):
+                self.calls.append(external)
+                raise ExactPublicationUnavailable(self.source, "http_404")
+            return await super().fetch_lot(external)
+
+    connector = ExactMissing()
+    service = MapAuctionDateRefresh(factory, connector_factory=lambda _: connector, interval=0,
+                                    refresh_closures=True)
+    specs = date_refresh_specs(factory)
+    run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    result = asyncio.run(service.run(run, specs))
+    assert len(connector.calls) == 4
+    stats = result["sources"][0]["outcomes"]
+    assert stats["publication_unavailable"] == 3 and stats["completed"] == 1
+    assert result["sources"][0]["items_failed"] == 0
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        assert all(not row.is_archived and row.auction_at is None for row in rows[:3])
+        assert all(row.raw_data[RECEIPT]["outcome"] == "publication_unavailable" for row in rows[:3])
+        assert rows[3].auction_at is not None
+
+
+def test_synthetic_large_zero_cohort_advances_across_bounded_waves(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.services import map_auction_dates as dates
+
+    now = datetime.now(timezone.utc)
+    clock = datetime(2026, 12, 31, 12)
+    # Older database IDs are partial rows. Previously they could exhaust
+    # every initial bounded wave before later completely empty publications.
+    rows = {}
+    empty_ids = set(range(1601, 2801))
+    for ident in range(1, 3801):
+        rows[ident] = {
+            "id": ident, "external_id": f"bidexpert:{ident}", "source_system": "bidexpert.ru",
+            "application_start_at": clock if ident > 2800 else None,
+            "application_deadline": None if ident in empty_ids else clock,
+            "auction_at": clock if ident > 2800 else None,
+            "auction_type": "Аукцион",
+            "raw_data": {},
+        }
+
+    def rows_for_test(*_args):
+        return [SimpleNamespace(_mapping=row, **row) for row in rows.values()]
+
+    monkeypatch.setattr(dates, "_candidate_rows", rows_for_test)
+    before = dates.candidates(None, None, "bidexpert.ru", now=now, include_complete=True)[:500]
+    assert not (set(before) & empty_ids)
+    attempted = set()
+    for _ in range(5):
+        wave = dates.candidates(None, None, "bidexpert.ru", now=now, include_complete=True,
+                                prioritize_zero=True)[:500]
+        assert len(wave) == 500 and not attempted.intersection(wave)
+        assert any(ident <= 1600 for ident in wave) and any(ident > 2800 for ident in wave)
+        attempted.update(wave)
+        for ident in wave:
+            row = rows[ident]
+            row["raw_data"] = {RECEIPT: {
+                "version": dates.VERSION, "checked_at_utc": now.isoformat(),
+                "source_system": row["source_system"], "external_id": row["external_id"],
+            }}
+    assert attempted >= empty_ids
