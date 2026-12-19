@@ -242,3 +242,80 @@ def test_legacy_exact_lot_does_not_make_date_only_or_conflicting_clocks_into_dat
     assert lot.application_start_at is None
     assert lot.application_deadline.isoformat() == "2026-12-09T15:00:00"
     assert lot.auction_at is None
+
+
+def _public_offer_1170000(status: str, *, extra_status: str = "") -> str:
+    # Source-shaped public fields from exact card 1170000, not a full-page dump.
+    return f"""
+    <fieldset><legend>Информация о публичном предложении №0101400</legend></fieldset>
+    <fieldset><legend>Информация о лоте №1</legend>
+     <table>
+      <tr><td>Наименование:</td><td>Земельный участок</td></tr>
+      <tr><td class="tdTitle">Статус:</td><td class="tdContent">{status}</td>
+          <td class="tdTitle">Дата завершения:</td><td class="tdContent">07.12.2026 14:30</td></tr>
+      {extra_status}
+      <tr><td>Начальная цена, руб.:</td><td>1 100 000,00</td></tr>
+     </table>
+    </fieldset>
+    <fieldset><legend>Интервалы снижения цены</legend><table>
+      <tr><th>Дата начала интервала</th><th>Дата начала приема заявок на интервале</th>
+          <th>Дата окончания приема заявок на интервале</th><th>Дата окончания интервала</th></tr>
+      <tr><td>26.10.2026 09:00</td><td>26.10.2026 09:00</td>
+          <td>19.12.2026 18:00</td><td>19.12.2026 18:00</td></tr>
+    </table></fieldset>
+    """
+
+
+@pytest.mark.parametrize(("status", "extra_status", "expected"), [
+    ("Окончен", "", "closed"),
+    ("Прием заявок окончен", "", "unknown"),
+    ("Окончен", "<tr><td>Статус:</td><td>Прием заявок</td></tr>", "unknown"),
+])
+def test_exact_public_offer_status_does_not_use_schedule_as_closure(status, extra_status, expected):
+    url = "https://bankrupt.centerr.ru/public/public-offers/lots/view/1170000/"
+    lot = parse_detail(_public_offer_1170000(status, extra_status=extra_status), detail_url=url)
+    assert lot.auction_status == expected
+    assert lot.application_start_at.isoformat() == "2026-10-26T09:00:00"
+    assert lot.application_deadline.isoformat() == "2026-12-19T18:00:00"
+    assert lot.auction_at is None
+
+
+def test_source_shaped_public_offer_date_refresh_and_closure_are_exact_and_audited(monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from bankrotai.connectors.etp_sources import SOURCE_CONNECTOR_TYPES
+    from bankrotai.db import ProcessedLot, SourceLot
+    from bankrotai.logic import persist_lot
+    from bankrotai.services.map_auction_dates import apply_dates, fetch_dates
+    from bankrotai.services.publication_closure import apply_observed_closure
+    from test_gis_batch_persistence import make_lot, sessions
+
+    url = "https://bankrupt.centerr.ru/public/public-offers/lots/view/1170000/"
+    source, external = "centerr.ru", "centerr.ru:public-offers-1170000"
+    initial = make_lot(external, source)
+    initial.lot_url = initial.source_url = url
+    initial.application_start_at = initial.application_deadline = initial.auction_at = None
+    initial.auction_status = "active"
+    conn = SOURCE_CONNECTOR_TYPES[source]()
+
+    def exact(method, requested, **kwargs):
+        assert method == "get" and requested == url and kwargs["allow_redirects"] is False
+        return SimpleNamespace(content=_public_offer_1170000("Окончен").encode())
+
+    monkeypatch.setattr(conn, "_read_request", exact)
+    with sessions()() as db:
+        persist_lot(db, initial)
+        db.flush()
+        row = db.scalar(select(SourceLot))
+        detail = asyncio.run(fetch_dates(conn, row))
+        now = datetime.now(timezone.utc)
+        assert set(apply_dates(db, source_id=row.id, detail=detail, fetched_at=now)) == {
+            "application_start_at", "application_deadline",
+        }
+        assert apply_observed_closure(db, source_id=row.id, detail=detail, fetched_at=now, run_id=None)
+        published = db.scalar(select(ProcessedLot))
+        assert not row.is_active and row.is_archived and published.is_archived
+        assert row.source_status == published.auction_status == "closed"
+        assert row.auction_at is None

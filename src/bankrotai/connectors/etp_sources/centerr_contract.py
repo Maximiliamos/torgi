@@ -81,6 +81,7 @@ class CenterRDetailFacts:
     lot_number: str
     title: str
     status_text: str
+    status_from_exact_lot: bool
     start_price: float | None
     current_price: float | None
     cadastral_number: str | None
@@ -330,6 +331,31 @@ def parse_catalogue_lots(html: str | bytes) -> list[CenterRCatalogueLot]:
     return result
 
 
+def _scoped_status(soup: BeautifulSoup, lot_number: str) -> tuple[bool, str]:
+    scopes = []
+    for legend in soup.select("fieldset > legend"):
+        number = re.fullmatch(r"Информация\s+о\s+лоте\s*№\s*(\d{1,5})",
+                              _clean(legend.get_text(" ", strip=True)), re.I)
+        if number is not None:
+            scopes.append((number.group(1), legend.parent))
+    if not scopes:
+        return False, ""
+    if len(scopes) != 1 or scopes[0][0] != lot_number or scopes[0][1] is None:
+        return True, ""
+    scope = scopes[0][1]
+    observed = set()
+    for label in scope.select("td, th"):
+        if (label.find_parent("fieldset") is not scope
+                or _clean(label.get_text(" ", strip=True)).rstrip(":").casefold() != "статус"):
+            continue
+        value = label.find_next_sibling(["td", "th"])
+        if value is not None:
+            text = _clean(value.get_text(" ", strip=True))
+            if text:
+                observed.add(text)
+    return True, next(iter(observed)) if len(observed) == 1 else ""
+
+
 def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFacts:
     sale_type, provider_lot_id, external_id = _identity_from_url(detail_url)
     soup = _parse_soup(html)
@@ -364,7 +390,9 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
         segment,
         re.I,
     )
-    status = _clean(status_match.group(1)) if status_match else ""
+    scoped_status, status = _scoped_status(soup, lot.group(1))
+    if not scoped_status and status_match:
+        status = _clean(status_match.group(1))
     cadastral = CADASTRE_RE.search(title)
     classifier = _efrsb_classifier(segment)
     start, end, auction, structured = lot_timing(soup, sale_type)
@@ -389,6 +417,7 @@ def parse_detail_facts(html: str | bytes, *, detail_url: str) -> CenterRDetailFa
         lot_number=lot.group(1),
         title=title,
         status_text=status,
+        status_from_exact_lot=scoped_status,
         start_price=_money_after(segment, r"Начальная\s+цена,?\s*руб\.?"),
         current_price=_money_after(segment, r"Текущая\s+цена,?\s*руб\.?"),
         cadastral_number=cadastral.group(1) if cadastral else None,
@@ -479,7 +508,11 @@ def parse_detail(
         area=facts.area,
         start_price=facts.start_price,
         current_price=facts.current_price,
-        auction_status=_status(facts.status_text),
+        # On an individual CenterR card the exact lot status cell uses
+        # "Окончен". A completion date/elapsed window is not closure evidence.
+        auction_status=("closed" if facts.status_from_exact_lot
+                        and facts.status_text.casefold().rstrip(".") == "окончен"
+                        else _status(facts.status_text)),
         lot_url=detail_url,
         source_url=detail_url,
         detail_level="detail",
