@@ -23,7 +23,9 @@ from bankrotai.services.geo_resilience import (
 _LOCK = threading.Lock()
 _next = 0.0
 _TYPES = {"PARCEL": 36368, "BUILDING": 36369, "FLAT": 37163}
-_UNIT = re.compile(r"(?<!\w)(?:квартира|кв\.?|помещение|пом\.?)\s*№?\s*(\d+[\w./-]*)", re.I)
+_UNIT = re.compile(r"(?<!\w)(квартира|кв\.?|помещение|пом\.?)\s*№?\s*(\d+[\w./-]*)", re.I)
+_HOUSE_HOMOGLYPHS = str.maketrans("abcexkmhopt", "авсехкмнорт")
+APPROXIMATE_POINT = "approximate_provider_point"
 
 
 def _get(path, params, *, retry_dns=True):
@@ -79,7 +81,16 @@ def _get(path, params, *, retry_dns=True):
 
 def _unit(text):
     match = _UNIT.search(text or "")
-    return match[1].casefold().rstrip(".") if match else ""
+    return match[2].casefold().translate(_HOUSE_HOMOGLYPHS).rstrip(".") if match else ""
+
+
+def _suggestion_query(address, city, street, house):
+    query = f"{city.capitalize()}, {street[1].capitalize()} {street[0]}, {house.upper()}"
+    unit = _UNIT.search(address)
+    if unit and _unit(address):
+        label = "кв." if unit[1].casefold().startswith("кв") else "пом."
+        query += f", {label} {_unit(address).upper()}"
+    return query
 
 
 def _matches(query, observed):
@@ -132,8 +143,8 @@ def lookup(cad, address, title):
         street = property_street(address)
         assert street is not None
         city = expected_locality_name(address)
-        house = property_number(address).translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
-        search = f"{city.capitalize()}, {street[1].capitalize()} {street[0]}, {house.upper()}"
+        house = property_number(address).translate(_HOUSE_HOMOGLYPHS)
+        search = _suggestion_query(address, city, street, house)
         for row in _get("tooltips", {"text": search}):
             if not isinstance(row, dict) or row.get("actual") is not True or row.get("type") != kind:
                 continue
@@ -156,6 +167,17 @@ def lookup(cad, address, title):
     raw_geometry = feature.get("geometry")
     if not isinstance(raw_geometry, dict) or raw_geometry.get("type") not in {"Point", "Polygon", "MultiPolygon"}:
         return None
+    options = props.get("options")
+    options = options if isinstance(options, dict) else {}
+    if raw_geometry["type"] == "Point" and any(
+        str(value).strip().casefold() in {"true", "1"} for value in
+        (feature.get("geocoderObject"), props.get("geocoderObject"), options.get("geocoderObject"))
+    ):
+        # An address-derived marker is not a registry-backed object location.
+        # Keep the identity but do not expose coordinates to the save path.
+        return CadastralObjectResult(query=address if kind else cad, cadastral_number=cad,
+            address=observed, object_type=info.get("Вид объекта недвижимости"), source="nspdmps",
+            confidence="none", error=APPROXIMATE_POINT, status="GEOCODING_FAILED", info=info)
     geometry = geometry_to_wgs84(raw_geometry)
     lat, lon = centroid_from_geometry(geometry)
     if lat is None or lon is None:
@@ -163,5 +185,6 @@ def lookup(cad, address, title):
     boundary = geometry if geometry and geometry.get("type") != "Point" else None
     return CadastralObjectResult(query=address if kind else cad, cadastral_number=cad,
         address=observed, object_type=info.get("Вид объекта недвижимости"), source="nspdmps",
-        lat=lat, lon=lon, confidence="high", geometry_json=boundary, has_boundary=bool(boundary),
+        lat=lat, lon=lon, confidence="high" if boundary else "medium", geometry_json=boundary,
+        has_boundary=bool(boundary),
         info=info, raw=feature)

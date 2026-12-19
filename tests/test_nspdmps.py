@@ -29,7 +29,9 @@ def test_select_exact_suggestion_then_confirm_feature():
     with patch.object(nspdmps, "_get", side_effect=[[bad, ROW], [feature()]]) as get:
         result = nspdmps.lookup(None, ADDRESS, "Помещение")
         assert result.source == "nspdmps" and result.cadastral_number == CAD
+        assert get.call_args_list[0].args == ("tooltips", {"text": "Псков, Советская улица, 29Д, пом. 1.1"})
         assert get.call_args_list[1].args == ("nspdCadNumData", {"cadNumber": CAD})
+        assert result.confidence == "medium" and not result.has_boundary
 
 
 @pytest.mark.parametrize("rows", [
@@ -118,3 +120,60 @@ def test_suggestion_schema_failure_does_not_disable_exact_lookup(monkeypatch):
         assert nspdmps.lookup(CAD, None, "").source == "nspdmps"
         gate.assert_called_with("nspdmps", external=True)
         success.assert_called_once_with("nspdmps")
+
+
+def test_apartment_query_keeps_its_label_and_number_without_a_house_only_retry():
+    apt = "город Псков, улица Советская, дом 29Д, квартира № 18A"
+    with patch.object(nspdmps, "_get", return_value=[]) as get:
+        assert nspdmps.lookup(None, apt, "Квартира") is None
+        get.assert_called_once_with("tooltips", {"text": "Псков, Советская улица, 29Д, кв. 18А"})
+
+
+def test_building_query_remains_unchanged():
+    address = "город Псков, улица Советская, дом 29Д"
+    with patch.object(nspdmps, "_get", return_value=[]) as get:
+        assert nspdmps.lookup(None, address, "Здание") is None
+        get.assert_called_once_with("tooltips", {"text": "Псков, Советская улица, 29Д"})
+
+
+@pytest.mark.parametrize("by_cadastral_number", [True, False])
+@pytest.mark.parametrize("marker_location,value", [("options", True), ("properties", "true"), ("root", 1)])
+def test_address_derived_point_is_not_returned_as_geo_evidence(by_cadastral_number, marker_location, value):
+    card = feature()
+    sections = {"options": card["properties"]["options"], "properties": card["properties"], "root": card}
+    sections[marker_location]["geocoderObject"] = value
+    payloads = [[card]] if by_cadastral_number else [[ROW], [card]]
+    with patch.object(nspdmps, "_get", side_effect=payloads):
+        got = nspdmps.lookup(CAD if by_cadastral_number else None, ADDRESS, "Помещение")
+    assert got and got.cadastral_number == CAD
+    assert (got.lat, got.lon, got.geometry_json, got.has_boundary) == (None, None, None, False)
+    assert got.confidence == "none" and got.error == nspdmps.APPROXIMATE_POINT
+
+
+def test_scheduled_resolver_does_not_save_marked_point_and_records_reason(monkeypatch):
+    monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "true")
+    card = feature()
+    card["properties"]["options"]["geocoderObject"] = True
+    with (
+        patch.object(geo.CADASTRAL_GEOCODER, "_search_nspd_geoportal", return_value=None),
+        patch.object(geo.CADASTRAL_GEOCODER, "search_by_address", return_value=None),
+        patch.object(nspdmps, "_get", side_effect=[[ROW], [card]]) as get,
+    ):
+        result = geo.resolve_lot_geo(address=ADDRESS, title="Помещение", region_code="60", bulk=True)
+    assert result and result.lat is None and result.lon is None
+    assert result.attempts[-1] == {
+        "source": "nspdmps", "valid": False, "reason": nspdmps.APPROXIMATE_POINT,
+    }
+    assert get.call_args_list[0].args[1]["text"].endswith("пом. 1.1")
+
+
+def test_exact_registry_polygon_keeps_high_confidence():
+    card = feature()
+    card["properties"]["category"] = 36368
+    card["geometry"] = {"type": "Polygon", "coordinates": [[
+        [28.33, 57.81], [28.34, 57.81], [28.34, 57.82], [28.33, 57.82], [28.33, 57.81],
+    ]]}
+    with patch.object(nspdmps, "_get", return_value=[card]):
+        result = nspdmps.lookup(CAD, None, None)
+    assert result and result.has_boundary and result.confidence == "high"
+    assert 28.33 < result.lon < 28.34 and 57.81 < result.lat < 57.82
