@@ -264,7 +264,7 @@ class BidExpertClient:
         numbers = extract_cadastral_numbers(scoped_text)
         # Never scan the whole page: footer/recommendation cards can contain
         # unrelated addresses and cadastral numbers.
-        address = extract_asset_property_address(
+        address: str | None = extract_asset_property_address(
             title=self._property_text(title), description=self._property_text(description),
             cadastral_number=numbers[0] if len(numbers) == 1 else None,
         ) or self._property_text(location)
