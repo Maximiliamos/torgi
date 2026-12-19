@@ -687,7 +687,8 @@ def test_nspd_404_is_query_miss_and_does_not_poison_following_queries(monkeypatc
         return SuccessResponse()
 
     monkeypatch.setattr("bankrotai.geo.require_provider", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("bankrotai.geo.record_provider_success", lambda *_args, **_kwargs: None)
+    answered = []
+    monkeypatch.setattr("bankrotai.geo.record_provider_success", lambda provider, **kw: answered.append(provider))
     monkeypatch.setattr(
         "bankrotai.geo.record_provider_failure",
         lambda _provider, category, **_kwargs: failures.append(category),
@@ -700,6 +701,7 @@ def test_nspd_404_is_query_miss_and_does_not_poison_following_queries(monkeypatc
     assert geocoder._search_nspd_geoportal(missing) is None
     assert geocoder._nspd_disabled_until == 0.0
     assert failures == []
+    assert answered == ["nspd"]
 
     result = geocoder._search_nspd_geoportal(valid)
 

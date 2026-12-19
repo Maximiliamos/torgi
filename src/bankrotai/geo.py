@@ -1055,7 +1055,11 @@ class CadastralGeocoder:
                     )
                     if status == 404:
                         # NSPD uses HTTP 404 for a query-scoped cadastral miss.
-                        # Do not poison the provider circuit for unrelated queries.
+                        # The provider answered. Break any streak of earlier
+                        # timeouts, without treating this object as geocoded.
+                        record_provider_success(
+                            "nspd", latency_ms=(time.monotonic() - attempt_started) * 1000,
+                        )
                         logger.info("NSPD returned no object for %s (HTTP 404)", query)
                         return None
                     category = classify_transport_exception(exc)
@@ -1084,7 +1088,7 @@ class CadastralGeocoder:
                         time.sleep(min(0.08, max(0.0, remaining - 1.1)))
                         continue
                     # A single slow parcel should not suppress the next five minutes of bulk work.
-                    if category != "dns_error" and (interactive or category != "read_timeout" or failure_state.circuit_open_until):
+                    if category != "dns_error" and (category != "read_timeout" or failure_state.circuit_open_until):
                         self._open_circuit("nspd")
                     logger.warning(
                         "NSPD request failed for %s; category=%s remaining=%.3fs: %s",
