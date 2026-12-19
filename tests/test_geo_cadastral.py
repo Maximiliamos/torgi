@@ -720,6 +720,8 @@ def test_bulk_nspd_timeout_uses_shared_failure_threshold(monkeypatch):
 
     calls = []
     def fail(*args, **kwargs):
+        from bankrotai.geo import get_settings
+        assert kwargs["timeout"][1] == min(get_settings().external_read_timeout, 6.0)
         calls.append(1)
         raise requests.ReadTimeout("slow parcel")
 
