@@ -269,3 +269,26 @@ def test_empty_gallery_can_be_repaired_from_verified_card():
     assert wave(factory, lot)["bidexpert_card_facts"]["bidexpert_gallery_v1"] == 1
     with factory() as db:
         assert trusted_preview_raw(db.scalar(select(SourceLot)))["image_urls"] == [IMAGE]
+
+
+def test_municipal_rent_terms_and_existing_rights_on_sale():
+    from bankrotai.services.bidexpert_sale import lease_offer
+    for offer in (
+        "Земельный участок в аренду",
+        "Земельный участок в арендуемое пользование",
+        "Извещение о возможности предоставления на праве аренды сроком на 20 лет",
+        "Начальная стоимость права аренды земельного участка составляет 12000 руб.",
+        "Земельный участок. Срок аренды участка 20 лет.",
+        "Помещение. Состояние объектов аренды – хорошее",
+        "Земельный участок для строительства в аренду сроком на 20 лет",
+        "Земельный участок, передаваемый в аренду в целях оказания услуг",
+    ):
+        assert lease_offer("Объект недвижимости", offer), offer
+    for sale in (
+        "Помещение передано в аренду сроком на 5 лет",
+        "Здание, участок под которым передан в аренду",
+        "Помещение, обременение права: аренда. Срок аренды 5 лет",
+        "Жилой дом, зарегистрирована аренда участка",
+        "Земля в собственность или в аренду",
+    ):
+        assert not lease_offer("Объект недвижимости", sale), sale
