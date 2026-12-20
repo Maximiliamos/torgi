@@ -179,3 +179,65 @@ def test_new_exact_gis_observation_replaces_old_conflict_but_shallow_list_cannot
         assert build_map_lot_detail(session, card.id)["auction_at"] is None
         _persist(session, _fetch(monkeypatch, native, expected), "legacy")
         assert build_map_lot_detail(session, card.id)["auction_at"] == "2027-01-14T09:00:00+03:00"
+
+
+@pytest.mark.parametrize("writer", ["legacy", "batch"])
+@pytest.mark.parametrize(
+    ("title", "description", "expected"),
+    [
+        (
+            "Нежилое помещение",
+            "Нежилое помещение, назначение - нежилое, местонахождение: "
+            "Ярославская обл., г. Ярославль, пр-д Мышкинский, д. 10, помещ. 72. "
+            "Собственник имущества - Организация.",
+            "Ярославская обл., г. Ярославль, пр-д Мышкинский, д. 10, помещ. 72",
+        ),
+        (
+            "Продажа земельного участка с описанием местоположения: Российская Федерация, "
+            "Ярославская область, городской округ город Ярославль, город Ярославль, улица Районная, за домом 16",
+            "Российская Федерация, Ярославская область, городской округ город Ярославль, "
+            "город Ярославль, улица Районная, за домом 16",
+            "Российская Федерация, Ярославская область, городской округ город Ярославль, "
+            "город Ярославль, улица Районная, за домом 16",
+        ),
+    ],
+)
+def test_exact_gis_assembles_gis_only_address_and_hydrates_map(
+    factory, monkeypatch, writer, title, description, expected,
+):
+    native = IDs[1]
+    old = _auction(native)
+    old.pop("address")
+    data = {**old, "lotName": title, "lotDescription": description}
+    with factory() as session:
+        card = _persist(session, _fetch(monkeypatch, native, old), writer)
+        assert card.address is None
+        card_id = card.id
+        _persist(session, _fetch(monkeypatch, native, data), writer)
+        session.expire_all()
+        result = build_map_lot_detail(session, card_id)
+        assert result["address"] == expected
+        assert result["auction_at"] == "2027-01-14T09:00:00+03:00"
+
+
+@pytest.mark.parametrize(
+    ("patch", "expected"),
+    [
+        ({"lotDescription": "Помещение (https://invest76.ru/real-estates/adres/)"}, None),
+        ({"recommendations": [{"lotDescription": "местонахождение: "
+                               "Ярославская обл., г. Ярославль, ул. Кирпичная, д. 9"}]}, None),
+        ({"lotDescription": "местонахождение: г. Москва, ул. Тверская, д. 9"}, None),
+        ({"lotDescription": "местонахождение: Ярославская обл., г. Ярославль, ул. Кирпичная, д. 9; "
+                            "местонахождение: Ярославская обл., г. Ярославль, ул. Кирпичная, д. 11"}, None),
+        ({"lotDescription": "местонахождение: Ярославская обл., г. Ярославль, ул. Кирпичная, д. 9",
+          "cadastralNumber": "76:23:010101:123, 76:23:010101:456"}, None),
+        ({"address": "Ярославская обл., г. Ярославль, ул. Кирпичная, д. 9. Ссылка на объект торгов https://invest76.ru/a/"},
+         "Ярославская обл., г. Ярославль, ул. Кирпичная, д. 9"),
+    ],
+)
+def test_gis_location_recovery_rejects_unsafely_scoped_address(monkeypatch, patch, expected):
+    native = IDs[0]
+    data = _auction(native)
+    data.pop("address")
+    data.update(patch)
+    assert _fetch(monkeypatch, native, data).address == expected

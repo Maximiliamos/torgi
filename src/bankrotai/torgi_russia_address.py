@@ -7,7 +7,7 @@ import re
 # property location (including in the same sentence or HTML text node).
 _LEGAL_TAIL = re.compile(
     r"(?:^|\s|[,.;:()])(?:"
-    r"в\s+залоге\b|(?:ипотека|арест|обременени\w*)\s*:|"
+    r"в\s+залоге\b|залог\s*(?=[:,;])|(?:ипотека|арест|обременени\w*)\s*:|"
     r"(?:является|предмет)\s+(?:предметом\s+)?залога\b|"
     r"заложен\w*\s+(?:в|у)\b|"
     r"зарегистрирован\w*\s*(?:лица\b|\d+|нет\b|:|граждан\w*\b)|"
@@ -16,7 +16,10 @@ _LEGAL_TAIL = re.compile(
     r"(?:собств(?:енник\w*)?|взыск(?:атель)?|залогодержатель|зарегистрированные лица)\s*[:.—–-]|"
     r"(?:сведения|информация)\s+(?:о\s+залоге|об\s+обременени\w*|о\s+собственник\w*|"
     r"о\s+зарегистрирован\w*)\b|"
-    r"дата\s+(?:окончания|начала|проведения|подведения|завершения)\b"
+    r"дата\s+(?:окончания|начала|проведения|подведения|завершения)\b|"
+    r"(?:общая|уточн[её]нная)\s+площадь\b|вид\s+(?:права|разреш[её]нного использования)\b|"
+    r"(?:в\s+составе|дополнительная\s+информация)\s*[:—–-]|"
+    r"дополнительная\s+информация\s+об\s+объектах\b"
     r")", re.I,
 )
 
@@ -59,7 +62,8 @@ def property_location(text: str) -> str | None:
     """Parse a single labelled property location, including unpunctuated Russian addresses."""
     value = " ".join((text or "").split())
     labels = list(re.finditer(
-        r"\b(?:по\s+адресу|адрес(?:\s+\(?местонахождени[ея]\)?)?|местоположение объекта)"
+        r"\b(?:по\s+адресу|адрес(?:\s+\(?местонахождени[ея]\)?)?|"
+        r"местонахождение|местоположение\s+объекта)"
         r"\s*(?:[:–—]\s*|(?=(?:г\.|город\s|с\.|п\.|деревня\s|пос[её]лок\s|[А-ЯЁ][а-яё-]+ая обл)))",
         value, re.I))
     if not labels:
@@ -96,6 +100,14 @@ def _candidate_address(value: str, label: re.Match[str], end: int) -> str | None
         r"начальная цена|обременени\w*|кадастров\w*|ознаком\w*|"
         r"адрес\s+(?:организатора|управляющего|осмотра)|организатор|управляющий|осмотр)\b",
         scoped_value, maxsplit=1, flags=re.I)[0].strip(" ,.;")
+    # Cadastral descriptions can explicitly locate a parcel relative to a
+    # survey landmark. Only the landmark inside its boundary is its address.
+    landmark = re.fullmatch(
+        r"местоположение установлено относительно ориентира,?\s+"
+        r"расположенного в границах (?:земельного )?участка[.,]\s+"
+        r"почтовый адрес ориентира\s*:\s*(.+)", tail, re.I)
+    if landmark:
+        tail = landmark[1]
     if not tail or len(tail) > 400 or _NON_ASSET.search(tail) or re.search(r"@|https?://", tail):
         return None
     if not re.search(r"[:–—]", label.group()):

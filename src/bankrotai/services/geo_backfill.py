@@ -415,6 +415,11 @@ def _cache_payload(value: CadastralObjectResult, *, observed_at: datetime) -> di
 
 
 def _cached_result(payload: dict[str, Any]) -> CadastralObjectResult:
+    if (payload.get("source") == "nspd" and payload.get("confidence") == "high"
+            and not (payload.get("has_boundary") is True and payload.get("geometry_json"))):
+        # Before the Point guard, high sometimes meant an address marker.
+        # The cache doesn't retain the original feature, so re-check it.
+        raise ValueError("unverified_legacy_nspd_point")
     allowed = set(CadastralObjectResult.__dataclass_fields__) - {"raw", "error"}
     return CadastralObjectResult(**{key: value for key, value in payload.items() if key in allowed})
 

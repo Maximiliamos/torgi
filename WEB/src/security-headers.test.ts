@@ -15,4 +15,13 @@ describe("production security headers", () => {
     );
     expect(headers).not.toMatch(/script-src[^;]*https:\/\/\*\.maps\.yandex\.net/);
   });
+  it("allows only scoped gallery paths on Torgi Russia and GIS Torgi", () => {
+    const headers = readFileSync(join(process.cwd(), "public", "_headers"), "utf8");
+    const imageSources = headers.match(/img-src ([^;]+);/)?.[1].split(/\s+/);
+
+    expect(imageSources).toContain("https://xn----etbpba5admdlad.xn--p1ai/pictures/");
+    expect(imageSources).toContain("https://torgi.gov.ru/new/image-preview/v1/");
+    expect(imageSources).not.toContain("https://xn----etbpba5admdlad.xn--p1ai");
+    expect(imageSources).not.toContain("https://torgi.gov.ru");
+  });
 });

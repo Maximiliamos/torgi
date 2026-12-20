@@ -9,6 +9,7 @@ from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.services.linked_timing import GIS, form_kind
 
 KEY = "bidexpert_gis_publication_v1"
+NAVIGATION_KEY = "bidexpert_gis_navigation_v1"
 _FIELDS = ("application_start_at", "application_deadline", "auction_at")
 _BID_ID = re.compile(r"bidexpert:[0-9]{1,20}")
 _GIS_ID = re.compile(r"torgi_gov:([0-9]{20})_([1-9][0-9]{0,5})")
@@ -84,6 +85,43 @@ def bidexpert_target(row) -> str | None:
     if notice and row.notice_number == notice:
         return raw[KEY]["gis_id"]
     return None
+
+
+def native_navigation_observation(raw: dict, external_id: str | None = None) -> tuple[bool, dict | None]:
+    """Read only the exact card's navigation reference, not its sale facts."""
+    if raw.get("source") != "bidexpert_detail_html" or raw.get("detail_enrichment_status") != "success":
+        return False, None
+    endpoint = raw.get("raw_endpoint")
+    match = re.fullmatch(r"https://bidexpert[.]ru/bids/lot/[?]n=([0-9]{1,20})", endpoint) if isinstance(endpoint, str) else None
+    if not match:
+        return False, None
+    exact_id = f"bidexpert:{match[1]}"
+    if external_id is not None and external_id != exact_id:
+        return False, None
+    target = f"torgi_gov:{raw.get('geo_gis_lot_id')}"
+    return True, ({"bidexpert_id": exact_id, "gis_id": target} if gis_identity(target) else None)
+
+
+def bidexpert_official_source_url(row) -> str | None:
+    """Expose the exact source reference without certifying a sale merge."""
+    if row.source_system != "bidexpert.ru" or not _BID_ID.fullmatch(row.external_id or ""):
+        return None
+    bid_url = f"https://bidexpert.ru/bids/lot/?n={row.external_id.split(':')[1]}"
+    if (row.source_url or row.lot_url) != bid_url:
+        return None
+    raw = _raw(row)
+    if NAVIGATION_KEY in raw:
+        nav = raw[NAVIGATION_KEY]
+    elif raw.get("source") == "bidexpert_detail_html":
+        # Compatibility for exact detail rows stored before navigation had
+        # its own typed receipt. Never use a catalogue or an attachment URL.
+        _, nav = native_navigation_observation(raw, row.external_id)
+    else:
+        nav = {"bidexpert_id": row.external_id, "gis_id": bidexpert_target(row)}
+    identity = gis_identity(nav.get("gis_id")) if isinstance(nav, dict) and nav.get("bidexpert_id") == row.external_id else None
+    if not identity:
+        return None
+    return f"https://torgi.gov.ru/new/public/lots/lot/{identity[0]}_{identity[1]}/(lotInfo:info)?fromRec=false"
 
 
 def _gis_schedule(gis) -> dict[str, datetime] | None:

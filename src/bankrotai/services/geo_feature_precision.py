@@ -53,6 +53,19 @@ def property_street(address: str | None) -> tuple[str,str] | None:
     return None
 
 
+def explicit_municipal_district(address: str | None) -> str:
+    """Extract the district from a canonical address component, not sale prose."""
+    kind = r"(?:муниципальный\s+(?:район|округ)|район|р-н)"
+    for part in re.split(r"[,;]|(?<=область)\.\s+", locality_context(address or ""), flags=re.I):
+        part = part.casefold().replace("ё", "е").strip()
+        match = re.fullmatch(r"([а-я-]+(?:\s+[а-я-]+){0,2})\s+" + kind, part)
+        if not match:
+            match = re.fullmatch(kind + r"\.?\s+([а-я-]+(?:\s+[а-я-]+){0,2})", part)
+        if match:
+            return " ".join(match[1].split())
+    return ""
+
+
 def address_precision_rejection(query: str | None, matched: str | None) -> str | None:
     expected = property_number(query)
     observed = property_number(matched)
@@ -177,6 +190,8 @@ def photon_result(feature, score, expected_house):
             or props.get("name"),
             props.get("street"),
             props.get("housenumber"),
+            *dict.fromkeys(props.get(key) for key in ("county", "municipality", "district")
+                           if isinstance(props.get(key), str) and explicit_municipal_district(props[key])),
             props.get("state"),
         )
         if value

@@ -231,6 +231,55 @@ def parse_torgi_gov_date(value: Any) -> datetime | None:
     return parsed.astimezone(ZoneInfo("Europe/Moscow")).replace(tzinfo=None) if parsed.tzinfo is not None else parsed
 
 
+# GIS publishes large asset descriptions in place of its structured address
+# field. Restrict these fallbacks to an explicitly identified single asset.
+_GIS_ASSET_LOCATION = re.compile(
+    r"(?<!\w)(?:местонахождение|с\s+описанием\s+местоположения)"
+    r"\s*[:–—]\s*",
+    re.I,
+)
+_GIS_NON_ADDRESS_TAIL = re.compile(
+    r"(?:[.,;]\s*|\s+)(?=(?:"
+    r"собственник(?:и)?\s+имущества\b|ссылка\s+на\s+(?:объект|инвестиционный)\b|"
+    r"в\s+составе\s*:|кадастров(?:ый|ые)\s+номер(?:а)?\s*[:–—])|"
+    r"\(?https?://)",
+    re.I,
+)
+_GIS_RELATIVE_HOUSE = re.compile(r"\b(?:за\s+домом|в\s+районе\s+дома)\s+\d+[а-яё]?(?!\w)", re.I)
+
+
+def gis_location_from_single_asset(
+    *, title: str, description: str, cadastral_number: str | None,
+) -> str | None:
+    """Recover a missing GIS address from a single asset's location label.
+
+    Do not turn links, town names, or seller/venue text into a property
+    address. A relative land landmark stays a relative landmark.
+    """
+    from bankrotai.regions import region_code_from_cadastral_number, region_code_from_text
+    from bankrotai.services.geo_feature_precision import expected_locality_name, property_number, property_street
+
+    cad_region = region_code_from_cadastral_number(cadastral_number)
+    if not cad_region:
+        return None
+    candidates: set[str] = set()
+    for text in (title, description):
+        labels = list(_GIS_ASSET_LOCATION.finditer(text))
+        if not labels:
+            continue
+        if len(labels) != 1:
+            return None
+        address = normalize_torgi_gov_property_address(
+            text[labels[0].end():], cadastral_number=cadastral_number,
+        )
+        if (not address or len(address) > 350 or region_code_from_text(address) != cad_region
+                or not expected_locality_name(address) or not property_street(address)
+                or not (property_number(address) or _GIS_RELATIVE_HOUSE.search(address))):
+            continue
+        candidates.add(address)
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def normalize_torgi_gov_property_address(address: str | None, *, cadastral_number: str | None) -> str | None:
     """Keep the specific property tail of a duplicated administrative address."""
     from bankrotai.extractors import strip_property_address_nonlocation_tail
@@ -238,6 +287,8 @@ def normalize_torgi_gov_property_address(address: str | None, *, cadastral_numbe
     from bankrotai.services.geo_feature_precision import expected_locality_name, property_number, property_street
 
     address = strip_property_address_nonlocation_tail(address)
+    if address:
+        address = _GIS_NON_ADDRESS_TAIL.split(address, maxsplit=1)[0].strip(" ,.;:-–—(") or None
     if not address or not cadastral_number:
         return address
     parts = re.split(r"\bРоссийская\s+Федерация\b", address, maxsplit=1, flags=re.I)

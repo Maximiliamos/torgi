@@ -18,6 +18,7 @@ from bankrotai.connectors.registry.captured_etp_api import parse_cdtrf_api_page
 from bankrotai.connectors.registry.cdtrf_public import parse_detail
 from bankrotai.domain import NormalizedLot
 from bankrotai.logic import classify_category
+from bankrotai.services.asset_category import explicit_nonproperty_category
 
 API = "https://torgi.cdtrf.ru/api/Trade/trades"
 BASE = "https://torgi.cdtrf.ru/trades/"
@@ -126,6 +127,8 @@ def fetch_verified_cdtrf_lot(trade_id: str, lot_id: str,
     property_right_kind = "property_right" if PROPERTY_RIGHT.search(evidence) else "ownership"
     if category_label and ("движим" in category_label.casefold()
                            and "недвижим" not in category_label.casefold()):
+        raise CdtrfCanaryError("CDTRF_CATEGORY_UNVERIFIED")
+    if explicit_nonproperty_category(property_description) == "commodity":
         raise CdtrfCanaryError("CDTRF_CATEGORY_UNVERIFIED")
     category = classify_category(title, f"{property_description} {category_label}")
     status = detail["source_status_code"]

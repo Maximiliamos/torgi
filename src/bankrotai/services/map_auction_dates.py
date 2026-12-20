@@ -614,8 +614,13 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
             "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
     if row.source_system == "bidexpert.ru":
-        from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_gis_notice
+        from bankrotai.services.bidexpert_gis_evidence import (
+            KEY, NAVIGATION_KEY, bidexpert_gis_notice, native_navigation_observation,
+        )
 
+        observed_link, navigation = native_navigation_observation(detail_raw, row.external_id)
+        if observed_link:
+            raw[NAVIGATION_KEY] = navigation
         # A normal date wave is often the first time we read the exact card.
         # Keep its scoped canonical GIS link for independent display-side
         # clock corroboration, without replacing an explicit notice number.
@@ -692,6 +697,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.refresh_geo_inputs = bool(refresh_geo_inputs)
         self.geo_inputs_filled = 0
         self.geo_field_counts: Counter = Counter()
+        self.bidexpert_card_facts: Counter = Counter()
         self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
         self.published_ids: list[int] | None = []
         self.more_sources: set[str] = set()
@@ -739,7 +745,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts),
             "restored_publications": self.restored_publications,
             "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled,
-            "geo_fields_filled": dict(self.geo_field_counts)}
+            "geo_fields_filled": dict(self.geo_field_counts),
+            "bidexpert_card_facts": dict(self.bidexpert_card_facts)}
 
     async def _refresh_source(self, run_id, spec):
         result = SourceSyncResult(source_system=spec.source_id, source_scope=self.scope)
@@ -810,10 +817,15 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 outcomes["accepted"] += 1
                 observed_fields = _parsed_detail_dates(detail)
                 restored = closed = False
+                card_facts = set()
                 geo_updated = 0
                 geo_fields: dict[str, int] = {}
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    if self.scheduled and self.refresh_closures and row.source_system == "bidexpert.ru":
+                        from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
+                        card_facts = apply_bidexpert_card_facts(
+                            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
                         status = status_observation(detail)
@@ -840,8 +852,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 self.restored_publications += restored
                 self.closed_publications += closed
                 self.geo_inputs_filled += geo_updated
+                self.bidexpert_card_facts.update(card_facts)
                 outcomes["completed" if observed_fields else "no_date_found"] += 1
-                changed = bool(changes or closed or geo_updated)
+                changed = bool(changes or closed or geo_updated or card_facts)
                 result.items_updated += changed
                 result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())

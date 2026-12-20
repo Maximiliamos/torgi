@@ -106,7 +106,8 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
     result = asyncio.run(service.run(run_id, specs))
     result["run_id"] = run_id
     continuation_delay = 30
-    if result.get("restored_publications") or result.get("closed_publications") or result.get("date_fields_updated") or result.get("geo_inputs_filled"):
+    if any(result.get(key) for key in ("restored_publications", "closed_publications",
+                                       "date_fields_updated", "geo_inputs_filled", "bidexpert_card_facts")):
         try:
             from redis import Redis
             with Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2) as client:

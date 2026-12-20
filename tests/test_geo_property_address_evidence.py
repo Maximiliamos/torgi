@@ -134,7 +134,7 @@ def test_cadastre_supplies_region_to_resolver_with_mocked_providers(monkeypatch)
             raise AssertionError("Cadastral region was not supplied")
         return CadastralObjectResult(
             query=address,
-            address="Прологи, участок 15, Ленинградская область",
+            address="Прологи, участок 15, Волосовский район, Ленинградская область",
             lat=59.0, lon=29.0,
             source="photon",
             confidence="high",
