@@ -1045,6 +1045,25 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   position:absolute; display:grid; place-items:center; width:48px; height:48px;
   background:#111827cc; color:white; border:1px solid #ffffff40; border-radius:50%;
 }
-.lotPhotoClose { top:16px; right:16px; }
+.mapPreviewMedia, .mapPreviewMedia *, .lotPhotoViewer, .lotPhotoViewer * {
+  -webkit-user-select:none;
+  user-select:none;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;
+}
+.lotPhotoClose { top:16px; right:16px; z-index:1; }
+.lotPhotoViewer .mapPreviewArrow {
+  top:0; transform:none; width:50%; height:100%; padding:0 10px;
+  border:0; border-radius:0; background:transparent; cursor:pointer;
+}
+.lotPhotoViewer .mapPreviewArrow--left { left:0; justify-items:start; }
+.lotPhotoViewer .mapPreviewArrow--right { right:0; justify-items:end; }
+.lotPhotoViewer .mapPreviewArrow svg {
+  box-sizing:border-box; width:48px; height:48px; padding:11px;
+  background:#111827cc; border:1px solid #ffffff40; border-radius:50%;
+}
+.lotPhotoViewer .mapPreviewArrow:hover { background:transparent; }
+.lotPhotoViewer .mapPreviewArrow:hover svg { background:#334155; }
+.lotPhotoViewer .mapPreviewCounter { pointer-events:none; }
 .lotPhotoViewer button:hover { background:#334155; }
 .lotPhotoViewer .mapPreviewCounter { right:50%; transform:translateX(50%); bottom:18px; font-size:14px; padding:6px 12px; }

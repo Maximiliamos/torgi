@@ -835,7 +835,7 @@ function LotPreview({
         {images.length ? (
           <button type="button" className="lotPhotoOpen" aria-label="Открыть фото на весь экран"
             onClick={() => viewer.current?.showModal()}>
-            <img src={images[imageIndex]} alt="Фотография лота" />
+            <img draggable={false} src={images[imageIndex]} alt="Фотография лота" />
           </button>
         ) : (
           <div className="mapPreviewPlaceholder">
@@ -877,7 +877,7 @@ function LotPreview({
             onClick={() => viewer.current?.close()}>
             <X size={26} />
           </button>
-          <img src={images[imageIndex]} alt="Увеличенная фотография лота" />
+          <img draggable={false} src={images[imageIndex]} alt="Увеличенная фотография лота" />
           {images.length > 1 && (
             <>
               <button className="mapPreviewArrow mapPreviewArrow--left" aria-label="Предыдущее фото" onClick={() => step(-1)}>
