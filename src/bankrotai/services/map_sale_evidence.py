@@ -83,7 +83,7 @@ def sale_evidence(lot, source):
     # These providers store the entire auction page, including neighbouring
     # lots, in the description. Use the individual structured lot instead.
     page_text = system in {"arbbitlot.ru", "etpu.ru", "centerr.ru"} and raw.get("individual_lot_identity_verified")
-    for text in (() if page_text else (source.title or "", source.description or "")):
+    for text in (source.title or "", "" if page_text else source.description or ""):
         for hit in re.finditer(r"(?<!\d)\d{1,2}:\d{1,2}:\d{4,10}:\d+(?!\d)", text):
             # Catalogue titles may be clipped in the middle of the last number.
             if hit.end() == len(text) and len(text) >= 500 and hit[0] not in assets:

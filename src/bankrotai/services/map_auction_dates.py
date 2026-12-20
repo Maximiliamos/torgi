@@ -36,6 +36,7 @@ from bankrotai.services.source_auction_facts import (
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
+from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
 from bankrotai.services.source_resilience import (
     SourceFailureClassification, classify_source_error, record_source_outcome,
     source_global_network_blocks, source_resilience_status,
@@ -238,10 +239,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     zero: set[int] = set()
     priority: list[tuple[datetime, int, int]] = []
     latest_catalogue = _latest_catalogue_start(session, source) if prioritize_review else None
-    unresolved_points: set[int] = set()
-    if prioritize_review and source == "bidexpert.ru":
-        from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
-        unresolved_points = coincident_bidexpert_rows(session)
+    unresolved_points = coincident_bidexpert_rows(session) if prioritize_review and source == "bidexpert.ru" else set()
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
         # its stored history, but do not let three such refusals stop valid lots.

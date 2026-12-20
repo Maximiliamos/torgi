@@ -51,7 +51,12 @@ export function compareSales(a: MapLot, b: MapLot): Relation {
   const samePrice = priced && Math.abs(Math.round(Number(x.price) * 100) - Math.round(Number(y.price) * 100)) <= (roundedCatalogue ? 50 : 1);
   const compatible = rights(a) === rights(b);
   const prefix = tokens(a.description).slice(0, 120);
-  const corresponding = sameDescription || sameTitle || (prefix.length === 120 && /\d/.test(prefix) && tokens(b.description).startsWith(prefix));
+  const heading = (lot: MapLot) => tokens(lot.title).replace(/^лот\s*№\s*\d+[,.: -]+/u, "").slice(0, 70);
+  const sharedHeading = heading(a).length === 70 && /\d/.test(heading(a)) && heading(a) === heading(b);
+  const corresponding = sameDescription || sameTitle || sharedHeading || (prefix.length === 120 && /\d/.test(prefix) && tokens(b.description).startsWith(prefix));
+  if (sameAsset && sameDescription && compatible && samePrice && days < 1 && a.source !== b.source) return "same-event";
+  if (sameDescription && sameAsset && x.auction && x.auction === y.auction && sameDeadline &&
+      a.source !== b.source && (a.etp_url === b.source_url && !!a.etp_url || b.etp_url === a.source_url && !!b.etp_url)) return "same-event";
   if (!x.deadline || !y.deadline) {
     return a.source !== b.source && sameAsset && sameDescription && samePrice && compatible ? "series" : "unknown";
   }
