@@ -822,6 +822,74 @@ function LotPreview({
       : [];
   const [imageIndex, setImageIndex] = React.useState(0);
   const viewer = React.useRef<HTMLDialogElement>(null);
+  const photo = React.useRef<HTMLImageElement>(null);
+  React.useEffect(() => {
+    const dialog = viewer.current;
+    const img = photo.current;
+    if (!dialog || !img) return;
+    let scale = 1, x = 0, y = 0;
+    let drag: { left: number; top: number; x: number; y: number } | null = null;
+    let moved = false;
+    function render() {
+      if (!img || !dialog) return;
+      const fit = Math.min(dialog.clientWidth / img.naturalWidth, dialog.clientHeight / img.naturalHeight);
+      const limitX = Math.max(0, (img.naturalWidth * fit * scale - dialog.clientWidth) / 2);
+      const limitY = Math.max(0, (img.naturalHeight * fit * scale - dialog.clientHeight) / 2);
+      x = Math.max(-limitX, Math.min(limitX, x));
+      y = Math.max(-limitY, Math.min(limitY, y));
+      img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    }
+    const reset = () => {
+      scale = 1;
+      x = y = 0;
+      drag = null;
+      img.style.transform = "";
+    };
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (!img.naturalWidth) return;
+      const delta = event.deltaY * (event.deltaMode ? 16 : 1);
+      const next = Math.min(6, Math.max(1, scale * Math.exp(-delta * 0.002)));
+      const ratio = next / scale;
+      x += (event.clientX - dialog.clientWidth / 2 - x) * (1 - ratio);
+      y += (event.clientY - dialog.clientHeight / 2 - y) * (1 - ratio);
+      scale = next;
+      render();
+    };
+    const down = (event: PointerEvent) => {
+      moved = false;
+      if (scale === 1 || event.button !== 0 || !(event.target instanceof Element)) return;
+      const target = event.target.closest(".mapPreviewArrow, img");
+      if (!target) return;
+      target.setPointerCapture(event.pointerId);
+      drag = { left: event.clientX, top: event.clientY, x, y };
+    };
+    const move = (event: PointerEvent) => {
+      if (!drag || !event.buttons) return;
+      const dx = event.clientX - drag.left, dy = event.clientY - drag.top;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      x = drag.x + dx;
+      y = drag.y + dy;
+      render();
+    };
+    const up = () => { drag = null; };
+    const click = (event: MouseEvent) => {
+      if (moved && event.detail) event.stopPropagation();
+      moved = false;
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    dialog.addEventListener("wheel", wheel, { passive: false, signal });
+    dialog.addEventListener("pointerdown", down, { signal });
+    dialog.addEventListener("pointermove", move, { signal });
+    dialog.addEventListener("pointerup", up, { signal });
+    dialog.addEventListener("pointercancel", up, { signal });
+    dialog.addEventListener("click", click, { capture: true, signal });
+    dialog.addEventListener("close", reset, { signal });
+    window.addEventListener("resize", reset, { signal });
+    return () => { controller.abort(); reset(); };
+  }, [lot.id, images[imageIndex]]);
   const step = (delta: number) =>
     setImageIndex((i) => (i + delta + images.length) % images.length);
   React.useEffect(() => setImageIndex(0), [lot.id]);
@@ -877,7 +945,7 @@ function LotPreview({
             onClick={() => viewer.current?.close()}>
             <X size={26} />
           </button>
-          <img draggable={false} src={images[imageIndex]} alt="Увеличенная фотография лота" />
+          <img ref={photo} draggable={false} src={images[imageIndex]} alt="Увеличенная фотография лота" />
           {images.length > 1 && (
             <>
               <button className="mapPreviewArrow mapPreviewArrow--left" aria-label="Предыдущее фото" onClick={() => step(-1)}>
