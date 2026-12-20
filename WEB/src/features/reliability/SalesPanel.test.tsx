@@ -67,3 +67,13 @@ it("filters completed scans without claiming missing-lot reconciliation", () => 
   expect(screen.queryByText("second.ru")).toBeNull();
   expect(screen.getByRole("cell", { name: "Обход без сверки" })).toBeTruthy();
 });
+
+it("marks stale counts separately from the latest catalogue run", () => {
+  const data = snapshot();
+  data.as_of = new Date(Date.now() - 700_000).toISOString();
+  data.items[0].trigger = "manual_full";
+  render(<SalesPanel snapshot={data} sources={[]} />);
+  expect(screen.getByText(/Срез продаж устарел/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Загрузка", pressed: false }));
+  expect(screen.getByText("Ручной полный")).toBeTruthy();
+});

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Building2, Download, Search } from "lucide-react";
 import type { ReliabilitySource, SaleCounts, SalesSnapshot } from "./api";
-import { moscowTimestamp } from "./format";
+import { moscowTimestamp, timestampEpoch } from "./format";
 import "./salesPanel.css";
 
 type Item = SalesSnapshot["items"][number];
@@ -16,7 +16,7 @@ const metrics: Array<[keyof SaleCounts, string]> = [
   ["date_unobserved", "При сверке найдены не все даты"],
   ["offer", "Публичные предложения"], ["inverted", "Обратный интервал"],
 ];
-const columns = [["source", "Площадка"], ["status", "Загрузка"], ["coverage", "Полнота прохода"], ...metrics, ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["rejected", "Отсеяно"], ["quarantined", "В карантине"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "coverage" | "rejected" | "quarantined" | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
+const columns = [["source", "Площадка"], ["status", "Загрузка"], ["run_at", "Старт сбора"], ["trigger", "Тип запуска"], ["coverage", "Полнота прохода"], ...metrics, ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["rejected", "Отсеяно"], ["quarantined", "В карантине"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "run_at" | "trigger" | "coverage" | "rejected" | "quarantined" | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
 type Key = typeof columns[number][0];
 const number = new Intl.NumberFormat("ru-RU");
 const labels: Record<string, string> = {
@@ -30,6 +30,12 @@ function value(row: Item, key: Key) {
   if (key === "coverage") return row.complete ? "Подтверждена" : row.status === "running" ? "Проверяется" : "Не подтверждена";
   if (key === "rejected" || key === "quarantined") return row[key] ?? null;
   if (key === "status") return labels[row.status] || "Нет данных";
+  if (key === "trigger") return row.trigger ? ({
+    scheduled_incr: "Плановый", scheduled_retry: "Повтор", scheduled_full: "Плановый полный",
+    scheduled_fast: "Плановый быстрый", manual_full: "Ручной полный", manual_fast: "Ручной быстрый",
+    manual_source_full: "По площадке · полный", manual_source_incr: "По площадке · обновление",
+  } as Record<string, string>)[row.trigger] || row.trigger : null;
+  if (key === "run_at") return row.run_at ? moscowTimestamp(row.run_at) : null;
   if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;
   if (key === "pages" || key === "added" || key === "source" || key === "errors" || key === "seen") return row[key];
   return row.counts?.[key] ?? null;
@@ -54,7 +60,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (section === "load") return !metrics.some(([metric]) => metric === key);
     if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "address_missing", "cadastre_missing"].includes(key);
     if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "date_conflict", "date_unobserved", "inverted"].includes(key);
-    return ["active", "status", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing"].includes(key);
+    return ["active", "status", "run_at", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing"].includes(key);
   });
   const registry = new Map(sources.map(s => [s.canonical_id, s]));
   const rows = snapshot.items.map(row => {
@@ -73,8 +79,8 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted || row.counts.date_conflict || row.counts.date_unobserved));
     return filter === "all" || Boolean(row.counts?.geo_missing);
   }).sort((a, b) => {
-    const x = sort.key === "last_complete" ? a.last_complete : value(a, sort.key);
-    const y = sort.key === "last_complete" ? b.last_complete : value(b, sort.key);
+    const x = sort.key === "last_complete" || sort.key === "run_at" ? a[sort.key] : value(a, sort.key);
+    const y = sort.key === "last_complete" || sort.key === "run_at" ? b[sort.key] : value(b, sort.key);
     if (x == null || y == null) return Number(x == null) - Number(y == null);
     return (sort.asc ? 1 : -1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ru"));
   });
@@ -84,7 +90,10 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <h2><Building2 size={19}/>Продажи недвижимости</h2>
       <button className="rel-action" type="button" disabled={!rows.length || !ready} onClick={() => download(rows)}><Download size={15}/>Скачать CSV</button>
     </div>
-    <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Загрузка {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
+    <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Последний запуск каталога {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
+    {snapshot.as_of && Date.now() - timestampEpoch(snapshot.as_of) > 600_000 &&
+      <p className="rel-textWarn" role="status">Срез продаж устарел. С момента расчёта прошло более 10 минут.</p>}
+    <p>Для каждой площадки показан её последний запуск каталога. Проверки отдельных карточек сюда не входят.</p>
     {snapshot.error ? <p role="alert">Не удалось обновить показатели. {snapshot.as_of ? "Показан предыдущий срез." : "Расчёт повторится автоматически."}</p>
       : snapshot.refreshing && <p role="status">Идёт фоновый расчёт. Показатели появятся автоматически.</p>}
     <div className="sales-switch" aria-label="Ход общероссийской загрузки" role="group">
