@@ -42,6 +42,7 @@ from bankrotai.services.geo_save_guard import (
 )
 from bankrotai.services.geo_resilience import (
     GeoProviderUnavailable,
+    is_strategy_retryable_failure as _is_strategy_retryable_failure,
     is_operational_category,
     network_health_snapshot,
     retry_delay_seconds,
@@ -67,11 +68,6 @@ _GEO_STRATEGY_SETTING_KEY = f"{_GEO_STRATEGY_SETTING_PREFIX}{_GEO_STRATEGY_VERSI
 _CFO_REGION_CODES = frozenset({
     "31", "32", "33", "36", "37", "40", "44", "46", "48",
     "50", "57", "62", "67", "68", "69", "71", "76", "77",
-})
-_RETRYABLE_STRATEGY_ERRORS = frozenset({
-    "Geocoding chain returned no result",
-    "No validated coordinates",
-    "No validated geocoding result",
 })
 
 _P9_CANARY_VERSION = "2026-10-05-address-cadastral-quality-v1"
@@ -107,42 +103,6 @@ def set_geocoding_paused(session: Any, paused: bool) -> bool:
         setting.value = "true" if paused else "false"
     session.flush()
     return paused
-
-
-def _is_strategy_retryable_failure(error_message: str | None) -> bool:
-    """Recognize persisted resolver misses without retrying operational errors."""
-    message = str(error_message or "").strip()
-    try:
-        payload = json.loads(message)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        # Before structured attempt history, these exact final messages were
-        # the resolver's persisted miss semantics. Do not substring-match
-        # arbitrary exception text such as connection or storage failures.
-        return message in _RETRYABLE_STRATEGY_ERRORS
-
-    if not isinstance(payload, dict):
-        return False
-    attempts = payload.get("attempts")
-    usable_attempts = (
-        [
-            attempt
-            for attempt in attempts
-            if isinstance(attempt, dict)
-            and any(attempt.get(field) is not None for field in ("source", "reason", "valid"))
-        ]
-        if isinstance(attempts, list)
-        else []
-    )
-    if usable_attempts:
-        return any(
-            attempt.get("valid") is False
-            and (
-                str(attempt.get("reason") or "") == "no_coordinates"
-                or str(attempt.get("reason") or "").endswith("_mismatch")
-            )
-            for attempt in usable_attempts
-        )
-    return str(payload.get("error") or "") in _RETRYABLE_STRATEGY_ERRORS
 
 
 def _refresh_failures_for_current_strategy(session: Any) -> int:

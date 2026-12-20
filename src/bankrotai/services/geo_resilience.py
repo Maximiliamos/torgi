@@ -453,3 +453,46 @@ def retry_delay_seconds(category: str, attempt: int) -> int | None:
         return validation_schedule[attempt - 1] if attempt <= len(validation_schedule) else None
     internal_schedule: tuple[int, ...] = (300, 1800, 7200)
     return internal_schedule[attempt - 1] if attempt <= len(internal_schedule) else None
+
+
+_RETRYABLE_STRATEGY_ERRORS = frozenset({
+    "Geocoding chain returned no result",
+    "No validated coordinates",
+    "No validated geocoding result",
+})
+
+
+def is_strategy_retryable_failure(error_message: str | None) -> bool:
+    """Recognize persisted resolver misses without retrying operational errors."""
+    message = str(error_message or "").strip()
+    try:
+        payload = json.loads(message)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        # Before structured attempt history, these exact final messages were
+        # the resolver's persisted miss semantics. Do not substring-match
+        # arbitrary exception text such as connection or storage failures.
+        return message in _RETRYABLE_STRATEGY_ERRORS
+
+    if not isinstance(payload, dict):
+        return False
+    attempts = payload.get("attempts")
+    usable_attempts = (
+        [
+            attempt
+            for attempt in attempts
+            if isinstance(attempt, dict)
+            and any(attempt.get(field) is not None for field in ("source", "reason", "valid"))
+        ]
+        if isinstance(attempts, list)
+        else []
+    )
+    if usable_attempts:
+        return any(
+            attempt.get("valid") is False
+            and (
+                str(attempt.get("reason") or "") == "no_coordinates"
+                or str(attempt.get("reason") or "").endswith("_mismatch")
+            )
+            for attempt in usable_attempts
+        )
+    return str(payload.get("error") or "") in _RETRYABLE_STRATEGY_ERRORS
