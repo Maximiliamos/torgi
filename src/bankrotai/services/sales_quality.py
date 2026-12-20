@@ -71,7 +71,7 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
                        and receipt.get("external_id") == row.external_id and receipt.get("bidexpert_facts_checked") is True
                        and receipt.get("outcome") in ("completed", "no_date_found"))
             counts["price_unchecked"] += not checked
-            counts["notice_zero"] += bool(checked and kind == "notice" and receipt.get("initial_price_state") == "zero")
+            counts["notice_zero"] += bool(checked and isinstance(receipt, dict) and kind == "notice" and receipt.get("initial_price_state") == "zero")
         if (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
                 and receipt.get("external_id") == row.external_id
                 and receipt.get("outcome") in ("completed", "no_date_found")):

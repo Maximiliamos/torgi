@@ -61,7 +61,7 @@ def _official_price(session, source, projection, detail):
     if (not peer or peer.external_id != target or peer.source_system != official.source_system
             or peer.start_price != official.start_price or not isinstance(original, dict)
             or original.get("typeTransaction") != "sale" or original.get("currency") not in (None, "RUB")
-            or not corroborated_gis_schedule(source, official, bid_projection=projection, gis_projection=peer)):
+            or not corroborated_gis_schedule(source, official, bid_projection=projection, gis_projection=peer, for_price=True)):
         return None
     from decimal import InvalidOperation
     try:
