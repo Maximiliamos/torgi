@@ -56,3 +56,20 @@ def test_ruson_does_not_promote_quoted_historical_prices():
         Начальная цена - 59 312 967,26 рублей.</td><td>53 381 670,53</td></tr></table>"""
     assert parse_listing_html(profile, html)[0].start_price == 53381670.53
     assert parse_listing_html(profile, html.replace("Начальная цена</th>", "Примечание</th>"))[0].start_price is None
+
+
+def test_preflight_recovers_transient_dns_and_timeout_only(monkeypatch):
+    from bankrotai.services import scheduled_source_preflight as check, source_resilience as health
+    monkeypatch.setattr(check.time, "sleep", lambda _: None)
+    dns = requests.ConnectionError("HTTPSConnectionPool(host='x', port=443): NameResolutionError: Failed to resolve")
+    assert health.classify_source_error(dns).http_status is None
+    probe = Mock(return_value={"success": True})
+    monkeypatch.setattr(health, "probe_source_endpoint", probe)
+    cdtrf = Mock(side_effect=[dns, {"success": True}])
+    monkeypatch.setattr(check, "_probe_cdtrf", cdtrf)
+    assert check._probe_one("cdtrf.ru")["success"]
+    assert cdtrf.call_count == 2
+    probe.side_effect = [{"success": False, "classification": {"category": "read_timeout"}}, {"success": True}]
+    assert check._probe_one("ausib.ru")["success"]
+    probe.side_effect = [{"success": False, "classification": {"category": "http_429"}}]
+    assert not check._probe_one("ausib.ru")["success"]
