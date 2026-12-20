@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from bankrotai.business_time import MOSCOW
 from bankrotai.services.bidexpert_gis_evidence import bidexpert_official_source_url
 from bankrotai.services.linked_timing import GIS
+from bankrotai.services.map_procedure import procedure
 
 
 def coincident_bidexpert_rows(session) -> set[int]:
@@ -63,10 +64,10 @@ def sale_evidence(lot, source):
     match = GIS.fullmatch(str(gis or ""))
     ref = "_".join(match.groups()) if match else None
     if system == "roseltorg.ru":
-        procedure = re.fullmatch(r"https://www\.roseltorg\.ru/procedure/(\d{20})/([1-9]\d*)/?",
+        ros_trade = re.fullmatch(r"https://www\.roseltorg\.ru/procedure/(\d{20})/([1-9]\d*)/?",
                                  source.source_url or "")
-        if procedure:
-            ref = "_".join(procedure.groups())
+        if ros_trade:
+            ref = "_".join(ros_trade.groups())
     if system == "torgi.gov.ru" and source.external_id != f"torgi_gov:{ref}":
         ref = None
     rad = None
@@ -83,13 +84,30 @@ def sale_evidence(lot, source):
     # These providers store the entire auction page, including neighbouring
     # lots, in the description. Use the individual structured lot instead.
     page_text = system in {"arbbitlot.ru", "etpu.ru", "centerr.ru"} and raw.get("individual_lot_identity_verified")
-    for text in (source.title or "", "" if page_text else source.description or ""):
+    if system == "centerr.ru" and raw.get("detail_identity_verified") is True:
+        # CenterR detail.description is the isolated property name, up to 5000 chars.
+        page_text = False
+    if system == "etpu.ru" and page_text and isinstance(raw.get("lot_cadastres"), list):
+        assets.update(v for v in raw["lot_cadastres"] if isinstance(v, str))
+    scoped = raw.get("cadastral_numbers")
+    trusted = (page_text is True and system == "arbbitlot.ru" and raw.get("lot_number")
+               and isinstance(scoped, list) and scoped and all(isinstance(v, str) and
+               re.fullmatch(r"\d{1,2}:\d{1,2}:\d{4,10}:\d+", v) for v in scoped)
+               and source.cadastral_number in scoped)
+    if trusted and isinstance(scoped, list):
+        # Even the heading can contain the first sibling's description.
+        assets = set(scoped)
+    for text in ("" if trusted else source.title or "", "" if page_text else source.description or ""):
         for hit in re.finditer(r"(?<!\d)\d{1,2}:\d{1,2}:\d{4,10}:\d+(?!\d)", text):
             # Catalogue titles may be clipped in the middle of the last number.
-            if hit.end() == len(text) and len(text) >= 500 and hit[0] not in assets:
+            if hit.end() == len(text) and len(text) >= 500 and not (
+                    system in {"cdtrf.ru", "centerr.ru"} and 500 < len(text) < 5000) and hit[0] not in assets:
                 continue
             assets.add(hit[0])
+    trade, number = procedure(source, raw)
     return {
+        "procedure": trade,
+        "lot_number": number,
         "assets": sorted(v for v in assets if v and re.fullmatch(r"\d{1,2}:\d{1,2}:\d{4,10}:\d+", v)),
         "gis": ref,
         "rad": rad_id[1] if rad_id else None,

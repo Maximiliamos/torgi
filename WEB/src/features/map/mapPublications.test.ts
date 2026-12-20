@@ -113,3 +113,14 @@ describe("sale history at a point", () => {
     expect(sameMapPublication(bid, gis)).toBe(true);
   });
 });
+
+it("requires the same assets, price and lot within a verified procedure", () => {
+  const evidence = { assets: ["76:23:010101:144018"], procedure: "mets:123", lot_number: "1",
+    price: "100000", deadline: "2027-01-21T10:00", auction: null, gis: null };
+  const a = lot(1, { source: "fedresurs.ru", title: "Здание", description: "Здание", sale_evidence: evidence, publication_identity_key: null });
+  const b = lot(2, { source: "m-ets.ru", title: "Лот", description: "Лот", sale_evidence: evidence, publication_identity_key: null });
+  expect(sameMapPublication(a, b)).toBe(true);
+  for (const change of [{ assets: ["76:23:010101:144019"] }, { lot_number: "2" }, { price: "90000" }, { procedure: "mets:124" }]) {
+    expect(sameMapPublication(a, { ...b, sale_evidence: { ...evidence, ...change } })).toBe(false);
+  }
+});
