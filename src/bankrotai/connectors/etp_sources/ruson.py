@@ -308,8 +308,10 @@ def parse_ruson_detail_fields(
     categories = _field(fields, "Категории лота") or ""
     status_text = _field(fields, "Статус торгов") or _status_phrase(text)
 
-    initial_raw = _field(fields, "Начальная цена")
-    if initial_raw is None:
+    # Historical amounts may appear inside the description of a later round.
+    # Only legacy cards without structured lot fields need the flat text parser.
+    initial_raw = fields.get(_key("Начальная цена"))
+    if initial_raw is None and not fields:
         initial_raw = _money_after_label(text, r"Начальн\w*\s+цен\w*")
     start_price = _parse_money(initial_raw)
 

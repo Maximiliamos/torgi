@@ -246,3 +246,15 @@ def test_ruson_unproven_detail_shell_fails_closed_instead_of_counting_as_verifie
             external_id="rus-on.ru:114013",
             detail_url="https://rus-on.ru/bankrot/lot_view.php?lot_nid=114013",
         )
+
+
+@pytest.mark.parametrize("price_row", ["", "<tr><td>Начальная цена</td><td></td></tr>"])
+def test_missing_price_does_not_inherit_historical_amount(price_row):
+    html = (FIXTURES / "ordinary_active.html").read_text(encoding="utf-8")
+    html = html.replace("Квартира, адрес:", "Начальная цена 69387000.00 руб. Квартира, адрес:")
+    html = html.replace("<tr><td>Начальная цена</td><td>7415000.00</td></tr>", price_row)
+    html = html.replace("Торги объявлены", "Торги приостановлены")
+    lot = parse_detail_html(html, detail_url="https://rus-on.ru/bankrot/lot_view.php?lot_nid=900001",
+                            external_id="rus-on.ru:900001")
+    assert lot.start_price is None
+    assert lot.auction_status == "paused"
