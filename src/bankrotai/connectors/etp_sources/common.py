@@ -467,6 +467,10 @@ def parse_listing_html(profile: EtpSourceProfile, html: str | bytes, *, page: in
         current_price = _current_money(context)
         if current_price is None:
             current_price = table_current
+        if profile.source_id == "rus-on.ru":
+            # The description can quote a previous sale's initial amount.
+            # Only compare named price columns with the individual detail.
+            price, current_price = table_initial, table_current
         # Sistematorg's table lists *trades*, not individual property lots.
         # A row with several distinct lot links is equally unsafe: row-level
         # price/status/cadastre may belong to another lot in the procedure.

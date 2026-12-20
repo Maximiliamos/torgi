@@ -46,3 +46,13 @@ def test_legacy_orphans_only(sessions):
         assert child.status == "failed" and child.finished_at == end
         assert other.status == "success"
 
+
+
+def test_ruson_does_not_promote_quoted_historical_prices():
+    from bankrotai.connectors.etp_sources.common import parse_listing_html
+    profile = connector_registry.create("rus-on.ru").profile
+    html = """<table><tr><th>Название</th><th>Начальная цена</th></tr>
+        <tr><td><a href="/bankrot/lot_view.php?lot_nid=123456">Земельный участок</a>
+        Начальная цена - 59 312 967,26 рублей.</td><td>53 381 670,53</td></tr></table>"""
+    assert parse_listing_html(profile, html)[0].start_price == 53381670.53
+    assert parse_listing_html(profile, html.replace("Начальная цена</th>", "Примечание</th>"))[0].start_price is None
