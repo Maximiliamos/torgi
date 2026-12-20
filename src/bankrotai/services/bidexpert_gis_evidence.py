@@ -179,7 +179,7 @@ def _gis_schedule(gis, *, for_price=False) -> dict[str, datetime] | None:
         literal = literals.get(field)
         if for_price and value is None and literal is None:
             checked = source_auction_date(gis, field)
-            if _exact_gis_price_clock(gis, raw, field, checked):
+            if isinstance(checked, datetime) and _exact_gis_price_clock(gis, raw, field, checked):
                 clock[field] = checked
                 continue
         if (not isinstance(value, datetime) or not isinstance(literal, str)
