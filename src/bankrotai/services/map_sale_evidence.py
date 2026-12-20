@@ -94,7 +94,7 @@ def sale_evidence(lot, source):
                and isinstance(scoped, list) and scoped and all(isinstance(v, str) and
                re.fullmatch(r"\d{1,2}:\d{1,2}:\d{4,10}:\d+", v) for v in scoped)
                and source.cadastral_number in scoped)
-    if trusted:
+    if trusted and isinstance(scoped, list):
         # Even the heading can contain the first sibling's description.
         assets = set(scoped)
     for text in ("" if trusted else source.title or "", "" if page_text else source.description or ""):
