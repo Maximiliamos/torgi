@@ -179,6 +179,9 @@ class NationwideIngestionService:
         )
         heartbeat_thread.start()
         try:
+            if len(specs) > self.max_concurrent_sources:
+                from bankrotai.services.scheduled_ingestion_modes import order_catalogues
+                specs = order_catalogues(self.session_factory, run_id, specs)
             payload = await self._run_active(run_id, specs)
         except Exception as exc:
             logger.exception("Nationwide synchronization %s failed before finalization", run_id)
@@ -191,9 +194,6 @@ class NationwideIngestionService:
         return payload
 
     async def _run_active(self, run_id: str, specs: tuple[SourceSyncSpec, ...]) -> dict[str, Any]:
-        if len(specs) > self.max_concurrent_sources:
-            from bankrotai.services.scheduled_ingestion_modes import order_catalogues
-            specs = order_catalogues(self.session_factory, run_id, specs)
         results = await run_bounded_sources(
             run_id,
             specs,
