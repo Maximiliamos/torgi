@@ -35,7 +35,7 @@ _PROVIDER_PREFIX = "bankrotai:geo:provider-health:"
 _GLOBAL_KEY = "bankrotai:geo:external-network"
 _SNAPSHOT_KEY = "bankrotai:geo:network-snapshot"
 
-EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "nspdmps_tooltips", "ik12", "nominatim", "probe:nspd", "probe:ik12", "probe:torgi"})
+EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "nspdmps_tooltips", "ik12", "nominatim", "reestr54", "probe:nspd", "probe:ik12", "probe:torgi"})
 LOCAL_PROVIDERS = frozenset({"photon"})
 _EXTERNAL_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "nspd": ("nspd", "probe:nspd"),

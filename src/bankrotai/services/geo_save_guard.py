@@ -13,6 +13,10 @@ def final_geo_result_allowed(lot, result):
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
+    if result.source == "reestr54" and (lot.current_geo_lat is not None or lot.current_geo_lon is not None):
+        # The pilot can fill gaps, not move an existing map point or override
+        # a hand-checked location during forced re-geocoding.
+        return False
     from bankrotai.geo import single_cadastral_identity, validate_geocoding_result
 
     if result.source == "photon_locality":

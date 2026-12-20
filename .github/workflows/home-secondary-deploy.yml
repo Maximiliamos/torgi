@@ -39,6 +39,8 @@ jobs:
       API_KEY: ${{ secrets.KOYEB_SERVICE_KEY }}
       SESSION_SECRET: ${{ secrets.AUTH_SESSION_SECRET }}
       FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT: ${{ vars.FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT }}
+      GEO_REESTR54_ENABLED: ${{ vars.GEO_REESTR54_ENABLED == 'true' && 'true' || 'false' }}
+      GEO_BULK_REESTR54_FALLBACK: ${{ vars.GEO_BULK_REESTR54_FALLBACK == 'true' && 'true' || 'false' }}
       MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
       MAP_S3_ENDPOINT: ${{ vars.REGRU_S3_ENDPOINT || 'https://s3.regru.cloud' }}
       MAP_S3_BUCKET: ${{ vars.REGRU_S3_BUCKET || 'sterdez-map' }}
@@ -559,6 +561,8 @@ jobs:
             'GEO_MAX_WORKERS=6'
             'GEO_NSPD_CONCURRENCY=2'
             'GEO_BULK_IK12_FALLBACK=false'
+            "GEO_REESTR54_ENABLED=$env:GEO_REESTR54_ENABLED"
+            "GEO_BULK_REESTR54_FALLBACK=$env:GEO_BULK_REESTR54_FALLBACK"
             'GEO_BULK_NSPDMPS_FALLBACK=true'
             'GEO_LOCATION_RECOVERY=true'
             'GEO_BULK_NOMINATIM_FALLBACK=false'
