@@ -33,6 +33,7 @@ from bankrotai.geo import (
     resolve_lot_geo,
     validate_geocoding_result,
 )
+from bankrotai.services.geo_wait_release import encode_operational_failure
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
 from bankrotai.services.geo_save_guard import (
@@ -41,6 +42,7 @@ from bankrotai.services.geo_save_guard import (
 )
 from bankrotai.services.geo_resilience import (
     GeoProviderUnavailable,
+    is_strategy_retryable_failure as _is_strategy_retryable_failure,
     is_operational_category,
     network_health_snapshot,
     retry_delay_seconds,
@@ -57,6 +59,8 @@ _SUCCESS_CACHE_DAYS = 30
 _GEOCODING_PAUSED_KEY = "geocoding_paused"
 _ETA_SAMPLE_BATCHES = 20
 _SAVE_CHUNK_SIZE = 100
+_NETWORK_RETRY_BATCH_CAP = 50
+_NETWORK_RETRY_BATCH_SHARE = 10  # reserve up to one tenth of a scheduled batch
 _CAMPAIGN_TASK_ID = re.compile(r"^(geo-\d{8}-\d{6})-")
 _GEO_STRATEGY_VERSION = "2026-12-15-nspd-room-photon-nspdmps-v2"
 _GEO_STRATEGY_SETTING_PREFIX = "geocoding_strategy_applied:"
@@ -64,11 +68,6 @@ _GEO_STRATEGY_SETTING_KEY = f"{_GEO_STRATEGY_SETTING_PREFIX}{_GEO_STRATEGY_VERSI
 _CFO_REGION_CODES = frozenset({
     "31", "32", "33", "36", "37", "40", "44", "46", "48",
     "50", "57", "62", "67", "68", "69", "71", "76", "77",
-})
-_RETRYABLE_STRATEGY_ERRORS = frozenset({
-    "Geocoding chain returned no result",
-    "No validated coordinates",
-    "No validated geocoding result",
 })
 
 _P9_CANARY_VERSION = "2026-10-05-address-cadastral-quality-v1"
@@ -104,42 +103,6 @@ def set_geocoding_paused(session: Any, paused: bool) -> bool:
         setting.value = "true" if paused else "false"
     session.flush()
     return paused
-
-
-def _is_strategy_retryable_failure(error_message: str | None) -> bool:
-    """Recognize persisted resolver misses without retrying operational errors."""
-    message = str(error_message or "").strip()
-    try:
-        payload = json.loads(message)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        # Before structured attempt history, these exact final messages were
-        # the resolver's persisted miss semantics. Do not substring-match
-        # arbitrary exception text such as connection or storage failures.
-        return message in _RETRYABLE_STRATEGY_ERRORS
-
-    if not isinstance(payload, dict):
-        return False
-    attempts = payload.get("attempts")
-    usable_attempts = (
-        [
-            attempt
-            for attempt in attempts
-            if isinstance(attempt, dict)
-            and any(attempt.get(field) is not None for field in ("source", "reason", "valid"))
-        ]
-        if isinstance(attempts, list)
-        else []
-    )
-    if usable_attempts:
-        return any(
-            attempt.get("valid") is False
-            and (
-                str(attempt.get("reason") or "") == "no_coordinates"
-                or str(attempt.get("reason") or "").endswith("_mismatch")
-            )
-            for attempt in usable_attempts
-        )
-    return str(payload.get("error") or "") in _RETRYABLE_STRATEGY_ERRORS
 
 
 def _refresh_failures_for_current_strategy(session: Any) -> int:
@@ -378,6 +341,7 @@ def _work_key(item: GeoWorkItem) -> str:
         "nspdmps": os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"},
         "photon_index_epoch": os.environ.get("GEO_PHOTON_INDEX_EPOCH") or "unversioned",
         "bulk_optional_providers": [settings.geo_bulk_ik12_fallback, settings.geo_bulk_nominatim_fallback],
+        **({"reestr54_nationwide": True} if settings.geo_reestr54_enabled and settings.geo_bulk_reestr54_fallback else {}),
         # Keep order and exact text: fallback candidates are derived from all
         # these fields, not just the first address suggestions.
         "cadastral_number": item.cadastral_number,
@@ -415,6 +379,11 @@ def _cache_payload(value: CadastralObjectResult, *, observed_at: datetime) -> di
 
 
 def _cached_result(payload: dict[str, Any]) -> CadastralObjectResult:
+    if (payload.get("source") == "nspd" and payload.get("confidence") == "high"
+            and not (payload.get("has_boundary") is True and payload.get("geometry_json"))):
+        # Before the Point guard, high sometimes meant an address marker.
+        # The cache doesn't retain the original feature, so re-check it.
+        raise ValueError("unverified_legacy_nspd_point")
     allowed = set(CadastralObjectResult.__dataclass_fields__) - {"raw", "error"}
     return CadastralObjectResult(**{key: value for key, value in payload.items() if key in allowed})
 
@@ -538,6 +507,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         "ik12": 0,
         "nspd": 0,
         "nspdmps": 0,
+        "reestr54": 0,
         "address": 0,
         "low_confidence": 0,
         "geocoding_failed": int(
@@ -552,6 +522,8 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
             if source == "nspd"
             else "nspdmps"
             if source == "nspdmps"
+            else "reestr54"
+            if source == "reestr54"
             else "address"
             if source in {"nominatim", "photon"}
             else None
@@ -985,7 +957,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         and_(GeoFailure.status.in_(_DEFERRED_STATUSES), ProcessedLot.geo_input_hash.is_(None)),
     ))
     (total, geocoded, terminal, deferred_no_match, deferred_validation, network_wait,
-     p7_held, eligible_now, waiting_for_retry, next_retry_at) = session.execute(
+     network_wait_due, p7_held, eligible_now, waiting_for_retry, next_retry_at) = session.execute(
         select(
             func.count(),
             func.count().filter(has_geo),
@@ -993,6 +965,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
             func.count().filter(pending, deferred, GeoFailure.status == "deferred_no_match"),
             func.count().filter(pending, deferred, GeoFailure.status == "deferred_validation"),
             func.count().filter(pending, GeoFailure.status == "network_wait"),
+            func.count().filter(eligible, GeoFailure.status == "network_wait"),
             func.count().filter(pending, future, GeoFailure.status == "p7_queued"),
             func.count().filter(eligible),
             func.count().filter(waiting),
@@ -1094,6 +1067,8 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         "deferred_validation": deferred_validation,
         "deferred_total": deferred,
         "network_wait": network_wait,
+        "network_wait_due": network_wait_due,
+        "network_wait_cooling_down": network_wait - network_wait_due,
         "p7_held": p7_held,
         "deferred_bad_input": deferred_bad_input,
         "drain_remaining": actionable_remaining + p7_held,
@@ -1225,7 +1200,7 @@ def _record_classified_failure(session: Any, lot_id: int, value: Any) -> str:
         delay = retry_delay_seconds(reason, operational_attempt) or 900
         payload["classification"] = "operational"
         payload["meta"] = {"operational_attempt_count": operational_attempt}
-        message = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))[:2000]
+        message = encode_operational_failure(payload)
         if existing is None:
             existing = GeoFailure(
                 lot_id=lot_id,
@@ -1433,46 +1408,61 @@ def _geocode_pending_lots_unlocked(
                     ),
                 ),
             )
-            .order_by(
-                case(
-                    (ProcessedLot.region_code.in_(_CFO_REGION_CODES), 0),
-                    else_=1,
-                ),
-                GeoFailure.id.is_(None).desc(),
-                ProcessedLot.needs_geo_check.desc(),
-                ProcessedLot.last_update.desc(), ProcessedLot.id,
-            )
         )
-        items: list[GeoWorkItem] = []
-        seen: set[int] = set()
-        offset = 0
-        while len(items) < batch_limit:
-            ids = session.scalars(ranked.offset(offset).limit(batch_limit)).all()
-            if not ids:
-                break
-            rows = session.execute(
-                select(
-                    ProcessedLot.id,
-                    ProcessedLot.cadastral_number,
-                    ProcessedLot.cadastral_numbers,
-                    ProcessedLot.address,
-                    ProcessedLot.title,
-                    ProcessedLot.description,
-                    ProcessedLot.region_name,
-                    ProcessedLot.region_code,
-                    ProcessedLot.source_system,
-                    ProcessedLot.external_id,
-                )
-                .where(ProcessedLot.id.in_(ids), geographic_source_identity_condition())
-            ).all()
-            by_id = {row.id: GeoWorkItem(*row) for row in rows}
-            items.extend(by_id[i] for i in ids if i in by_id and i not in seen)
-            seen.update(ids)
-            offset += len(ids)
-            if len(ids) < batch_limit:
-                break
-        items = items[:batch_limit]
+        ordinary_order = (
+            case((ProcessedLot.region_code.in_(_CFO_REGION_CODES), 0), else_=1),
+            GeoFailure.id.is_(None).desc(),
+            ProcessedLot.needs_geo_check.desc(),
+            ProcessedLot.last_update.desc(),
+            ProcessedLot.id,
+        )
+
+        def pick(query: Any, capacity: int) -> list[GeoWorkItem]:
+            selected: list[GeoWorkItem] = []
+            offset = 0
+            while len(selected) < capacity:
+                ids = session.scalars(query.offset(offset).limit(capacity)).all()
+                if not ids:
+                    break
+                rows = session.execute(
+                    select(
+                        ProcessedLot.id,
+                        ProcessedLot.cadastral_number,
+                        ProcessedLot.cadastral_numbers,
+                        ProcessedLot.address,
+                        ProcessedLot.title,
+                        ProcessedLot.description,
+                        ProcessedLot.region_name,
+                        ProcessedLot.region_code,
+                        ProcessedLot.source_system,
+                        ProcessedLot.external_id,
+                    )
+                    .where(ProcessedLot.id.in_(ids), geographic_source_identity_condition())
+                ).all()
+                by_id = {row.id: GeoWorkItem(*row) for row in rows}
+                selected.extend(by_id[i] for i in ids if i in by_id)
+                offset += len(ids)
+                if len(ids) < capacity:
+                    break
+            return selected[:capacity]
+
+        network_items: list[GeoWorkItem] = []
+        if not target_lot_ids and not re_geocode_existing:
+            # Fresh CFO rows used to outrank every due wait indefinitely. Give
+            # old waits a bounded lane, without touching future backoff, pause,
+            # source proofs, provider circuits, or explicitly selected replays.
+            retry_capacity = min(_NETWORK_RETRY_BATCH_CAP, max(1, batch_limit // _NETWORK_RETRY_BATCH_SHARE))
+            network_items = pick(
+                ranked.where(GeoFailure.status == "network_wait").order_by(
+                    GeoFailure.last_failed_at.asc(), ProcessedLot.id,
+                ),
+                retry_capacity,
+            )
+            ranked = ranked.where(or_(GeoFailure.id.is_(None), GeoFailure.status != "network_wait"))
+
+        items = network_items + pick(ranked.order_by(*ordinary_order), batch_limit - len(network_items))
     selection_duration_ms, resolve_started_at = round((time.monotonic() - started_at) * 1000), time.monotonic()
+    network_lot_ids = {item.lot_id for item in network_items}
     groups: dict[str, list[GeoWorkItem]] = {}
     for item in items:
         groups.setdefault(_work_key(item), []).append(item)
@@ -1480,6 +1470,8 @@ def _geocode_pending_lots_unlocked(
         "strategy_version": _GEO_STRATEGY_VERSION,
         "strategy_requeued": strategy_requeued,
         "queued": len(items),
+        "network_retry_selected": len(network_items),
+        "network_retry_geocoded": 0,
         "processed": 0,
         "geocoded": 0,
         "failed": 0,
@@ -1595,6 +1587,8 @@ def _geocode_pending_lots_unlocked(
         for lot_id, (success, label) in outcomes:
             if success:
                 geocoded += 1
+                if lot_id in network_lot_ids:
+                    result["network_retry_geocoded"] += 1
                 success_ids.setdefault(label, []).append(lot_id)
                 provider_counts[label] = provider_counts.get(label, 0) + 1
             else:

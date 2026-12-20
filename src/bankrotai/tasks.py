@@ -1019,6 +1019,15 @@ def probe_source_network_health_task() -> dict[str, Any]:
     return {"checked": len(due), "results": results}
 
 
+def _automatic_catalogue_pause_reason() -> str | None:
+    # Preserve the global hold. A separate discovery-only hold lets the
+    # trusted exact-card queue work without restarting scheduled scans.
+    for name in ("catalogue_paused", "catalogue_discovery_paused"):
+        if str(get_app_setting(name, "false")).strip().casefold() in {"1", "true", "yes", "on"}:
+            return name
+    return None
+
+
 @celery_app.task(
     bind=True,
     name="bankrotai.tasks.automatic_nationwide_lot_refresh_task",
@@ -1026,8 +1035,8 @@ def probe_source_network_health_task() -> dict[str, Any]:
     time_limit=_DURABLE_NATIONWIDE_HARD_TIME_LIMIT_SECONDS,
 )
 def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
-    if get_app_setting("catalogue_paused", "false") == "true":
-        return {"status": "skipped", "reason": "catalogue_paused", "mode": mode}
+    if reason := _automatic_catalogue_pause_reason():
+        return {"status": "skipped", "reason": reason, "mode": mode}
     if mode not in {"fast", "full", "incremental"}:
         raise ValueError(f"Unsupported automatic nationwide sync mode: {mode}")
     if mode == "fast":
@@ -1088,8 +1097,8 @@ def refresh_map_auction_dates_task(self, sources: list[str] | None = None,
 )
 def automatic_nationwide_source_retry_task(self, source_system: str, source_mode: str) -> dict[str, Any]:
     """Bound a retry of one failed source without re-running successful peers."""
-    if get_app_setting("catalogue_paused", "false") == "true":
-        return {"status": "skipped", "reason": "catalogue_paused", "source_system": source_system}
+    if reason := _automatic_catalogue_pause_reason():
+        return {"status": "skipped", "reason": reason, "source_system": source_system}
     if _source_is_paused(source_system):
         return {"status": "skipped", "reason": "source_paused", "source_system": source_system}
     if _global_source_network_blocked():

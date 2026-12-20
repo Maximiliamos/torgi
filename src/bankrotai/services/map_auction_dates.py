@@ -1,8 +1,7 @@
-"""Bulk date refresh of exact publications already present in the map.
+"""Recheck exact stored publications using the normal ingestion lease and journal.
 
-Uses the ordinary ingestion lease/progress journal, but writes dates only. A
-failed catalogue cannot prevent checking existing exact public detail pages.
-No inventory reconciliation, GEO edits, price edits or old-proof restoration.
+Scheduled waves may repair dates, verified status and missing GEO inputs.
+Catalogue absence is a reason to check a card, never evidence of closure.
 """
 from __future__ import annotations
 
@@ -24,6 +23,7 @@ from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
+from bankrotai.extractors import extract_cadastral_numbers
 from bankrotai.logic import log_action
 from bankrotai.services.fedresurs_access import automatic_access_error
 from bankrotai.services.fedresurs_request_budget import retry_after_seconds
@@ -44,6 +44,8 @@ from bankrotai.services.source_resilience import (
 VERSION = 1
 RECEIPT = "map_auction_dates_refresh"
 MAX_AGE = timedelta(hours=12)
+STALE_CATALOGUE_AGE = timedelta(days=30)
+CATALOGUE_TRIGGERS = ("scheduled_incr", "scheduled_full", "manual_full")
 DATE_REFRESH_OUTCOMES = (
     "submitted", "accepted", "completed", "no_date_found", "source_access_error",
     "parser_error", "schema_mismatch", "detail_empty", "publication_unavailable", "not_attempted",
@@ -160,14 +162,64 @@ def _candidate_rows(session, published_ids, source):
     for offset in range(0, len(ids), _DATE_BATCH):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
-                       SourceLot.auction_type, SourceLot.raw_data).where(
+                       SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
+                       SourceLot.address, SourceLot.cadastral_number).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
         yield from session.execute(query)
 
 
+def _latest_catalogue_start(session, source: str) -> datetime | None:
+    step = LotSyncSourceRun
+    stamp = session.scalar(select(func.max(step.started_at)).join(
+        LotSyncRun, LotSyncRun.id == step.sync_run_id
+    ).where(step.source_system == source, step.pages_scanned > 0, step.finished_at.is_not(None),
+            LotSyncRun.trigger_type.in_(CATALOGUE_TRIGGERS)))
+    return stamp.replace(tzinfo=timezone.utc) if stamp and stamp.tzinfo is None else stamp
+
+
+def _properties_observed(detail) -> tuple[bool, list[str]]:
+    raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
+    numbers_raw = raw.get("cadastral_numbers") or []
+    if not isinstance(numbers_raw, (list, tuple)):
+        numbers_raw = [numbers_raw]
+    numbers = extract_cadastral_numbers("; ".join(str(x) for x in [detail.cadastral_number, *numbers_raw] if x))
+    return bool((detail.address or "").strip()), numbers
+
+
+def _review_priority(item, now, latest_catalogue) -> int | None:
+    seen = item.last_seen_at
+    if seen and seen.tzinfo is None:
+        seen = seen.replace(tzinfo=timezone.utc)
+    if seen and (seen <= now - STALE_CATALOGUE_AGE or (latest_catalogue and seen < latest_catalogue)):
+        return 0
+    start = source_auction_date(item, "application_start_at")
+    deadline = source_auction_date(item, "application_deadline")
+    if (start and deadline and start > deadline) or item.raw_data.get("date_conflicts"):
+        return 1
+    if not (item.address or "").strip() or not (item.cadastral_number or "").strip():
+        return 2
+    return None
+
+
+def _interleave_reviews(ordinary: list[int], priority: list[tuple[datetime, int, int]]) -> list[int]:
+    """Reserve every fourth slot for suspicious cards without starving ordinary gaps."""
+    if not priority:
+        return ordinary
+    reviews = deque(entry[-1] for entry in sorted(priority))
+    special = set(reviews)
+    regular = deque(row_id for row_id in ordinary if row_id not in special)
+    result: list[int] = []
+    while reviews or regular:
+        if reviews:
+            result.append(reviews.popleft())
+        for _ in range(min(3, len(regular))):
+            result.append(regular.popleft())
+    return result
+
+
 def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
-               include_complete=False, prioritize_zero=False) -> list[int]:
+               include_complete=False, prioritize_zero=False, prioritize_review=False) -> list[int]:
     if published_ids == []:
         return []
     from bankrotai.services.individual_lot_identity import unscoped_procedure_identity
@@ -176,6 +228,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     result: list[tuple[datetime, int, int]] = []
     overdue: set[int] = set()
     zero: set[int] = set()
+    priority: list[tuple[datetime, int, int]] = []
+    latest_catalogue = _latest_catalogue_start(session, source) if prioritize_review else None
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
         # its stored history, but do not let three such refusals stop valid lots.
@@ -195,6 +249,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
+        if prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None:
+            priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)
         core_missing = needs_date_refresh(item)
@@ -238,17 +294,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                     scheduled.append(lane.popleft())
             if closures:
                 scheduled.append(closures.popleft())
-        return scheduled
+        return _interleave_reviews(scheduled, priority)
     if not include_complete or not complete:
-        return [entry[2] for entry in ordered]
+        return _interleave_reviews([entry[2] for entry in ordered], priority)
     if not gaps:
-        return [entry[2] for entry in complete]
+        return _interleave_reviews([entry[2] for entry in complete], priority)
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
         if i < len(complete):
             output.append(complete[i][2])
-    return output
+    return _interleave_reviews(output, priority)
 
 
 def catalogue_on_hold(session) -> bool:
@@ -283,8 +339,8 @@ def source_access_error(session, source: str) -> str | None:
 def _template(row: SourceLot) -> NormalizedLot:
     return NormalizedLot(external_id=row.external_id, source=row.source_system, source_system=row.source_system,
         title=row.title or "", description=row.description or "", category=row.category or "other",
-        region_slug=row.region_code, region_name=row.region_name, address=row.address,
-        cadastral_number=row.cadastral_number, vin=None, area=None, start_price=None, current_price=None,
+        region_slug=row.region_code, region_name=row.region_name, address=None,
+        cadastral_number=None, vin=None, area=None, start_price=None, current_price=None,
         auction_status="unknown", lot_url=row.lot_url, source_url=row.source_url,
         detail_level="search", raw_data={})
 
@@ -343,11 +399,22 @@ class StoredPublicationIdentityError(ValueError):
     """The local identity is insufficient to submit a first-party request."""
 
 
+def _date_conflicts(detail: NormalizedLot) -> set[str]:
+    raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
+    conflicts = raw.get("date_conflicts")
+    if not isinstance(conflicts, (list, tuple)):
+        return set()
+    return {value for value in conflicts if isinstance(value, str) and value in AUCTION_DATE_FIELDS}
+
+
 def _parsed_detail_dates(detail: NormalizedLot) -> dict[str, datetime]:
     # Connector objects normally carry datetime; reject unclocked strings
     # here rather than letting the general time formatter invent midnight.
     observed = {}
+    conflicts = _date_conflicts(detail)
     for field in AUCTION_DATE_FIELDS:
+        if field in conflicts:
+            continue
         value = getattr(detail, field)
         if isinstance(value, str):
             value = value.strip()
@@ -547,8 +614,13 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "detail_identity_verified", "detail_external_id", "detail_enrichment_version",
             "torgi_russia_url", "gis_torgi_url", "etp_url", "date_conflicts")}
     if row.source_system == "bidexpert.ru":
-        from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_gis_notice
+        from bankrotai.services.bidexpert_gis_evidence import (
+            KEY, NAVIGATION_KEY, bidexpert_gis_notice, native_navigation_observation,
+        )
 
+        observed_link, navigation = native_navigation_observation(detail_raw, row.external_id)
+        if observed_link:
+            raw[NAVIGATION_KEY] = navigation
         # A normal date wave is often the first time we read the exact card.
         # Keep its scoped canonical GIS link for independent display-side
         # clock corroboration, without replacing an explicit notice number.
@@ -567,10 +639,18 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         raw[GIS_TIMING_KEY] = gis_receipt
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
+    conflicts = _date_conflicts(detail)
+    not_applicable = {"auction_at"} if not evidence["auction_at_applicable"] and "auction_at" not in conflicts else set()
+    property_address, property_numbers = _properties_observed(detail)
     raw[RECEIPT] = {
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
         "status": outcome, "outcome": outcome, "outcome_version": 1,
         "observed_fields": sorted(observed), "sha256": digest,
+        "unobserved_date_fields": sorted(set(AUCTION_DATE_FIELDS) - set(observed) - not_applicable - set(conflicts)),
+        "not_applicable_date_fields": sorted(not_applicable), "conflicting_date_fields": sorted(conflicts),
+        "property_fields_observed": [field for field, present in (
+            ("address", property_address), ("cadastral_number", bool(property_numbers)),
+        ) if present],
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": evidence["auction_at_applicable"],
         "source_system": row.source_system, "external_id": row.external_id,
@@ -616,6 +696,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.closed_publications = self.restored_publications = 0
         self.refresh_geo_inputs = bool(refresh_geo_inputs)
         self.geo_inputs_filled = 0
+        self.geo_field_counts: Counter = Counter()
+        self.bidexpert_card_facts: Counter = Counter()
         self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
         self.published_ids: list[int] | None = []
         self.more_sources: set[str] = set()
@@ -662,7 +744,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             "profile": {}, "more_sources": sorted(self.more_sources), "failed_sources": failed,
             "incomplete_sources": incomplete, "date_fields_updated": dict(self.field_counts),
             "restored_publications": self.restored_publications,
-            "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled}
+            "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled,
+            "geo_fields_filled": dict(self.geo_field_counts),
+            "bidexpert_card_facts": dict(self.bidexpert_card_facts)}
 
     async def _refresh_source(self, run_id, spec):
         result = SourceSyncResult(source_system=spec.source_id, source_scope=self.scope)
@@ -676,7 +760,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 ).order_by(SourceLot.id)).all()
             else:
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
-                                 prioritize_zero=spec.source_id != "tbankrot.ru")
+                                 prioritize_zero=spec.source_id != "tbankrot.ru",
+                                 prioritize_review=self.scheduled and self.refresh_closures)
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -732,9 +817,15 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 outcomes["accepted"] += 1
                 observed_fields = _parsed_detail_dates(detail)
                 restored = closed = False
+                card_facts = set()
                 geo_updated = 0
+                geo_fields: dict[str, int] = {}
                 with self.session_factory() as session:
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    if self.scheduled and self.refresh_closures and row.source_system == "bidexpert.ru":
+                        from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
+                        card_facts = apply_bidexpert_card_facts(
+                            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
                         status = status_observation(detail)
@@ -754,12 +845,16 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         repair = repair_source_details_for_geo(
                             session, details=[(row.processed_lot_id, detail)], apply=True)
                         geo_updated = repair["updated"]
+                        geo_fields = {k: repair[k] for k in ("addresses_filled", "cadastres_filled", "geo_requeued")
+                                      if repair[k]}
                     session.commit()
+                self.geo_field_counts.update(geo_fields)
                 self.restored_publications += restored
                 self.closed_publications += closed
                 self.geo_inputs_filled += geo_updated
+                self.bidexpert_card_facts.update(card_facts)
                 outcomes["completed" if observed_fields else "no_date_found"] += 1
-                changed = bool(changes or closed or geo_updated)
+                changed = bool(changes or closed or geo_updated or card_facts)
                 result.items_updated += changed
                 result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())

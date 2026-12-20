@@ -82,6 +82,14 @@ def parse_profit(profile, content, url, external_id):
     title = fields.get("Наименование лота", "")
     kind = fields.get("Тип имущества", "")
     status = _status("Статус торгов по лоту " + fields.get("Статус торгов по лоту", ""))
+    native_status = fields.get("Статус торгов по лоту", "").casefold().replace("ё", "е")
+    if native_status == "торги по лоту отменены":
+        status = "closed"
+    elif status == "unknown":
+        now = datetime.now(MOSCOW).replace(tzinfo=None)
+        if ((offer and native_status == "ожидание начала следующего шага" and deadline > now)
+                or (not offer and native_status == "прием заявок окончен" and auction and auction > now)):
+            status = "scheduled"
     if not title or status == "unknown":
         raise SourceSchemaError("Unverified Profit subject or status")
     conflict = bool(auction and auction < deadline)

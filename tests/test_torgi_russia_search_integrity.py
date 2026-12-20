@@ -455,3 +455,30 @@ def test_exact_property_region_conflict_is_quarantined_without_shallow_write(mon
     assert without_failed_etp_details([lot], "torgi-russia.ru") == [lot]
     lot.raw_data["detail_enrichment_quarantined"] = True
     assert without_failed_etp_details([lot], "torgi-russia.ru") == []
+
+
+def test_moving_region_is_replayed_once_then_other_regions_continue_without_certification():
+    from bankrotai.services.sale_evidence import Walk
+
+    connector = TorgiRussiaConnector()
+    connector._region_ids = [1, 2]
+    pages = iter([([1, 2], 3, True), ([3, 4], 4, False),
+                  ([1, 2], 4, True), ([3, 4, 5], 5, False), ([6], 1, False)])
+
+    class MovingClient:
+        def search_lots(self, filters):
+            ids, total, more = next(pages)
+            return ([SimpleNamespace(external_id=f"torgi-russia:{i}", source_system="torgi-russia.ru",
+                                     title="Property") for i in ids],
+                    {"catalogue_ids": ids, "total": total, "has_more": more})
+
+    connector.client = MovingClient()
+    walk = Walk("torgi-russia.ru")
+    cursor = None
+    for expected in ["region:0:2", "region:0:1:retry", "region:0:2:retry", "region:1:1", None]:
+        result = asyncio.run(connector.search({}, cursor))
+        evidence = walk.page(cursor, result)
+        if expected in {"region:0:1:retry", "region:0:2:retry", "region:1:1"}:
+            assert evidence["pagination"] == "unknown"
+        cursor = result.next_cursor
+        assert cursor == expected

@@ -271,7 +271,10 @@ def test_preview_cli_on_snapshot_is_file_readonly_and_has_no_default_db(tmp_path
     inputs = tmp_path / "evidence.json"
     inputs.write_text(json.dumps({"items": evidence}, default=str), encoding="utf-8")
     cmd = [sys.executable, str(cli), "--evidence", str(inputs), "--first-report", "1", "--last-report", "1"]
+    import os
     env = {"PYTHONPATH": str(root / "src")}
+    if os.name == "nt":
+        env["SystemRoot"] = os.environ["SystemRoot"]
     result = subprocess.run([*cmd, "--sqlite-copy", str(snap)], env=env, check=True,
                             capture_output=True, text=True, timeout=30)
     plan = json.loads(result.stdout)

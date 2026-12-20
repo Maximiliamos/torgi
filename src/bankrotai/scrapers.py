@@ -1243,16 +1243,25 @@ class TorgiGovClient:
 
         combined_text = " ".join(part for part in (title, description, address or "", region_name or "") if part)
         cadastral_numbers = self._extract_cadastral_numbers(payload, combined_text)
-        from bankrotai.services.torgi_gov_normalization import normalize_torgi_gov_property_address
-        address = normalize_torgi_gov_property_address(
-            address, cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
+        from bankrotai.services.torgi_gov_normalization import (
+            gis_location_from_single_asset, normalize_torgi_gov_property_address,
         )
+        cadastral_number = cadastral_numbers[0] if len(cadastral_numbers) == 1 else None
         address = prefer_evidenced_property_address(
-            address or None,
+            normalize_torgi_gov_property_address(address, cadastral_number=cadastral_number),
             title=title,
             description=description,
-            cadastral_number=cadastral_numbers[0] if len(cadastral_numbers) == 1 else None,
+            cadastral_number=cadastral_number,
         )
+        address = normalize_torgi_gov_property_address(address, cadastral_number=cadastral_number)
+        if not address:
+            # A notice, recommendation or trading venue is not this lot.
+            # Only the root asset fields may supply this missing address.
+            address = gis_location_from_single_asset(
+                title=self._clean_text(payload.get("lotName")),
+                description=self._clean_text(payload.get("lotDescription") or payload.get("description")),
+                cadastral_number=cadastral_number,
+            )
         start_price = self._pick_price(payload, "priceMin", "initialPrice", "startPrice", "price", "lotPrice")
         current_price = self._pick_price(payload, "currentPrice", "priceFin", "finalPrice", "actualPrice")
         if current_price is None:

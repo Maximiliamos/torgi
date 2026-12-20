@@ -177,3 +177,140 @@ def test_deferred_marketplace_survives_other_source_continuations(monkeypatch):
         blocked.add("bidexpert.ru")
         assert dispatch.scheduled_plan(session, now=now) == (False, None)
         assert dispatch.scheduled_plan(session, now=now, parent_run_id="early") == (False, None)
+
+
+def test_scheduled_omissions_are_reviewed_by_exact_card_then_removed_from_map(monkeypatch):
+    from bankrotai.db import AppSetting, LotSyncSourceRun, ProcessedLot
+    from bankrotai.services.map_builder import build_map_dataset
+    from bankrotai.services.stale_status_review import RECEIPT as STATUS_RECEIPT
+    from test_gis_batch_persistence import make_lot
+
+    factory = sessions()
+    source = "bidexpert.ru"
+    now = utc_now()
+    with factory() as session:
+        session.add_all([
+            AppSetting(key="catalogue_discovery_paused", value="yes"),
+            LotSyncRun(id="catalogue", trigger_type="scheduled_incr", status="partial",
+                       created_at=now-timedelta(hours=2), finished_at=now-timedelta(hours=1)),
+        ])
+        session.flush()
+        session.add(LotSyncSourceRun(sync_run_id="catalogue", source_system=source, status="partial",
+                                    pages_scanned=8, started_at=now-timedelta(hours=2),
+                                    finished_at=now-timedelta(hours=1)))
+        for key in ("regular", "missing-and-closed", "missing-but-open", "without-property"):
+            lot = make_lot(key, source)
+            lot.cadastral_number = f"76:23:010101:{len(key)}"
+            if key == "without-property":
+                lot.cadastral_number = lot.address = None
+            persist_lot(session, lot)
+        for row in session.scalars(select(SourceLot)):
+            if row.external_id.startswith("missing-"):
+                row.last_seen_at = now - timedelta(days=40)
+        for row in session.scalars(select(ProcessedLot)):
+            if row.external_id.startswith("missing-"):
+                row.current_geo_lat, row.current_geo_lon = 57.6261, 39.8845
+                row.current_geo_source, row.current_geo_confidence = "test", "high"
+        session.commit()
+    assert build_map_dataset(factory)["point_count"] == 2
+
+    checked = []
+    class ExactConnector:
+        capabilities = frozenset({"fetch_lot"})
+
+        async def fetch_lot(self, external_id):
+            checked.append(external_id)
+            fact = make_lot(external_id, source)
+            fact.detail_level = "detail"
+            fact.auction_type = "Публичное предложение"
+            fact.application_start_at = datetime(2026, 12, 21, 10)
+            fact.application_deadline = datetime(2027, 1, 21, 10)
+            if external_id == "missing-and-closed":
+                fact.auction_status = "closed"
+            if external_id == "missing-but-open":
+                fact.auction_status = "unknown"
+                fact.cadastral_number = fact.address = None
+            return fact
+
+    original = dispatch.MapAuctionDateRefresh
+    monkeypatch.setattr(dispatch, "MapAuctionDateRefresh",
+                        lambda *a, **kw: original(*a, connector_factory=lambda _: ExactConnector(), interval=0, **kw))
+    monkeypatch.setattr(tasks, "get_app_setting", lambda key, default: "yes" if key == "catalogue_discovery_paused" else default)
+    assert tasks.automatic_nationwide_lot_refresh_task.run("incremental")["reason"] == "catalogue_discovery_paused"
+    assert tasks.automatic_nationwide_source_retry_task.run(source, "fast")["reason"] == "catalogue_discovery_paused"
+    monkeypatch.setattr("redis.Redis.from_url", Mock(return_value=MagicMock()))
+    dirty = Mock()
+    settings = SimpleNamespace(api_read_only=False, redis_url="redis://localhost")
+    result = dispatch.run_date_refresh(Mock(), factory, settings, dirty, scheduled=True)
+    assert checked[0] == "missing-and-closed"
+    assert set(checked) == {"regular", "missing-and-closed", "missing-but-open", "without-property"}
+    assert result["closed_publications"] == 1
+    assert result["geo_fields_filled"] == {"addresses_filled": 1, "cadastres_filled": 1}
+    dirty.assert_called_once()
+    with factory() as session:
+        rows = {r.external_id: r for r in session.scalars(select(SourceLot))}
+        assert rows["missing-and-closed"].is_archived
+        assert not rows["missing-but-open"].is_archived
+        assert rows["missing-but-open"].raw_data[STATUS_RECEIPT]["outcome"] == "unknown"
+        assert rows["missing-but-open"].raw_data[RECEIPT]["property_fields_observed"] == []
+        assert rows["missing-but-open"].raw_data[RECEIPT]["not_applicable_date_fields"] == ["auction_at"]
+        result_row = session.get(LotSyncRun, result["run_id"])
+        assert result_row.result_json["map_dataset_build"] == {"status": "dirty"}
+    assert build_map_dataset(factory)["point_count"] == 1
+
+
+def test_scheduled_recheck_ignores_historical_sources_outside_the_scheduled_roster(monkeypatch):
+    factory = sessions()
+    settings = SimpleNamespace(api_read_only=False)
+    seen = Mock(return_value=())
+    monkeypatch.setattr(dispatch, "date_refresh_specs", seen)
+    assert dispatch.run_date_refresh(Mock(), factory, settings, Mock(), scheduled=True)["status"] == "skipped"
+    assert "tbankrot.ru" not in seen.call_args.kwargs["sources"]
+    assert "torgi.gov.ru" in seen.call_args.kwargs["sources"]
+
+
+def test_failed_broker_submission_does_not_hide_the_persisted_next_wave(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    factory = sessions()
+    service = Mock()
+    service.create_run.return_value = "wave"
+    service.run = AsyncMock(return_value={"status": "partial", "more_sources": ["bidexpert.ru"]})
+    monkeypatch.setattr(dispatch, "MapAuctionDateRefresh", Mock(return_value=service))
+    monkeypatch.setattr(dispatch, "date_refresh_specs", Mock(return_value=["bidexpert.ru"]))
+    with factory() as session:
+        session.add(LotSyncRun(id="wave", trigger_type="auction_dates", triggered_by=dispatch.AUTO,
+                               status="partial", finished_at=utc_now(), result_json={"more_sources": ["bidexpert.ru"]}))
+        session.commit()
+    monkeypatch.setattr(dispatch, "scheduled_plan", lambda *a, **kw: (True, None))
+    task = Mock()
+    task.apply_async.side_effect = ConnectionError("broker unavailable")
+    result = dispatch.run_date_refresh(task, factory, SimpleNamespace(api_read_only=False), Mock(), scheduled=True)
+    assert result["continuation"]["status"] == "schedule_failed"
+    with factory() as session:
+        assert session.get(LotSyncRun, "wave").result_json["more_sources"] == ["bidexpert.ru"]
+
+
+def test_conflicting_card_date_is_reported_without_replacing_a_verified_value():
+    from datetime import timezone
+    from bankrotai.services.map_auction_dates import apply_dates
+    from test_gis_batch_persistence import make_lot
+
+    factory = sessions()
+    with factory() as session:
+        original = make_lot("exact", "bidexpert.ru")
+        original.auction_at = datetime(2026, 12, 21, 10)
+        persist_lot(session, original)
+        session.flush()
+        row = session.scalar(select(SourceLot))
+        detail = make_lot("exact", "bidexpert.ru")
+        detail.auction_at = datetime(2026, 12, 22, 10)
+        detail.raw_data["date_conflicts"] = ["auction_at"]
+        changes = apply_dates(session, source_id=row.id, detail=detail,
+                              fetched_at=datetime.now(timezone.utc), run_id="check")
+        assert "auction_at" not in changes
+        assert row.auction_at == original.auction_at
+        assert row.raw_data[RECEIPT]["conflicting_date_fields"] == ["auction_at"]
+        assert row.raw_data[RECEIPT]["unobserved_date_fields"] == [
+            "application_deadline", "application_start_at",
+        ]

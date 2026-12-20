@@ -58,3 +58,12 @@ def test_extract_address_supports_lot_online_labels_and_trims_asset_tail() -> No
         "Кадастровый номер 62:27:0010101:15"
     )
     assert extract_address(parenthesized) == "Рязанская область, г. Сасово, ул. Ленина, д. 7"
+
+
+def test_property_address_does_not_include_cadastre_or_project_sections():
+    location = "Тестовая область, Тестовый р-н, рп Пример"
+    assert extract_address(
+        f"Проектная документация на объект: дом по адресу: {location} "
+        "на земельном участке 76:17:12345:678 в составе следующих разделов: Пояснительная записка"
+    ) == location
+    assert extract_address(f"Адрес: {location}, земельный участок 5") == f"{location}, земельный участок 5"

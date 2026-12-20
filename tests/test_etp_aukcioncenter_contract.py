@@ -541,3 +541,25 @@ def test_explicit_competing_procedure_timezone_is_not_silently_normalized():
             lot, _procedure_page().replace("Время МСК", "По местному времени UTC+08:00"),
             page_url=browser_url(external_id),
         )
+
+
+def test_detail_initial_sale_price_of_property_is_scoped_to_the_individual_lot():
+    html = """
+    <h2>Начальная цена продажи имущества: 900 000 000,00 руб</h2>
+    <table id="lotNumber1"><thead><tr><th>Лот №1: Нежилое здание A</th></tr></thead>
+    <tbody>
+      <tr><td>Начальная цена продажи имущества</td><td>108&nbsp;000&nbsp;000,00 руб, НДС не облагается</td></tr>
+      <tr><td>Размер задатка</td><td>21&nbsp;600&nbsp;000,00 руб</td></tr>
+    </tbody></table>
+    <table id="lotNumber2"><thead><tr><th>Лот №2: Нежилое здание B</th></tr></thead>
+    <tbody>
+      <tr><td>Начальная цена продажи имущества</td><td>112&#8239;000&#8239;000,00 руб, НДС не облагается</td></tr>
+      <tr><td>Размер задатка</td><td>22&nbsp;400&nbsp;000,00 руб</td></tr>
+    </tbody></table>
+    """
+    for number, price in ((1, 108_000_000), (2, 112_000_000)):
+        external = f"aukcioncenter.ru:103550001:{number}"
+        lot = parse_detail(PROFILE, html, detail_url_value=detail_request_url(external), external_id=external)
+        assert lot.start_price == price
+        assert lot.raw_data["detail_start_price_verified"] is True
+        assert lot.current_price is None

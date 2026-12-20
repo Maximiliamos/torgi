@@ -17,6 +17,7 @@ from bankrotai.services.detail_freshness import compare_source_values
 from bankrotai.services.geo_cadastral_retention import retained_batch_ids
 from bankrotai.services.source_verification_metadata import ingestion_metadata
 from bankrotai.services.bidexpert_gis_evidence import preserve_bidexpert_notice
+from bankrotai.services.bidexpert_exact_card_facts import retained_exact_initial_price
 from bankrotai.logic import (
     _canonical_key,
     _raw_value,
@@ -38,7 +39,8 @@ class BatchPersistenceStats:
     chunks: int = 0
 
 
-def _processed_values(lot: NormalizedLot, existing: ProcessedLot | None = None) -> dict[str, Any]:
+def _processed_values(lot: NormalizedLot, existing: ProcessedLot | None = None, *,
+                      source: SourceLot | None = None) -> dict[str, Any]:
     auction_status = lot.auction_status
     normalized_status = normalize_status(auction_status)
     now = utc_now()
@@ -110,6 +112,9 @@ def _processed_values(lot: NormalizedLot, existing: ProcessedLot | None = None) 
     }
 
     if existing is not None:
+        price = retained_exact_initial_price(source, lot)
+        if price is not None and existing.start_price == price:
+            values["start_price"] = price
         # Sparse catalogue responses do not establish that an old fact vanished.
         for name in SOURCE_FACT_FIELDS:
             if name in values and values[name] in (None, "", []):
@@ -227,6 +232,9 @@ def _source_values(
     }
 
     if existing is not None:
+        price = retained_exact_initial_price(existing, lot)
+        if price is not None:
+            values["start_price"] = price
         for name in SOURCE_FACT_FIELDS:
             if name in values and values[name] in (None, "", []):
                 values[name] = getattr(existing, name, values[name])
@@ -357,7 +365,7 @@ def _persist_changed_lots_chunk(
         if source is None or processed_row is None or source.processed_lot_id != processed_row.id:
             remaining.append(lot)
             continue
-        proposed_processed = _processed_values(lot, processed_row)
+        proposed_processed = _processed_values(lot, processed_row, source=source)
         # Comparing every stored processed field prevents losing updates in
         # fields that do not also exist on SourceLot.
         processed_same = all(
@@ -433,7 +441,8 @@ def _persist_changed_lots_chunk(
 
     old_status_by_id = {external_id: row.auction_status for external_id, row in existing_processed.items()}
     old_price_by_id = {external_id: row.current_price for external_id, row in existing_processed.items()}
-    processed_values = [_processed_values(lot, existing_processed.get(lot.external_id)) for lot in lots]
+    processed_values = [_processed_values(lot, existing_processed.get(lot.external_id),
+                                         source=existing_links.get(lot.external_id)) for lot in lots]
     processed_statement = insert_factory(ProcessedLot).values(processed_values)
     processed_excluded = processed_statement.excluded
     immutable_processed = {"source_system", "external_id", "id", "created_at", "review_status"}

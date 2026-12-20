@@ -35,7 +35,7 @@ _PROVIDER_PREFIX = "bankrotai:geo:provider-health:"
 _GLOBAL_KEY = "bankrotai:geo:external-network"
 _SNAPSHOT_KEY = "bankrotai:geo:network-snapshot"
 
-EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "nspdmps_tooltips", "ik12", "nominatim", "probe:nspd", "probe:ik12", "probe:torgi"})
+EXTERNAL_PROVIDERS = frozenset({"nspd", "nspdmps", "nspdmps_tooltips", "ik12", "nominatim", "reestr54", "probe:nspd", "probe:ik12", "probe:torgi"})
 LOCAL_PROVIDERS = frozenset({"photon"})
 _EXTERNAL_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "nspd": ("nspd", "probe:nspd"),
@@ -291,7 +291,10 @@ def last_available_success(provider: str) -> float | None:
         "nspd_cadastral": "nspd", "nspd_cadastral_alt": "nspd",
         "ik12_cadastral": "ik12", "ik12_cadastral_alt": "ik12",
     }.get(provider, provider)
-    external = provider in EXTERNAL_PROVIDERS and provider not in LOCAL_PROVIDERS
+    # Only query providers can certify recovery; route-only TLS probes cannot.
+    if provider.startswith("probe:") or provider not in EXTERNAL_PROVIDERS | LOCAL_PROVIDERS:
+        return None
+    external = provider in EXTERNAL_PROVIDERS
     if not provider_allowed(provider, external=external):
         return None
     return provider_health(provider).last_success_at
@@ -450,3 +453,46 @@ def retry_delay_seconds(category: str, attempt: int) -> int | None:
         return validation_schedule[attempt - 1] if attempt <= len(validation_schedule) else None
     internal_schedule: tuple[int, ...] = (300, 1800, 7200)
     return internal_schedule[attempt - 1] if attempt <= len(internal_schedule) else None
+
+
+_RETRYABLE_STRATEGY_ERRORS = frozenset({
+    "Geocoding chain returned no result",
+    "No validated coordinates",
+    "No validated geocoding result",
+})
+
+
+def is_strategy_retryable_failure(error_message: str | None) -> bool:
+    """Recognize persisted resolver misses without retrying operational errors."""
+    message = str(error_message or "").strip()
+    try:
+        payload = json.loads(message)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        # Before structured attempt history, these exact final messages were
+        # the resolver's persisted miss semantics. Do not substring-match
+        # arbitrary exception text such as connection or storage failures.
+        return message in _RETRYABLE_STRATEGY_ERRORS
+
+    if not isinstance(payload, dict):
+        return False
+    attempts = payload.get("attempts")
+    usable_attempts = (
+        [
+            attempt
+            for attempt in attempts
+            if isinstance(attempt, dict)
+            and any(attempt.get(field) is not None for field in ("source", "reason", "valid"))
+        ]
+        if isinstance(attempts, list)
+        else []
+    )
+    if usable_attempts:
+        return any(
+            attempt.get("valid") is False
+            and (
+                str(attempt.get("reason") or "") == "no_coordinates"
+                or str(attempt.get("reason") or "").endswith("_mismatch")
+            )
+            for attempt in usable_attempts
+        )
+    return str(payload.get("error") or "") in _RETRYABLE_STRATEGY_ERRORS

@@ -12,6 +12,8 @@ const metrics: Array<[keyof SaleCounts, string]> = [
   ["geo_no_match", "Адрес не найден"], ["geo_validation", "Координаты отклонены"],
   ["geo_network", "Ожидают сети"], ["geo_terminal", "Попытки исчерпаны"], ["geo_pending", "Прочие без координат"],
   ["price_missing", "Нет положительной начальной цены"], ["cadastre_missing", "Нет кадастрового номера"],
+  ["address_missing", "Без адреса"], ["date_conflict", "Конфликт дат при сверке"],
+  ["date_unobserved", "При сверке найдены не все даты"],
   ["offer", "Публичные предложения"], ["inverted", "Обратный интервал"],
 ];
 const columns = [["source", "Площадка"], ["status", "Загрузка"], ["coverage", "Полнота прохода"], ...metrics, ["last_complete", "Последний полный проход"], ["pages", "Страниц"], ["added", "Добавлено"], ["seen", "Просмотрено"], ["rejected", "Отсеяно"], ["quarantined", "В карантине"], ["errors", "Ошибки"]] as Array<[keyof SaleCounts | "coverage" | "rejected" | "quarantined" | "source" | "last_complete" | "pages" | "added" | "seen" | "errors" | "status", string]>;
@@ -50,8 +52,8 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
   const visible = columns.filter(([key]) => {
     if (section === "all" || key === "source") return true;
     if (section === "load") return !metrics.some(([metric]) => metric === key);
-    if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "cadastre_missing"].includes(key);
-    if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "inverted"].includes(key);
+    if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "address_missing", "cadastre_missing"].includes(key);
+    if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "date_conflict", "date_unobserved", "inverted"].includes(key);
     return ["active", "status", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing"].includes(key);
   });
   const registry = new Map(sources.map(s => [s.canonical_id, s]));
@@ -68,7 +70,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (filter === "running") return row.status === "running";
     if (filter === "bad") return trouble.has(row.status) || Boolean(row.errors || row.quarantined);
     if (filter === "empty") return row.counts?.active === 0;
-    if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted));
+    if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted || row.counts.date_conflict || row.counts.date_unobserved));
     return filter === "all" || Boolean(row.counts?.geo_missing);
   }).sort((a, b) => {
     const x = sort.key === "last_complete" ? a.last_complete : value(a, sort.key);

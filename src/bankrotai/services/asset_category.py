@@ -26,6 +26,13 @@ _INDUSTRIAL_LINE = re.compile(
 _LOT_TITLE_PREFIX = re.compile(
     r"^\s*лот\s*№?\s*\d{1,9}(?:\s*\([^)]{1,80}\))?\s*[:.\-—]?\s*", re.IGNORECASE,
 )
+# A catalogue can categorize plans by their subject (e.g. «Жилой дом»)
+# even though the item sold is the documentation, not the building or land.
+_PROJECT_DOCUMENTATION = re.compile(
+    r"^\s*(?:(?:продажа|реализация)\s+)?проектн(?:ая|ой)\s+документаци(?:я|и)\s+"
+    r"на\s+объект\s*:",
+    re.IGNORECASE,
+)
 _TIMBER = re.compile(
     r"^\s*(?:(?:продажа|реализация)\s+)?(?:"
     r"количество\s+и\s+породный\s+состав\s+древесины\b|"
@@ -68,6 +75,8 @@ def primary_object_title(title: str) -> str:
 
 def explicit_nonproperty_category(title: str) -> str | None:
     title = primary_object_title(title)
+    if _PROJECT_DOCUMENTATION.search(title):
+        return "commodity"
     if _TIMBER.search(title):
         return "commodity"
     if _CLAIM.search(title):

@@ -42,7 +42,7 @@ from bankrotai.services.geo_resilience import (
     require_provider,
 )
 from bankrotai.services.geo_feature_precision import (
-    address_fields, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, normalize_house, property_number, property_street, whole_locality_match,
+    address_fields, photon_result, nominatim_address_matches, address_precision_rejection, expected_locality_name, explicit_municipal_district, normalize_house, property_number, property_street, whole_locality_match,
 )
 
 logger = logging.getLogger(__name__)
@@ -1010,7 +1010,12 @@ class CadastralGeocoder:
                             read_cap=read_cap,
                         )
                     else:
-                        request_timeout = CADASTRAL_REQUEST_TIMEOUT
+                        # Bulk workers have no interactive deadline. Allow slow
+                        # cadastral reads without changing retry or rate limits.
+                        request_timeout = (
+                            CADASTRAL_REQUEST_TIMEOUT[0],
+                            min(get_settings().external_read_timeout, 6.0),
+                        )
 
                     resp = cadastral_get(
                         self.nspd_search_url, retry_dns=not interactive,
@@ -1120,49 +1125,9 @@ class CadastralGeocoder:
         feature = self._pick_nspd_feature(features, query)
         if feature is None:
             return None
-        props = feature.get("properties") or {}
-        expected_cadastral = query if CADASTRAL_RE.match(query.replace(" ", "")) else ""
-        info = normalize_nspd_props(props, expected_cadastral)
-        observed_text = str(info.get("Кадастровый номер") or "").replace(" ", "")
-        observed_cadastral: str | None = (
-            observed_text
-            if CADASTRAL_RE.match(observed_text)
-            else (expected_cadastral or None)
-        )
-        info["Кадастровый номер"] = observed_cadastral
-        geometry = geometry_to_wgs84(feature.get("geometry"))
-        lat, lon = centroid_from_geometry(geometry)
+        from bankrotai.services.nspd_result import exact_nspd_result
 
-        if lat is None or lon is None:
-            return CadastralObjectResult(
-                query=query,
-                cadastral_number=observed_cadastral,
-                object_type=info.get("Вид объекта недвижимости"),
-                title=info.get("Наименование") or info.get("Назначение") or info.get("Вид объекта недвижимости"),
-                address=info.get("Адрес"),
-                source="nspd",
-                confidence="low",
-                info=info,
-                raw=feature,
-                error="Объект найден в НСПД, но координаты не получены",
-            )
-
-        geometry_json = geometry if geometry and geometry.get("type") != "Point" else None
-        return CadastralObjectResult(
-            query=query,
-            cadastral_number=observed_cadastral,
-            object_type=info.get("Вид объекта недвижимости"),
-            title=info.get("Наименование") or info.get("Назначение") or info.get("Вид объекта недвижимости"),
-            address=info.get("Адрес"),
-            lat=lat,
-            lon=lon,
-            geometry_json=geometry_json,
-            has_boundary=bool(geometry_json),
-            source="nspd",
-            confidence="high",
-            info=info,
-            raw=feature,
-        )
+        return exact_nspd_result(feature, query)
 
     def _pick_nspd_feature(self, features: list[dict], cadastral_number: str) -> dict | None:
         return pick_nspd_feature(features, cadastral_number)
@@ -1465,6 +1430,7 @@ class PhotonGeocoder:
         from bankrotai.regions import normalize_region_code, region_code_from_text
         expected_region = region_code_from_text(address) or normalize_region_code(address)
         expected_locality = expected_locality_name(address)
+        district = explicit_municipal_district(address) if expected_locality and expected_house and not expected_street else ""
         scored: list[tuple[int, int, dict[str, Any]]] = []
         variants = build_geocoding_address_candidates(address)
         from bankrotai.services.photon_search import queries
@@ -1525,6 +1491,11 @@ class PhotonGeocoder:
                 house = normalize_house(str(props.get("housenumber") or ""))
                 if expected_locality and not whole_locality_match(expected_locality, locality_text):
                     continue
+                if district:
+                    offered = {explicit_municipal_district(str(props.get(key) or ""))
+                               for key in ("county", "municipality", "district")} - {""}
+                    if offered and district not in offered:
+                        continue
                 # A street-level or settlement-level centroid must not be
                 # published as a precise apartment/house coordinate. Photon
                 # may return a plausible feature with no housenumber at all.
@@ -1747,7 +1718,11 @@ def resolve_lot_geo(
             address=validation_address if validation_address is not None else address,
             region_name=region_name,
             region_code=region_code,
+            source_address=(address or (address_candidates[0] if address_candidates else None))
+            if validation_address is not None else None,
         )
+        if not valid and result is not None and result.source == "nspd" and result.error == "approximate_provider_point":
+            reason = "approximate_provider_point"
         attempt: dict[str, Any] = {"source": provider, "valid": valid, "reason": reason}
         if candidate_index is not None:
             attempt["candidate_index"] = candidate_index
@@ -1831,6 +1806,9 @@ def resolve_lot_geo(
                     remember_provider_address(ik12_candidate, candidate)
             if ik12_result:
                 return ik12_result
+        from bankrotai.services.reestr54_geocoder import try_reestr54
+        if reestr54 := try_reestr54(candidate, bulk=bulk, address=address, accept=accept, attempts=attempts):
+            return reestr54
 
     # Local Photon is the cheap bulk address provider. The candidate builder
     # already produces progressively simpler/structured variants, but the bulk
@@ -1926,7 +1904,10 @@ def validate_geocoding_result(
     address: str | None,
     region_name: str | None,
     region_code: str | None = None,
+    source_address: str | None = None,
 ) -> tuple[bool, str]:
+    if result is not None and result.source == "nspdmps" and result.error == "approximate_provider_point":
+        return False, "approximate_provider_point"
     if result is None or result.lat is None or result.lon is None:
         return False, "no_coordinates"
     if result.source in {"photon", "nominatim"} and is_region_only_address(result.query or address):
@@ -1937,12 +1918,18 @@ def validate_geocoding_result(
         return False, "low_confidence"
     expected_cad = (cadastral_number or "").replace(" ", "")
     observed_cad = (result.cadastral_number or "").replace(" ", "")
+    if result.source == "reestr54" and (not expected_cad or expected_cad != observed_cad
+            or not result.has_boundary or not result.geometry_json
+            or result.geometry_json.get("type") not in {"Polygon", "MultiPolygon"}):
+        return False, "reestr54_requires_exact_verified_boundary"
     if expected_cad and observed_cad and expected_cad != observed_cad:
         return False, "cadastral_number_mismatch"
 
     from bankrotai.regions import region_code_from_cadastral_number
 
     expected_region = region_code_from_cadastral_number(expected_cad)
+    if result.source == "reestr54" and not expected_region:
+        return False, "unsupported_region_code"
     if expected_region and address:
         from bankrotai.regions import region_code_from_text
 
@@ -2006,6 +1993,14 @@ def validate_geocoding_result(
     if spatial_rejection:
         return False, spatial_rejection
     if result.source in {"photon", "nominatim"}:
+        # A numbered rural address can repeat within one region. A reduced
+        # retry query and an address point without district proof cannot
+        # stand in for the precise cadastral object (including cached results).
+        original = source_address or address
+        district = explicit_municipal_district(original)
+        if (expected_cad and district and expected_locality_name(original) and property_number(original)
+                and not property_street(original) and explicit_municipal_district(result.address) != district):
+            return False, "municipal_district_unverified"
         precision_reason = address_precision_rejection(result.query or address, result.address)
         if precision_reason:
             return False, precision_reason

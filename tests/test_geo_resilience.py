@@ -358,3 +358,37 @@ def test_attempt_stage_recovery_uses_its_own_canonical_provider(monkeypatch):
     assert not geo_resilience.provider_recovered_since("address_geocoder", failed_at)
     monkeypatch.setattr(geo_resilience, "provider_allowed", lambda provider, external: False)
     assert not geo_resilience.provider_recovered_since("nspd_cadastral", failed_at)
+
+
+def test_long_operational_trace_keeps_provider_and_retry_count() -> None:
+    import json
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        result = CadastralObjectResult(
+            query="x", source="geocoding_chain",
+            error="x" * 2500,
+            attempts=[
+                {"source": "nspd_cadastral", "provider": "nspd", "reason": "read_timeout", "operational": True},
+                {"source": "address_geocoder", "provider": "photon", "reason": "circuit_open", "operational": True},
+            ] * 30,
+        )
+        for _ in range(2):
+            geo_backfill._record_classified_failure(session, 1, result)
+        row = session.scalar(select(GeoFailure).where(GeoFailure.lot_id == 1))
+        assert row.status == "network_wait"
+        assert len(row.error_message) <= 2000
+        data = json.loads(row.error_message)
+        assert data["meta"]["operational_attempt_count"] == 2
+        assert {attempt["source"] for attempt in data["attempts"]} == {"nspd", "photon"}
+        assert row.attempt_count == 0
+
+
+def test_route_only_probe_success_never_releases_query_waits(monkeypatch) -> None:
+    monkeypatch.setattr(geo_resilience, "provider_allowed", lambda provider, external: True)
+    monkeypatch.setattr(geo_resilience, "provider_health", lambda provider: geo_resilience.ProviderHealth(
+        provider=provider, last_success_at=9876 if provider.startswith("probe:") else None,
+    ))
+    for stage in ("probe:ik12", "probe:torgi", "probe:nspd", "ik12_cadastral", "nspd_cadastral"):
+        assert geo_resilience.last_available_success(stage) is None

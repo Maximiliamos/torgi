@@ -18,7 +18,7 @@ from bankrotai.regions import REGIONS_BY_CODE, region_code_from_text
 from bankrotai.scraper_contracts import BidExpertSearchFilters, parse_money
 from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.bidexpert_gis_evidence import KEY as GIS_PUBLICATION_RECEIPT, make_bidexpert_gis_receipt
-from bankrotai.services.property_address_evidence import extract_asset_property_address
+from bankrotai.services.property_address_evidence import extract_asset_property_address, property_address_precision
 from bankrotai.services.linked_timing import form_kind
 
 
@@ -130,23 +130,49 @@ class BidExpertClient:
     @staticmethod
     def _detail_field(card, label: str) -> str | None:
         expected = label.casefold().rstrip(":")
+        values = set()
         for item in card.select(".bid-card-content-item"):
-            title_node = item.select_one(".title")
-            title = (
-                " ".join(title_node.get_text(" ", strip=True).split())
-                if title_node is not None
-                else ""
-            )
+            if item.find_parent(class_="bid-card") is not card or any(
+                {"recommendations", "related-lots", "bid-item"} & set(parent.get("class", []))
+                for parent in item.parents if parent is not card
+            ):
+                continue
+            title_node = item.select_one(":scope > .title")
+            title = " ".join(title_node.get_text(" ", strip=True).split()) if title_node else ""
             if title.casefold().rstrip(":") != expected:
                 continue
-            value_node = item.select_one(".content")
+            value_node = item.select_one(":scope > .content")
             if value_node is not None:
                 value = " ".join(value_node.get_text(" ", strip=True).split())
             else:
                 full = " ".join(item.get_text(" ", strip=True).split())
-                value = full[len(title):].strip(" :") if full.startswith(title) else full
-            return value or None
-        return None
+                value = full[len(title):].strip(" :") if full.startswith(title) else ""
+            if value:
+                values.add(value)
+        return next(iter(values)) if len(values) == 1 else None
+
+    @staticmethod
+    def _property_text(value: str | None) -> str:
+        # Exact source prose sometimes runs the external links and the
+        # cadastre label directly into the house number. Neither is address.
+        return re.split(
+            r"[\s,;.]*(?=(?:ссылка\s+на\s+объект\s+торгов\b|"
+            r"с\s+кадастровым\s+номером\b|https?://))",
+            value or "", maxsplit=1, flags=re.I,
+        )[0].rstrip(" ,.;:-")
+
+    @staticmethod
+    def _qualified_address(address: str | None) -> str | None:
+        if not address or property_address_precision(address) > 1:
+            return address or None
+        def region_component(part: str) -> str | None:
+            value = re.sub(r"^обл(?:асть)?[.]?\s+(.+)$", r"\1 область", part.strip(), flags=re.I)
+            return region_code_from_text(value)
+        # Repeated region labels are catalogue context, not a postal address.
+        if all(region_component(part) for part in address.split(",")
+               if part.strip().casefold() not in {"россия", "российская федерация"}):
+            return None
+        return address
 
     @classmethod
     def _detail_gallery_images(cls, card) -> list[str]:
@@ -202,15 +228,24 @@ class BidExpertClient:
             raise ValueError("Invalid BidExpert lot identity")
         soup = BeautifulSoup(html, "lxml")
         page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
-        if set(re.findall(r"\bлот\s*№\s*(\d{1,20})\b", page_title, re.I)) != {lot_id}:
-            raise ValueError("BidExpert detail identity mismatch")
+        numbers = re.findall(r"\bлот\s*№\s*(\d{1,20})\b", page_title, re.I)
+        if set(numbers) != {lot_id}:
+            # A local lot number in the subject can precede the site's card ID.
+            # Require both an independently embedded URL and the fetched URL.
+            pages = soup.select('input[name="page"]')
+            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,3}", numbers[0])
+                    or not re.search(rf",\s*лот\s*№\s*{lot_id}\s*$", page_title, re.I)
+                    or len(pages) != 1 or pages[0].get("type") != "hidden"
+                    or pages[0].get("value") != endpoint
+                    or self._listing_lot_id(endpoint) != lot_id):
+                raise ValueError("BidExpert detail identity mismatch")
 
         cards = soup.select(".bid-info > .bid-card") or soup.select("body > .bid-card")
         if len(cards) != 1:
             raise ValueError("BidExpert detail lot card is missing or ambiguous")
         card = cards[0]
 
-        section = card.find_previous(class_="section-title")
+        section = card.find_previous_sibling(class_="section-title")
         if section is not None and section.get_text(" ", strip=True).casefold() == "этапы процедуры":
             section = None
         title = (
@@ -238,12 +273,11 @@ class BidExpertClient:
         numbers = extract_cadastral_numbers(scoped_text)
         # Never scan the whole page: footer/recommendation cards can contain
         # unrelated addresses and cadastral numbers.
-        address = extract_asset_property_address(
-            title=title, description=description,
+        address: str | None = extract_asset_property_address(
+            title=self._property_text(title), description=self._property_text(description),
             cadastral_number=numbers[0] if len(numbers) == 1 else None,
-        ) or (
-            " ".join(location.split()).strip(" ,.;:-") if location else None
-        )
+        ) or self._property_text(location)
+        address = self._qualified_address(address)
         region_code = (
             numbers[0].split(":", 1)[0].zfill(2)
             if numbers
@@ -254,7 +288,9 @@ class BidExpertClient:
             if region_code in REGIONS_BY_CODE
             else None
         )
-        price = parse_money(self._detail_field(card, "Начальная цена"))
+        price_text = self._detail_field(card, "Начальная цена")
+        amount = re.fullmatch(r"[0-9][0-9 ]*(?:[,.][0-9]{1,2})?(?:\s*(?:₽|руб[.]?))?", price_text or "", re.I)
+        price = parse_money(amount[0]) if amount else None
         # Public notices can show a zero placeholder without offering a price.
         price = price if price is not None and price > 0 else None
         source_status = self._detail_field(card, "Статус") or ""
@@ -389,11 +425,26 @@ class BidExpertClient:
         # accept an all-fields Moscow comparison to GIS. We must not try
         # treating an already normalized field as an unlabelled UTC clock.
         declared_zone = "moscow" if "moscow" in timing_zones else None
+
+        # The provider's wide "Вид торгов" may list both rental and sale.
+        # A primary lease heading or an explicitly concluded notice clause
+        # can distinguish one lot; a mention of an existing lease cannot.
+        rental = bool(re.match(
+            r"^(?:право\s+(?:на\s+)?заключения\s+договора\s+аренды|"
+            r"аренда\b|выставля\w*\s+на\s+право\s+аренды|"
+            r"(?:предварительное\s+согласование\s+)?предоставлени\w*[^.]{0,120}\bв\s+аренду\b)",
+            title, re.I,
+        )) or (
+            known_kind == "notice" and bool(re.search(
+                r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
+                r"|(?:^|[.!;])\s*Право\s+аренды[.\s]*$", description, re.I,
+            ))
+        )
         gis_publication = make_bidexpert_gis_receipt(
             f"bidexpert:{lot_id}", gis_id, numbers,
             {"application_start_at": application_start, "application_deadline": deadline, "auction_at": auction_at},
             conflicts=conflicts, auction_type=kind, declared_zone=declared_zone,
-        ) if len(cards) == 1 and len(soup.select(".stages-list")) == 1 else None
+        ) if not rental and len(cards) == 1 and len(soup.select(".stages-list")) == 1 else None
         return NormalizedLot(
             external_id=f"bidexpert:{lot_id}",
             source="bidexpert",
@@ -420,6 +471,9 @@ class BidExpertClient:
                 # old observation. Catalogue-only refetches do not.
                 GIS_PUBLICATION_RECEIPT: gis_publication,
                 "detail_enrichment_status": "success",
+                "detail_identity_verified": True,
+                "detail_external_id": f"bidexpert:{lot_id}",
+                **({"typeTransaction": "LEASE"} if rental else {}),
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
                 "source_status": source_status,
@@ -563,9 +617,9 @@ class BidExpertClient:
                 cadastral_regions and heading_region and heading_region not in cadastral_regions
             )
             region = None if region_conflict else next(iter(cadastral_regions), heading_region)
-            address = None if region_conflict else extract_asset_property_address(
-                title=body, cadastral_number=numbers[0] if len(numbers) == 1 else None,
-            )
+            address = None if region_conflict else self._qualified_address(extract_asset_property_address(
+                title=self._property_text(body), cadastral_number=numbers[0] if len(numbers) == 1 else None,
+            ))
             status_node = card.select_one(".bids-card-status")
             source_status = status_node.get_text(" ", strip=True) if status_node else ""
             status = "scheduled" if source_status.casefold() in {"опубликован", "опубликована"} else _status(source_status)
@@ -659,7 +713,7 @@ class BidExpertClient:
                     title_clocks.add(value)
             deadline_values.update(title_clocks)
             deadline = next(iter(deadline_values)) if len(deadline_values) == 1 else None
-            address = extract_address(title)
+            address = self._qualified_address(extract_address(self._property_text(title)))
             region_code = (
                 numbers[0].split(":", 1)[0].zfill(2)
                 if numbers

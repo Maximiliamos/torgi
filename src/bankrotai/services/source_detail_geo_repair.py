@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from bankrotai.db import CanonicalLot, GeoFailure, ProcessedLot, SourceLot, utc_now
 from bankrotai.domain import NormalizedLot
+from bankrotai.extractors import extract_cadastral_numbers
 from bankrotai.logic import normalize_region_code
 
 
@@ -16,6 +17,26 @@ def _cadastral_region(value: str | None) -> str | None:
     text = str(value or "").strip()
     head = text.split(":", 1)[0] if ":" in text else ""
     return normalize_region_code(head) if head.isdigit() else None
+
+
+def _property_conflict(current: ProcessedLot, detail: NormalizedLot) -> str | None:
+    raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
+    detail_numbers = raw.get("cadastral_numbers") or []
+    if not isinstance(detail_numbers, (list, tuple)):
+        detail_numbers = [detail_numbers]
+    stored = set(extract_cadastral_numbers("; ".join(str(x) for x in (
+        current.cadastral_number, *(current.cadastral_numbers or []),
+    ) if x)))
+    fresh = set(extract_cadastral_numbers("; ".join(str(x) for x in (
+        detail.cadastral_number, *detail_numbers,
+    ) if x)))
+    if len(stored | fresh) > 1:
+        # Keep a compound or conflicting sale for object-level review. A
+        # lot-wide address cannot safely fill an individual object's input.
+        return "multiple_or_conflicting_property_identities"
+    if detail.cadastral_number and not extract_cadastral_numbers(detail.cadastral_number):
+        return "invalid_cadastral_number"
+    return None
 
 
 def _bounded_pairs(
@@ -67,6 +88,8 @@ def source_detail_geo_repair_plan(
             reason = "external_id_mismatch"
         elif not detail.address and not detail.cadastral_number:
             reason = "detail_has_no_geo_input"
+        elif conflict := _property_conflict(current, detail):
+            reason = conflict
         else:
             current_region = normalize_region_code(str(current.region_code or ""))
             detail_cad_region = _cadastral_region(detail.cadastral_number)
@@ -146,6 +169,7 @@ def repair_source_details_for_geo(
             or current.current_geo_lat is not None or current.current_geo_lon is not None
             or current.source_system != detail.source_system
             or current.external_id != detail.external_id
+            or _property_conflict(current, detail) is not None
         ):
             continue
 

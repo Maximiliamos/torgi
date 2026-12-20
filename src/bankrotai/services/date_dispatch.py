@@ -12,7 +12,7 @@ from bankrotai.connectors.registry import connector_registry
 from bankrotai.db import LotSyncRun, LotSyncSourceRun, utc_now
 from bankrotai.services.ingestion import SyncAlreadyRunningError
 from bankrotai.services.map_auction_dates import (
-    MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs, source_access_error,
+    CATALOGUE_TRIGGERS, MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs, source_access_error,
 )
 from bankrotai.services.map_publication_job import GEO_YIELD_KEY
 
@@ -59,7 +59,7 @@ def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str]
     if latest is None:
         return True, None
     catalogue = session.scalar(select(run.finished_at).where(
-        run.trigger_type.in_(("scheduled_incr", "scheduled_full", "manual_full")),
+        run.trigger_type.in_(CATALOGUE_TRIGGERS),
         run.status.in_(("success", "partial", "failed")), run.finished_at.is_not(None),
     ).order_by(run.finished_at.desc()).limit(1))
     if catalogue and catalogue > latest.created_at:
@@ -82,9 +82,15 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
         raise PermissionError("Auction date refresh requires the trusted write worker")
     if scheduled:
         with factory() as session:
+            if catalogue_on_hold(session):
+                return {"status": "skipped", "reason": "catalogue_paused"}
             due, sources = scheduled_plan(session, now=utc_now(), parent_run_id=parent_run_id)
         if not due:
             return {"status": "skipped", "reason": "busy_or_not_due"}
+    if scheduled:
+        from bankrotai.services.scheduled_ingestion_modes import SCHEDULED_SOURCE_IDS
+
+        sources = sorted(SCHEDULED_SOURCE_IDS if sources is None else SCHEDULED_SOURCE_IDS.intersection(sources))
     specs = date_refresh_specs(factory, sources=sources, include_unmapped=include_unmapped)
     if not specs:
         return {"status": "skipped", "reason": "no_active_publication_sources"}
@@ -100,7 +106,8 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
     result = asyncio.run(service.run(run_id, specs))
     result["run_id"] = run_id
     continuation_delay = 30
-    if result.get("restored_publications") or result.get("closed_publications") or result.get("date_fields_updated") or result.get("geo_inputs_filled"):
+    if any(result.get(key) for key in ("restored_publications", "closed_publications",
+                                       "date_fields_updated", "geo_inputs_filled", "bidexpert_card_facts")):
         try:
             from redis import Redis
             with Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2) as client:
@@ -120,6 +127,17 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
         kwargs = {"sources": result["more_sources"], "include_unmapped": include_unmapped}
         if scheduled:
             kwargs.update(scheduled=True, parent_run_id=run_id)
-        continuation = task.apply_async(kwargs=kwargs, countdown=continuation_delay)
-        result["continuation_task_id"] = str(continuation.id)
+        try:
+            continuation = task.apply_async(kwargs=kwargs, countdown=continuation_delay)
+        except Exception as exc:
+            # The next beat tick recovers more_sources from the completed run.
+            logging.getLogger(__name__).exception("Could not request the next exact-card wave")
+            result["continuation"] = {"status": "schedule_failed", "error_type": type(exc).__name__}
+        else:
+            result["continuation_task_id"] = str(continuation.id)
+    with factory() as session:
+        persisted = session.get(LotSyncRun, run_id)
+        if persisted is not None:
+            persisted.result_json = result
+            session.commit()
     return result
