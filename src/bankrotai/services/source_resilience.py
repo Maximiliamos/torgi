@@ -219,6 +219,7 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
             "connection aborted",
             "server disconnected",
             "network is unreachable",
+            "m-ets detail network failure",
             "remote end closed",
         )
     ):

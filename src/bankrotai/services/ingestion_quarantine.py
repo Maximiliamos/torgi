@@ -115,7 +115,8 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     reason = str(exc)
     isolated_content = (
         result.source_system == "aukcioncenter.ru" and isinstance(exc, ValueError)
-        and reason in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class"}
+        and reason in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class",
+                       "aukcioncenter_individual_lot_section_not_proven"}
     )
     price_disagreement = (
         result.source_system == "arbbitlot.ru" and isinstance(exc, SourceSchemaError)
@@ -125,7 +126,7 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     incomplete_offer = (
         result.source_system == "etp-profit.ru" and isinstance(exc, SourceSchemaError)
         and reason in {"Missing or incomplete Profit schedule", "Invalid Profit period boundaries",
-                       "Invalid Profit application period"}
+                       "Invalid Profit application period", "Invalid Profit schedule row"}
     )
     inactive_or_unpriced = (
         result.source_system == "roseltorg.ru" and isinstance(exc, SourceSchemaError)
@@ -165,4 +166,12 @@ def isolated_procedure_errors(result: SourceSyncResult, previous: dict[str, int]
         "roseltorg.ru": "Unverified Roseltorg transaction or subject",
     }.get(result.source_system)
     changed = {k for k, v in result.quarantine_reasons.items() if v > previous.get(k, 0)}
+    if result.source_system == "roseltorg.ru" and changed == {"Unverified Roseltorg starting price"}:
+        delta = result.quarantine_reasons["Unverified Roseltorg starting price"] - previous.get(
+            "Unverified Roseltorg starting price", 0)
+        samples = result.quarantine_samples[-delta:]
+        ids = [str(row.get("external_id") or "") for row in samples]
+        return (len(ids) == delta and len(set(ids)) == delta
+                and all(key.startswith("roseltorg.ru:") and key.rpartition("-")[2].isdecimal() for key in ids)
+                and len({key.rpartition("-")[0] for key in ids}) == 1)
     return expected is not None and changed == {expected}

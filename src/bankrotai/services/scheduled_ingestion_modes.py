@@ -142,3 +142,31 @@ def queue_fedresurs_continuation(
                  "reason": "regional_cycle_continuation"}]
     except Exception as exc:
         return [{"source_system": "fedresurs.ru", "status": "schedule_failed", "error": str(exc)[:500]}]
+
+
+def longest_walks_first(session, specs):
+    """Start long catalogues early within the existing worker/time budget."""
+    from sqlalchemy import select
+    from bankrotai.db import LotSyncRun, utc_now
+
+    durations: dict[str, float] = {}
+    cutoff = utc_now() - timedelta(days=7)
+    for source, start, end in session.execute(
+        select(LotSyncSourceRun.source_system, LotSyncSourceRun.started_at, LotSyncSourceRun.finished_at)
+        .join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
+        .where(LotSyncRun.trigger_type.in_(("scheduled_incr", "scheduled_full", "manual_full")),
+               LotSyncSourceRun.started_at >= cutoff, LotSyncSourceRun.finished_at.is_not(None))
+    ):
+        if start and end:
+            durations[source] = max(durations.get(source, 0), (end - start).total_seconds())
+    return tuple(sorted(specs, key=lambda spec: -durations.get(spec.source_id, 0)))
+
+
+def order_catalogues(session_factory, run_id, specs):
+    from bankrotai.db import LotSyncRun
+
+    with session_factory() as session:
+        run = session.get(LotSyncRun, run_id)
+        if run and run.trigger_type in {"scheduled_incr", "scheduled_full", "manual_full"}:
+            return longest_walks_first(session, specs)
+    return specs

@@ -198,3 +198,13 @@ def test_registered_connector_uses_verified_source_specific_contract():
     assert detail.external_id == item.external_id
     assert detail.start_price == 246_800.0
     assert detail.auction_status == "closed"
+
+
+def test_verified_end_of_intake_does_not_close_the_auction():
+    content = html().decode().replace("Торги по лоту отменены", "Прием заявок завершен").encode()
+    client = DirectVertradesConnector(session=FakeSession(FakeResponse(content)))
+    detail = asyncio.run(fetch_vertrades_lot(client, "vertrades.ru:102259678:2"))
+    assert detail.auction_status == "unknown"
+    assert detail.raw_data["applications_closed"] is True
+    assert detail.raw_data["detail_status_verified"] is False
+    assert detail.start_price == 246_800.0

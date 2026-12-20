@@ -299,8 +299,9 @@ class AusibConnector(HtmlEtpConnector):
             try:
                 items.extend(await self._trade(trade))
             except SourceSchemaError as exc:
-                if str(exc) != missing or rejected:
+                if str(exc) not in {missing, "ausib.ru: inverted application interval"} or rejected:
                     raise
+                missing = str(exc)
                 rejected.append(quarantine_sample(procedure, reason=missing))
         if rejected and not items:
             raise SourceSchemaError(missing)

@@ -45,3 +45,18 @@ def _status(value: str) -> str:
     ):
         return "active"
     return "unknown"
+
+
+def _vertrades_status(value: str) -> str:
+    """Normalize only source statuses that have explicit evidence."""
+
+    normalized = _status(value)
+    if normalized != "unknown":
+        return normalized
+    if re.search(r"торги\s+по\s+лоту\s+отмен[её]н", value, re.I):
+        return "closed"
+    if re.search(r"заверш[её]нн?ые\s+торги", value, re.I):
+        return "closed"
+    if re.search(r"торги\s+заверш[её]н", value, re.I):
+        return "closed"
+    return "unknown"

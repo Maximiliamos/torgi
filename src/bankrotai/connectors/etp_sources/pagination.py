@@ -107,10 +107,23 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
-    if source == "zakazrf.ru" and page > 1 and soup.select("td.pager"):
+    if source in {"zakazrf.ru", "arbbitlot.ru", "centerr.ru", "etpu.ru"} and page > 1 and soup.select("td.pager"):
         for nav in soup.select("td.pager"):
             selected = [s.get_text(strip=True) for s in nav.select("span") if s.get_text(strip=True).isdecimal()]
             links = nav.select("a")
+            if source != "zakazrf.ru":
+                # ASP.NET switches to a new group at 11, 21, ... . A single
+                # page in the last group has only the previous group control.
+                labels = [a.get_text(strip=True) for a in links]
+                if (selected != [str(page)] or not labels
+                        or any("__doPostBack" not in a.get("href", "") for a in links)
+                        or any(t not in {"<<", "«"} and (not t.isdecimal() or int(t) >= page) for t in labels)
+                        or not (labels[-1] == str(page - 1) or
+                                (page % 10 == 1 and labels == ["<<"]))
+                        or any(t in {">", ">>", "»", "Далее", "...", "…"} for t in nav.stripped_strings)
+                        or links[-1].find_next_sibling("span") != nav.select("span")[-1]):
+                    return "unknown"
+                continue
             if (selected != [str(page)] or not links or links[-1].get_text(strip=True) != str(page - 1)
                     or any("__doPostBack" not in a.get("href", "") for a in links)
                     or any(t in {">", ">>", "»", "Далее"} for t in nav.stripped_strings)

@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 from bs4 import BeautifulSoup
 
 from bankrotai.domain import NormalizedLot
+from bankrotai.connectors.etp_sources.status_normalization import _vertrades_status
 
 if TYPE_CHECKING:
     from bankrotai.connectors.etp_sources.common import EtpSourceProfile, HtmlEtpConnector
@@ -195,22 +196,6 @@ def _provider_id(detail_url: str) -> str:
     ):
         raise VertradesCardError("invalid_shared_procedure_detail_url")
     return values[0]
-
-
-def _vertrades_status(value: str) -> str:
-    """Normalize only source statuses that have explicit evidence."""
-    from bankrotai.connectors.etp_sources.status_normalization import _status
-
-    normalized = _status(value)
-    if normalized != "unknown":
-        return normalized
-    if re.search(r"торги\s+по\s+лоту\s+отмен[её]н", value, re.I):
-        return "closed"
-    if re.search(r"заверш[её]нн?ые\s+торги", value, re.I):
-        return "closed"
-    if re.search(r"торги\s+заверш[её]н", value, re.I):
-        return "closed"
-    return "unknown"
 
 
 def catalogue_page_url(page: int) -> str:
@@ -817,7 +802,10 @@ async def fetch_vertrades_lot(
     if section.external_id != external_id:
         raise SourceSchemaError("vertrades.ru: fetched individual lot identity mismatch")
     normalized_status = _vertrades_status(section.status_text)
-    if normalized_status == "unknown":
+    intake_ended = bool(re.fullmatch(
+        r"при[её]м\s+заявок\s+(?:заверш[её]н|окончен)", section.status_text.strip(), re.I,
+    ))
+    if normalized_status == "unknown" and not intake_ended:
         raise SourceSchemaError("vertrades.ru: unrecognized explicit lot status")
     return NormalizedLot(
         external_id=section.external_id,
@@ -844,7 +832,9 @@ async def fetch_vertrades_lot(
             "lot_number": str(section.lot_number),
             "individual_lot_identity_verified": True,
             "detail_start_price_verified": True,
-            "detail_status_verified": True,
+            "detail_status_verified": normalized_status != "unknown",
+            "applications_closed": intake_ended,
+            "lot_status_text": section.status_text,
             "detail_dates_verified": (
                 section.application_deadline is not None or section.auction_at is not None
             ),
@@ -887,6 +877,9 @@ async def enrich_vertrades_lot(
             raise SourceSchemaError("vertrades.ru: listing and individual detail price differ")
 
     enriched = apply_detail(listing, detail, version=connector.detail_enrichment_version)
+    if detail.raw_data.get("applications_closed") and enriched.auction_status != "closed":
+        # Intake is over, but the result of the auction has not been published.
+        enriched.auction_status = "unknown"
     enriched.deposit_amount = detail.deposit_amount
     enriched.application_start_at = detail.application_start_at
     raw = dict(enriched.raw_data or {})

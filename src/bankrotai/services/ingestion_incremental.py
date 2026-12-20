@@ -113,7 +113,8 @@ def resume_checkpoint_for_source(
             classification = classify_source_error(row.error_message)
             if not fedresurs and not planned and (
                 not classification.retryable
-                or classification.category not in SAFE_RESUME_ERROR_CATEGORIES
+                or (classification.category not in SAFE_RESUME_ERROR_CATEGORIES
+                    and not (source_id == "m-ets.ru" and classification.category == "network_failure"))
             ):
                 continue
             connector_checkpoint = checkpoint.get("connector_checkpoint")
