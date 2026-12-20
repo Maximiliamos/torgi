@@ -1927,6 +1927,8 @@ def validate_geocoding_result(
     region_name: str | None,
     region_code: str | None = None,
 ) -> tuple[bool, str]:
+    if result is not None and result.source == "nspdmps" and result.error == "approximate_provider_point":
+        return False, "approximate_provider_point"
     if result is None or result.lat is None or result.lon is None:
         return False, "no_coordinates"
     if result.source in {"photon", "nominatim"} and is_region_only_address(result.query or address):
