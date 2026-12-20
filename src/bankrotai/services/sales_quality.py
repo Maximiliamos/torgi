@@ -157,7 +157,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
                quarantine.label("quarantined"))
         .select_from(history).join(ranked, ranked.c.id == history.id)
         .join(runs, runs.id == history.sync_run_id).where(ranked.c.position == 1))}
-    failed = {}
+    failed: dict[str, Any] = {}
     failures = runs.checkpoint_json["preflight"]["failed_sources"]
     for attempt in session.execute(select(runs.created_at, runs.id, runs.trigger_type,
                                           failures.label("sources")).where(catalogue).order_by(*order)):
