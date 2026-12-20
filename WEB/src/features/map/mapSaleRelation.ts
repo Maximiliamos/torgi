@@ -54,13 +54,13 @@ export function compareSales(a: MapLot, b: MapLot): Relation {
   const heading = (lot: MapLot) => tokens(lot.title).replace(/^лот\s*№\s*\d+[,.: -]+/u, "").slice(0, 70);
   const sharedHeading = heading(a).length === 70 && /\d/.test(heading(a)) && heading(a) === heading(b);
   const corresponding = sameDescription || sameTitle || sharedHeading || (prefix.length === 120 && /\d/.test(prefix) && tokens(b.description).startsWith(prefix));
-  if (sameAsset && sameDescription && compatible && samePrice && days < 1 && a.source !== b.source) return "same-event";
   if (sameDescription && sameAsset && x.auction && x.auction === y.auction && sameDeadline &&
       a.source !== b.source && (a.etp_url === b.source_url && !!a.etp_url || b.etp_url === a.source_url && !!b.etp_url)) return "same-event";
   if (!x.deadline || !y.deadline) {
     return a.source !== b.source && sameAsset && sameDescription && samePrice && compatible ? "series" : "unknown";
   }
   const days = Math.abs(Date.parse(x.deadline + "Z") - Date.parse(y.deadline + "Z")) / 86400000;
+  if (sameAsset && sameDescription && compatible && samePrice && days < 1 && a.source !== b.source) return "same-event";
   if (days >= 5 && sameAsset && (sameDescription || sameTitle) && compatible) {
     // Separate rounds need independent sale dates, not a rescheduled clock.
     if (x.auction && x.auction === y.auction) return "unknown";
