@@ -21,6 +21,15 @@ def lease_subject(text: str) -> bool:
         return True
     if re.search(r"\b(?:продаж[аиу]|прода[её]тся|в собственность|передан\w* в аренду|сдан\w* в аренду)\b", text):
         return False
+    # Restrictions on land use may coexist with an explicit rental offer.
+    # A generic reference to a restriction must not suppress the offered terms.
+    if re.search(
+        r"\b(?:целевое назначение арендуемого имущества|в проекте договора аренды|"
+        r"в аренду общей площадью|для заключения договора аренды|"
+        r"для строительства индивидуального жилого дома на праве аренды|"
+        r"состояние объектов аренды|срок аренды \d+ лет[.] в егрн)\b", text,
+    ):
+        return True
     if re.search(r"\b(?:обременени\w*|зарегистрирована аренда|уже передан\w*|действующ\w* договор аренды|собственник имущества)\b", text):
         return False
     if re.search(
