@@ -1033,3 +1033,18 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 @media(max-width:1180px){.reliabilityHero{grid-template-columns:1fr 1.6fr}.reliabilityHeroMeta{grid-column:1/-1;flex-direction:row;flex-wrap:wrap}.reliabilityHeroKpis{grid-template-columns:repeat(2,1fr)}.reliabilityTopGrid,.reliabilityBottomGrid{grid-template-columns:1fr 1fr}.reliabilityBottomGrid>div:last-child{grid-column:1/-1}.reliabilitySourceRow{grid-template-columns:1.3fr .9fr .9fr .9fr .7fr 1fr}.reliabilitySourceRow>span:last-child{display:none}}
 @media(max-width:760px){.reliabilityHero,.reliabilityTopGrid,.reliabilityBottomGrid{grid-template-columns:1fr}.reliabilityHeroKpis{grid-template-columns:1fr 1fr}.reliabilitySourceOverview{grid-template-columns:1fr}.reliabilityDonut{margin:auto}.reliabilitySearch{margin-left:0!important;min-width:0;width:100%}.reliabilitySourceHead{display:none}.reliabilitySourceButton{grid-template-columns:1fr 1fr}.reliabilitySourceButton>span:nth-child(n+5){display:none}.reliabilityBottomGrid>div:last-child{grid-column:auto}}
 @media(max-width:430px){.reliabilityHeroKpis{grid-template-columns:1fr}.reliabilityHeroKpis>div{border-right:0;border-bottom:1px solid #e7ecef}.reliabilityHeroKpis>div:last-child{border-bottom:0}.reliabilitySourceButton{grid-template-columns:1fr}.reliabilitySourceButton>span:nth-child(n+3){display:none}}
+
+.lotPhotoOpen { display:block; width:100%; height:100%; padding:0; border:0; background:none; cursor:zoom-in; }
+.lotPhotoViewer {
+  position:fixed; inset:0; margin:0; padding:0; border:0;
+  width:100%; height:100%; max-width:none; max-height:none;
+  background:#090c11; color:white; overflow:hidden;
+}
+.lotPhotoViewer img { display:block; width:100%; height:100%; object-fit:contain; }
+.lotPhotoViewer button {
+  position:absolute; display:grid; place-items:center; width:48px; height:48px;
+  background:#111827cc; color:white; border:1px solid #ffffff40; border-radius:50%;
+}
+.lotPhotoClose { top:16px; right:16px; }
+.lotPhotoViewer button:hover { background:#334155; }
+.lotPhotoViewer .mapPreviewCounter { right:50%; transform:translateX(50%); bottom:18px; font-size:14px; padding:6px 12px; }
