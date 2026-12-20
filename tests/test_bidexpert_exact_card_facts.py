@@ -353,18 +353,35 @@ def test_abbreviated_plot_with_single_cadastral_identity():
     assert exact(amount="цена по запросу").raw_data["initial_price_state"] == "invalid"
 
 
-def test_scheduled_budget_uses_spare_slots_without_raising_explicit_limits():
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock, patch
+def _wave(service, ids, result):
+    from bankrotai.services.date_review_budget import wave_ids
+    return wave_ids(ids, result, service.limit_per_source, service.adaptive_budget, service.waiting_sources)
 
-    specs = [SimpleNamespace(source_id="bidexpert.ru")]
-    for count, options, expected in (
-        (1, {"scheduled": True}, 1000),
-        (4, {"scheduled": True}, 500),
-        (1, {"scheduled": True, "limit_per_source": 500}, 500),
-        (1, {"scheduled": False}, 500),
+
+def test_scheduled_review_extends_only_after_waiting_sources_start():
+    from types import SimpleNamespace
+    service = MapAuctionDateRefresh(sessions(), scheduled=True)
+    result = SimpleNamespace(source_system="bidexpert.ru", items_failed=0)
+    service.waiting_sources = {"other.ru"}
+    ids = list(range(1200))
+    assert list(_wave(service, ids, result)) == ids[:500]
+    wave_ids = _wave(service, ids, result)
+    assert [next(wave_ids) for _ in range(500)] == ids[:500]
+    service.waiting_sources.clear()
+    assert list(wave_ids) == ids[500:1000]
+    assert list(_wave(service, ids, result)) == ids[:1000]
+    result.items_failed = 1
+    assert list(_wave(service, ids, result)) == ids[:500]
+
+
+def test_extension_preserves_explicit_manual_and_other_source_limits():
+    from types import SimpleNamespace
+    for source, options, expected in (
+        ("bidexpert.ru", {"scheduled": True, "limit_per_source": 500}, 500),
+        ("bidexpert.ru", {"scheduled": True, "limit_per_source": 25}, 25),
+        ("bidexpert.ru", {"scheduled": False}, 500),
+        ("other.ru", {"scheduled": True}, 500),
     ):
-        service = MapAuctionDateRefresh(sessions(), include_unmapped=True, max_concurrent_sources=3, **options)
-        with patch("bankrotai.services.map_auction_dates.run_bounded_sources", AsyncMock(return_value=[])):
-            asyncio.run(service._run_active("wave", specs * count))
-        assert service.bidexpert_limit == expected
+        service = MapAuctionDateRefresh(sessions(), **options)
+        result = SimpleNamespace(source_system=source, items_failed=0)
+        assert list(_wave(service, range(1200), result)) == list(range(expected))
