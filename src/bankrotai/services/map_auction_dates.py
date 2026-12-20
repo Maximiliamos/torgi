@@ -163,7 +163,7 @@ def _candidate_rows(session, published_ids, source):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
                        SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
-                       SourceLot.address, SourceLot.cadastral_number).where(
+                       SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
         yield from session.execute(query)
@@ -197,6 +197,14 @@ def _review_priority(item, now, latest_catalogue) -> int | None:
     deadline = source_auction_date(item, "application_deadline")
     if (start and deadline and start > deadline) or item.raw_data.get("date_conflicts"):
         return 1
+    if item.source_system == "bidexpert.ru":
+        receipt = item.raw_data.get(RECEIPT)
+        # Old date-only visits did not examine prices or media. Give unexamined
+        # cards a share of review slots without repeatedly retrying empty galleries.
+        if (not isinstance(receipt, dict) or not receipt.get("bidexpert_facts_checked")) and (
+            not getattr(item, "start_price", None) or not item.raw_data.get("bidexpert_gallery_v1")
+        ):
+            return 2
     if not (item.address or "").strip() or not (item.cadastral_number or "").strip():
         return 2
     return None
@@ -651,6 +659,9 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "property_fields_observed": [field for field, present in (
             ("address", property_address), ("cadastral_number", bool(property_numbers)),
         ) if present],
+        **({"bidexpert_facts_checked": True, "gallery_observed": bool(detail.raw_data.get("bidexpert_gallery_v1")),
+            "initial_price_observed": detail.start_price is not None}
+           if row.source_system == "bidexpert.ru" and (detail.raw_data or {}).get("source") == "bidexpert_detail_html" else {}),
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": evidence["auction_at_applicable"],
         "source_system": row.source_system, "external_id": row.external_id,

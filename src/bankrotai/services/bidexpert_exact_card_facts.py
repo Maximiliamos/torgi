@@ -58,7 +58,7 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
     if projection is None:
         return set()
     # A user decision is independent of the provider's price and sale type.
-    # Preserve it and keep the existing protection for media and location.
+    # Preserve it and keep the existing protection for location.
     reviewed = projection.review_status is not None
     old = source.raw_data or {}
     if any(_is_newer_than_fetch(value, fetched_at) for value in (
@@ -92,9 +92,12 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
                 proofs["start_price"] = {**proof, "sha256": digest(proof)}
                 raw["verified_source_fields"] = proofs
         gallery = detail_raw.get(GALLERY)
-        if not reviewed and isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
+        if isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
             source.source_system, source.external_id,
-        ) and gallery.get("image_urls") and GALLERY not in raw:
+        ) and gallery.get("image_urls") and not (isinstance(raw.get(GALLERY), dict)
+                and raw[GALLERY].get("image_urls")
+                and raw[GALLERY].get("source_system") == source.source_system
+                and raw[GALLERY].get("external_id") == source.external_id):
             raw[GALLERY] = {**gallery, "checked_at_utc": evidence["checked_at_utc"]}
             changes[GALLERY] = {"before": 0, "after": len(gallery["image_urls"])}
         # For an already located card, fill only a missing display address

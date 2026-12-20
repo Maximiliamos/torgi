@@ -241,3 +241,31 @@ def test_review_does_not_hide_verified_price_or_lease_and_remains_unchanged():
                 assert projection.start_price is None
             else:
                 assert projection.start_price == source.start_price == Decimal("152575")
+                assert trusted_preview_raw(source)["image_urls"] == [IMAGE]
+                assert source.raw_data["map_auction_dates_refresh"]["gallery_observed"] is True
+
+
+def test_stored_bidexpert_lease_is_hidden_before_another_detail_request():
+    from bankrotai.services.map_property_eligibility import map_property_eligible
+
+    row = {"identity_source_system": "bidexpert.ru", "category": "realty",
+           "title": "Нежилое помещение", "address": "г. Москва, ул. Садовая, д. 5"}
+    assert map_property_eligible({**row, "description": "Продажа помещения. Срок аренды 10 лет."})
+    assert map_property_eligible({**row, "title": "Продажа нежилого помещения",
+                                  "description": "Действует договор. Срок аренды 10 лет."})
+    assert not map_property_eligible({**row, "description": "Нежилое помещение. Срок аренды –364 дня"})
+    assert not map_property_eligible({**row, "title": "Лот №123 Москва Прием заявок 300 ₽ Подача заявок до: "
+                                      "12-12-2026 (1 день) Недвижимость аренда нежилого помещения"})
+
+
+def test_empty_gallery_can_be_repaired_from_verified_card():
+    lot = exact()
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        source = db.scalar(select(SourceLot))
+        source.raw_data = {**source.raw_data, "bidexpert_gallery_v1": {"image_urls": []}}
+        db.commit()
+    assert wave(factory, lot)["bidexpert_card_facts"]["bidexpert_gallery_v1"] == 1
+    with factory() as db:
+        assert trusted_preview_raw(db.scalar(select(SourceLot)))["image_urls"] == [IMAGE]

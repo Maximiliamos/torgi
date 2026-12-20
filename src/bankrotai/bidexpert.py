@@ -20,6 +20,7 @@ from bankrotai.services.catalogue_pagination import CataloguePageSignatures
 from bankrotai.services.bidexpert_gis_evidence import KEY as GIS_PUBLICATION_RECEIPT, make_bidexpert_gis_receipt
 from bankrotai.services.property_address_evidence import extract_asset_property_address, property_address_precision
 from bankrotai.services.linked_timing import form_kind
+from bankrotai.services.bidexpert_sale import lease_offer, lease_subject
 
 
 def _positive_amount(text: str | None) -> float | None:
@@ -55,30 +56,7 @@ class BidExpertClient:
     SEARCH_ENDPOINT = f"{BASE_URL}/bids/"
     RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0, 8.0)
     RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-    @staticmethod
-    def _lease_subject(text: str) -> bool:
-        """Only the offered right, never the provider's mixed trade category."""
-        text = " ".join(text.split()).casefold()
-        if re.search(
-            r"^(?:лот\s*№?\s*\d+\s*[-.:–]?\s*)?(?:аренда|субаренда|право аренды|"
-            r"(?:продажа|выкуп|предоставление) права аренды|заключение договора аренды|объект аренды|в аренду|к аренде предлага\w*)\b"
-            r"|\bправо (?:на )?заключения договора (?:суб)?аренды\b"
-            r"|\bвыставля\w* на право аренды\b", text,
-        ):
-            return True
-        if re.search(r"\b(?:продаж[аиу]|прода[её]тся|в собственность|передан\w* в аренду|сдан\w* в аренду)\b", text):
-            return False
-        return bool(re.search(
-            r"\b(?:предоставить|предоставляется|предлагается) в аренду\b"
-            r"|\bпредоставлени\w*[^;]{0,120}\bв аренду\b"
-            r"|(?:^|[,;:–—-])\s*в аренду сроком на\b"
-            r"|\bобъектом аренды является\b"
-            r"|\b(?:ежегодная|годовая|ежемесячная) арендная плата за\b"
-            r"|\bначальная (?:цена|сумма) арендной платы\b"
-            r"|\bвид права\s*[:–—-]\s*аренда сроком на\b"
-            r"|\b(?:размер|предмет аукциона)[^.]{0,160}\bарендн\w* плат"
-            r"|\bаукцион\w*[^.]{0,160}\bпо \(аренде\)", text,
-        ))
+    _lease_subject = staticmethod(lease_subject)
 
     def __init__(self, *, timeout: tuple[float, float] | float = (10, 45), session: requests.Session | None = None) -> None:
         self.timeout = timeout
@@ -471,7 +449,7 @@ class BidExpertClient:
         # The provider's wide "Вид торгов" may list both rental and sale.
         # A primary lease heading or an explicitly concluded notice clause
         # can distinguish one lot; a mention of an existing lease cannot.
-        rental = self._lease_subject(title) or self._lease_subject(description) or (
+        rental = lease_offer(title, description) or (
             known_kind == "notice" and bool(re.search(
                 r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
                 r"|(?:^|[.!;])\s*Право\s+аренды[.\s]*$", description, re.I,
