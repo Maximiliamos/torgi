@@ -163,7 +163,7 @@ def _candidate_rows(session, published_ids, source):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
                        SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
-                       SourceLot.address, SourceLot.cadastral_number).where(
+                       SourceLot.address, SourceLot.cadastral_number, SourceLot.processed_lot_id).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
         yield from session.execute(query)
@@ -229,6 +229,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     overdue: set[int] = set()
     zero: set[int] = set()
     priority: list[tuple[datetime, int, int]] = []
+    reports = {}
+    if prioritize_review and include_complete:
+        from bankrotai.db import LotIssueReport
+        # A report changes ordering only. Never use its contents as source facts,
+        # bypass cooldowns, or admit a lot outside the exact-publication query.
+        reports = dict(session.execute(select(
+            LotIssueReport.lot_id, func.max(LotIssueReport.created_at)
+        ).join(ProcessedLot, ProcessedLot.id == LotIssueReport.lot_id).where(
+            ProcessedLot.source_system == source,
+            LotIssueReport.created_at <= current.astimezone(timezone.utc).replace(tzinfo=None),
+        ).group_by(LotIssueReport.lot_id)).all())
     latest_catalogue = _latest_catalogue_start(session, source) if prioritize_review else None
     for row in rows:
         # A known legacy procedure ID cannot address an individual card. Keep
@@ -249,7 +260,10 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
-        if prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None:
+        reported = reports.get(row.processed_lot_id) if reports else None
+        if reported and (checked is None or reported.replace(tzinfo=timezone.utc) > checked):
+            priority.append((datetime.min.replace(tzinfo=timezone.utc), -1, row.id))
+        elif prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None:
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)

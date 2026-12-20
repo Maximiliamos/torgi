@@ -1044,3 +1044,37 @@ def test_synthetic_large_zero_cohort_advances_across_bounded_waves(monkeypatch):
                 "source_system": row["source_system"], "external_id": row["external_id"],
             }}
     assert attempted >= empty_ids
+
+
+def test_reports_prioritize_only_eligible_exact_cards_once_without_bypassing_cooldown():
+    from bankrotai.db import LotIssueReport
+    from bankrotai.services.map_auction_dates import VERSION
+
+    factory = sessions()
+    mapped(factory, count=6)
+    now = datetime.now(timezone.utc)
+    with factory() as s:
+        rows = list(s.scalars(select(SourceLot).order_by(SourceLot.id)))
+        target = rows[-1]
+        for _ in range(2):
+            s.add(LotIssueReport(lot_id=target.processed_lot_id, user_id="test", content="wrong address",
+                                 created_at=now.replace(tzinfo=None) - timedelta(hours=24)))
+        s.flush()
+
+        def queue(ids=None):
+            return candidates(s, ids, target.source_system, now=now, include_complete=True, prioritize_review=True)
+
+        assert queue()[0] == target.id
+        assert sorted(queue()) == [r.id for r in rows]
+        assert target.id not in queue([rows[0].processed_lot_id])
+        for hours in (30, 18, 1):
+            target.raw_data = {**target.raw_data, RECEIPT: {
+                "version": VERSION, "source_system": target.source_system, "external_id": target.external_id,
+                "checked_at_utc": (now - timedelta(hours=hours)).isoformat()}}
+            s.flush()
+            if hours == 30:
+                assert queue()[0] == target.id
+            elif hours == 18:
+                assert target.id in queue() and queue()[0] != target.id
+            else:
+                assert target.id not in queue()
