@@ -572,6 +572,10 @@ describe("direct Yandex tile transport", () => {
     expect(await screen.findByText("Гараж на площадке")).toBeInTheDocument();
     expect(screen.queryByText("Лоты в этой точке: 2")).not.toBeInTheDocument();
     expect(screen.getByAltText("Фотография лота")).toHaveAttribute("src", "https://example.test/garage.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+    act(() => send(frame, "bankrotai-cluster-select", { lotIds: [88, 77], lots }));
+    expect(await screen.findByText("Гараж на площадке")).toBeInTheDocument();
+    expect(screen.queryByText("Лоты в этой точке: 2")).not.toBeInTheDocument();
   });
 
   it("opens a direct-tile group in the left list and selects a specific publication", async () => {
