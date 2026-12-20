@@ -503,6 +503,7 @@ function YandexDesktopMap({
   active,
   onSelect,
   onClusterSelect,
+  openPointIds,
   onPublicationGroups,
   onViewport,
   onRendered,
@@ -521,6 +522,7 @@ function YandexDesktopMap({
   active: boolean;
   onSelect: (id: number, preview?: MapTileFeature | null) => void;
   onClusterSelect: (ids: number[], previews: MapTileFeature[]) => void;
+  openPointIds: number[];
   onPublicationGroups: (groups: PublicationGroup[]) => void;
   onViewport: (bounds: [number, number, number, number], zoom: number) => void;
   onRendered: (durationMs: number, count: number) => void;
@@ -549,6 +551,12 @@ function YandexDesktopMap({
     if (groups.length) groupListener.current(groups);
   }), [postCommand]);
   React.useEffect(() => { publicationResolver.activate(); return () => publicationResolver.dispose(); }, [publicationResolver]);
+  // Cached details can finish before the iframe's cluster-select message.
+  React.useLayoutEffect(() => {
+    if (openPointIds.length < 2) return;
+    const groups = publicationResolver.groupsForPoint(openPointIds);
+    if (groups?.length) groupListener.current(groups);
+  }, [openPointIds, publicationResolver]);
   const reviewOverlay = React.useMemo(() => new MapReviewOverlay(fetchMapReviewStatuses,
     items => postCommand("apply-review-statuses", { items })), [postCommand]);
   const directFilterKey = directMapFilterSignature(directFilters);
@@ -1912,6 +1920,7 @@ export function MapView({
               setSelectedPublicationIds(selected.lotIds);
             }
           }}
+          openPointIds={coincidentLotIds}
           onClusterSelect={(ids, previews) => {
             if (qaMode) qa.setQaSelected(ids[0] ?? null);
             else { setSelectedLot(null); setSelectedPublicationIds([]); setCoincidentLotIds(Array.from(new Set(ids))); setCoincidentPreviews(previews); setSelectedLotId(null); }

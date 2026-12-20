@@ -50,6 +50,9 @@ export class MapPublicationResolver {
   constructor(private load: (id: number) => Promise<MapLot>, private publish: (groups: PublicationGroup[]) => void) {}
   activate() { this.disposed = false; this.drain(); }
   dispose() { this.disposed = true; }
+  groupsForPoint(ids: number[]) {
+    return this.proven.get([...new Set(ids)].sort((a, b) => a - b).join(","));
+  }
   private detail(id: number) {
     if (!this.details.has(id)) this.details.set(id, new Promise<MapLot>((resolve, reject) => {
       this.queue.push(async () => { try { resolve(await this.load(id)); } catch (error) { reject(error); this.details.delete(id); } });
