@@ -1070,3 +1070,74 @@ def test_explicit_replay_is_bounded_and_keeps_historical_holds(monkeypatch):
     with scope() as session:
         assert session.scalar(select(GeoFailure.status).where(GeoFailure.lot_id == 2)) == "p7_queued"
         assert session.scalar(select(GeoFailure.status).where(GeoFailure.lot_id == 3)) == "terminal"
+
+
+def test_scheduled_geo_reserves_a_bounded_lane_for_old_due_network_waits(monkeypatch) -> None:
+    import redis
+
+    from bankrotai import tasks
+    from bankrotai.services import map_publication_job
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+
+    @contextmanager
+    def scope():
+        with Session(engine) as session:
+            yield session
+            session.commit()
+
+    now = utc_now()
+    with scope() as session:
+        # The existing ranking would always prefer these new CFO lots to the old wait.
+        lots = [
+            ProcessedLot(external_id=f"wait-fairness-{i}", source="test", source_system="test",
+                         title="Земельный участок", description="", category="land",
+                         region_name="Ярославская область", region_code="76",
+                         address=f"Ярославль, улица Свободы, {i}", auction_status="active")
+            for i in range(1, 16)
+        ]
+        session.add_all(lots)
+        session.flush()
+        older, newer, future = (lot.id for lot in lots[-3:])
+        for index, lot_id in enumerate((older, newer, future)):
+            session.add(GeoFailure(
+                lot_id=lot_id, status="network_wait", error_message="network failure fixture",
+                last_failed_at=now - timedelta(minutes=3 - index),
+                next_retry_at=now + timedelta(minutes=10) if index == 2 else now - timedelta(seconds=1),
+            ))
+
+    class NoRedis:
+        @classmethod
+        def from_url(cls, *_args, **_kwargs):
+            return cls()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(map_publication_job, "map_needs_geo_pause", lambda _: False)
+    monkeypatch.setattr(tasks, "SessionLocal", scope)
+    monkeypatch.setattr(tasks, "_GEO_BATCH_LIMIT", 10)
+    monkeypatch.setattr(tasks, "_schedule_geocode_continuation", lambda _: {"status": "queued"})
+    monkeypatch.setattr(tasks, "_mark_map_dirty", lambda _: None)
+    monkeypatch.setattr(redis, "Redis", NoRedis)
+    monkeypatch.setattr(geo_backfill, "network_health_snapshot", lambda: {})
+    monkeypatch.setattr(geo_backfill, "_refresh_failures_for_current_strategy", lambda _: 0)
+    monkeypatch.setattr(geo_backfill, "requeue_localities_once", lambda _: 0)
+    monkeypatch.setattr(geo_backfill, "requeue_locality_repairs", lambda _: 0)
+    monkeypatch.setattr(geo_backfill, "resolve_lot_geo", lambda *args, **kwargs: CadastralObjectResult(
+        query=kwargs.get("address") or "", lat=57.6261, lon=39.8845, source="fixture", confidence="high",
+    ))
+
+    with scope() as session:
+        before = geo_backfill.geocoding_progress(session)
+    result = tasks.geocode_pending_lots_task.run()
+    assert result["queued"] == result["processed"] == result["geocoded"] == 10
+    assert older in result["geocoded_lot_ids"]["fixture"]
+    assert result["network_retry_selected"] == result["network_retry_geocoded"] == 1
+    assert newer not in result["geocoded_lot_ids"]["fixture"]
+    assert future not in result["geocoded_lot_ids"]["fixture"]
+    with scope() as session:
+        after = geo_backfill.geocoding_progress(session)
+    assert (before["network_wait"], before["network_wait_due"], before["network_wait_cooling_down"]) == (3, 2, 1)
+    assert (after["network_wait"], after["network_wait_due"], after["network_wait_cooling_down"]) == (2, 1, 1)

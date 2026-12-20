@@ -568,3 +568,46 @@ def test_postgres_data_integrity_audit_batches_geo_snapshots_and_detects_cycles(
         session.delete(first)
         session.delete(second)
         session.commit()
+
+
+def test_geo_network_release_uses_exact_failure_generation_on_postgres(engine, monkeypatch) -> None:
+    from datetime import timedelta, timezone
+
+    from bankrotai.db import GeoFailure
+    from bankrotai.services import geo_wait_release
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    old_failure, next_retry = now - timedelta(minutes=3), now + timedelta(minutes=5)
+
+    @contextmanager
+    def scope():
+        with Session(engine) as session:
+            yield session
+            session.commit()
+
+    with scope() as session:
+        lots = [_lot("pg-geo-wait-unchanged"), _lot("pg-geo-wait-updated")]
+        session.add_all(lots)
+        session.flush()
+        unchanged, updated = (lot.id for lot in lots)
+        for lot in lots:
+            session.add(GeoFailure(
+                lot_id=lot.id, status="network_wait", last_failed_at=old_failure, next_retry_at=next_retry,
+                error_message='{"attempts":[{"source":"nspd","reason":"read_timeout"}]}',
+            ))
+
+    def health(provider):
+        assert provider == "nspd"
+        with scope() as session:
+            row = session.scalar(select(GeoFailure).where(GeoFailure.lot_id == updated))
+            row.last_failed_at = now - timedelta(minutes=1)
+        return (now - timedelta(minutes=2)).replace(tzinfo=timezone.utc).timestamp()
+
+    monkeypatch.setattr(geo_wait_release, "last_available_success", health)
+    assert geo_wait_release.release_waits(scope, now) == 1
+    with scope() as session:
+        observed = {
+            row.lot_id: row.next_retry_at.replace(tzinfo=None)
+            for row in session.scalars(select(GeoFailure).where(GeoFailure.lot_id.in_([unchanged, updated])))
+        }
+        assert observed == {unchanged: now, updated: next_retry}
