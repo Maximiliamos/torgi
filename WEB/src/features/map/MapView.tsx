@@ -1,4 +1,4 @@
-import { MapPublicationResolver, publicationSources } from "./mapPublications";
+import { MapPublicationResolver, publicationSources, type PublicationGroup } from "./mapPublications";
 import React from "react";
 import {
   Check,
@@ -503,6 +503,7 @@ function YandexDesktopMap({
   active,
   onSelect,
   onClusterSelect,
+  onPublicationGroups,
   onViewport,
   onRendered,
   onTileError,
@@ -520,6 +521,7 @@ function YandexDesktopMap({
   active: boolean;
   onSelect: (id: number, preview?: MapTileFeature | null) => void;
   onClusterSelect: (ids: number[], previews: MapTileFeature[]) => void;
+  onPublicationGroups: (groups: PublicationGroup[]) => void;
   onViewport: (bounds: [number, number, number, number], zoom: number) => void;
   onRendered: (durationMs: number, count: number) => void;
   onTileError: () => void;
@@ -540,7 +542,12 @@ function YandexDesktopMap({
     [channel],
   );
 
-  const publicationResolver = React.useMemo(() => new MapPublicationResolver(fetchMapLotDetail, groups => postCommand("set-publication-groups", { groups })), [postCommand]);
+  const groupListener = React.useRef(onPublicationGroups);
+  React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
+  const publicationResolver = React.useMemo(() => new MapPublicationResolver(fetchMapLotDetail, groups => {
+    postCommand("set-publication-groups", { groups });
+    if (groups.length) groupListener.current(groups);
+  }), [postCommand]);
   React.useEffect(() => { publicationResolver.activate(); return () => publicationResolver.dispose(); }, [publicationResolver]);
   const reviewOverlay = React.useMemo(() => new MapReviewOverlay(fetchMapReviewStatuses,
     items => postCommand("apply-review-statuses", { items })), [postCommand]);
@@ -1886,6 +1893,25 @@ export function MapView({
           selectedLotGeometry={qaMode ? null : selectedLot?.geometry || null}
           active={active}
           onSelect={qaMode ? (id) => qa.setQaSelected(id) : selectLot}
+          onPublicationGroups={groups => {
+            if (qaMode || coincidentLotIds.length < 2) return;
+            const relevant = groups.filter(group => group.lotIds.every(id => coincidentLotIds.includes(id)));
+            if (!relevant.length) return;
+            const ids = coincidentLotIds.filter(id => !relevant.some(group =>
+              group.primaryId !== id && group.lotIds.includes(id)));
+            const previews = coincidentPreviews.map(item => {
+              const group = relevant.find(g => g.primaryId === Number(item.id));
+              return group ? { ...item, publication_ids: group.lotIds } : item;
+            });
+            setCoincidentLotIds(ids);
+            setCoincidentPreviews(previews);
+            const selected = relevant.find(group => ids.length === 1 ||
+              (selectedLotId != null && group.lotIds.includes(selectedLotId)));
+            if (selected) {
+              selectLot(selected.primaryId, previews.find(item => Number(item.id) === selected.primaryId));
+              setSelectedPublicationIds(selected.lotIds);
+            }
+          }}
           onClusterSelect={(ids, previews) => {
             if (qaMode) qa.setQaSelected(ids[0] ?? null);
             else { setSelectedLot(null); setSelectedPublicationIds([]); setCoincidentLotIds(Array.from(new Set(ids))); setCoincidentPreviews(previews); setSelectedLotId(null); }
