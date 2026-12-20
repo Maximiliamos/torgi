@@ -63,6 +63,7 @@ const moveTo = (id: string) => document.getElementById(id)?.scrollIntoView({ beh
 
 function useReliabilityModel({ refreshToken, role }: { refreshToken: number; role: string }) {
   const [summary, setSummary] = React.useState<ReliabilitySummary | null>(null);
+  const [sourceData, setSourceData] = React.useState<Awaited<ReturnType<typeof fetchReliabilitySources>>>();
   const [sources, setSources] = React.useState<ReliabilitySource[]>([]);
   const [sales, setSales] = React.useState<SalesSnapshot>();
   const [operations, setOperations] = React.useState<OperationsProgress | null>(null);
@@ -104,7 +105,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     }
     const core = [
       update(fetchReliabilitySummary(), names[0], setSummary),
-      update(fetchReliabilitySources(), names[1], value => { setSources(value.items); setSales(value.sales); }),
+      update(fetchReliabilitySources(), names[1], value => { setSourceData(value); setSources(value.items); setSales(value.sales); }),
     ];
     // Legacy journal/history endpoints can be slow. They must not hold the
     // aggregate dashboard, source table or manual refresh button hostage.
@@ -128,8 +129,10 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
 
   React.useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => { window.clearInterval(timer); requestVersion.current += 1; };
+    const resume = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", resume);
+    const timer = window.setInterval(resume, 30_000);
+    return () => { document.removeEventListener("visibilitychange", resume); window.clearInterval(timer); requestVersion.current += 1; };
   }, [load, refreshToken]);
 
   const geo = summary?.geo;
@@ -143,12 +146,14 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     missing_region: quality?.missing_region, missing_url: quality?.missing_url,
     non_positive_price: quality?.non_positive_price,
   };
-  const configured = summary?.sources.configured_total ?? null;
-  const stable = summary?.sources.healthy ?? null;
-  const degraded = summary?.sources.degraded ?? 0;
-  const failed = summary?.sources.failed ?? 0;
-  const paused = summary?.sources.paused_total ?? 0;
-  const notChecked = summary?.sources.not_checked ?? 0;
+  const counters = sourceData?.configured_total != null ? sourceData : summary?.sources;
+  const sourceTime = sourceData?.generated_at;
+  const configured = counters?.configured_total ?? null;
+  const stable = counters?.healthy ?? null;
+  const degraded = counters?.degraded ?? 0;
+  const failed = counters?.failed ?? 0;
+  const paused = counters?.paused_total ?? 0;
+  const notChecked = counters?.not_checked ?? 0;
   const count = configured ?? 0;
   const stableRatio = count ? (stable ?? 0) / count * 100 : 0;
   const partialRatio = count ? degraded / count * 100 : 0;
@@ -204,7 +209,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
   const exportPayload = () => ({
     schema_version: 1, generated_at: summary?.generated_at || null,
     system: summary?.system || null,
-    source_counts: summary?.sources || null,
+    source_counts: counters ? { configured_total: configured, healthy: stable, degraded, failed, paused_total: paused, not_checked: notChecked } : null, sources_at: sourceTime,
     sources: sources.map(s => ({
       canonical_id: s.canonical_id, display_name_ru: s.display_name_ru, aliases: s.aliases,
       configured: s.configured, overall_status: s.overall_status, freshness_status: s.freshness_status,
@@ -240,20 +245,23 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     finally { setAction(""); }
   };
 
-  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
+  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, sourceTime, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
 }
 
 type ReliabilityModel = ReturnType<typeof useReliabilityModel>;
 
 export function ReliabilityView(props: { refreshToken: number; role: string }) {
   const model = useReliabilityModel(props);
-  const { configured, copy, count, degraded, download, failed, failure, load, loading, notChecked, paused, refreshing, sourceDonut, sources, stable, stableRatio, staleBlocks, summary } = model;
+  const { configured, copy, count, degraded, download, failed, failure, load, loading, notChecked, paused, refreshing, sourceDonut, sources, sourceTime, stable, stableRatio, staleBlocks, summary } = model;
   return <section className="rel-dashboard" aria-label="Надёжность BankrotAI" aria-busy={loading}>
     <header className="rel-header">
       <div className="rel-heading"><ShieldCheck size={36} /><div><h1>Надёжность</h1><p>Состояние сбора, обработки и актуальности данных по всем источникам</p></div></div>
       <div className="rel-headerControls">
         <span className="rel-env"><Dot tone="ok" /> Production</span>
-        <span className="rel-updated">Обновлено: <b>{moscow(summary?.generated_at)}</b><small>Автообновление каждые 30 сек</small>{summary?.refresh_state && summary.refresh_state !== "fresh" && <small className="rel-textWarn" role="status">{summary.refresh_state === "error" ? "Показаны последние данные; обновление временно недоступно" : "Состояние обновляется в фоне"}</small>}{staleBlocks.length > 0 && <small className="rel-textWarn" role="status">Устарели: {staleBlocks.join(", ")}</small>}</span>
+        <span className="rel-updated">Обновлено: <b>{moscow(summary?.generated_at)}</b><small>Источники: {moscow(sourceTime)}</small><small>Автообновление каждые 30 сек</small>
+          {([["Сводка", summary?.generated_at], ["Источники", sourceTime]] as const).map(([label, at]) =>
+            at && Date.now() - timestampEpoch(at) > 120_000
+              ? <small key={label} className="rel-textWarn" role="status">{label} — данные старше 2 минут</small> : null)}{summary?.refresh_state && summary.refresh_state !== "fresh" && <small className="rel-textWarn" role="status">{summary.refresh_state === "error" ? "Показаны последние данные; обновление временно недоступно" : "Состояние обновляется в фоне"}</small>}{staleBlocks.length > 0 && <small className="rel-textWarn" role="status">Устарели: {staleBlocks.join(", ")}</small>}</span>
         <button className="rel-action" disabled={refreshing} onClick={() => void load()}><RefreshCcw size={16} className={refreshing ? "rel-spin" : ""} />{refreshing ? "Обновляем…" : "Обновить"}</button>
         <button className="rel-action" disabled={!summary} onClick={download}><Download size={16} />Экспорт отчёта</button>
       </div>

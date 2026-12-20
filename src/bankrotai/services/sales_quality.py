@@ -99,7 +99,7 @@ def _refresh() -> None:
             if data is not None:
                 _snapshot = data
             _failed = data is None
-            _next_refresh = time.monotonic() + (120 if _failed else 1800)
+            _next_refresh = time.monotonic() + (120 if _failed else 300)
             _refreshing = False
 
 
@@ -120,60 +120,82 @@ def catalogue_scanned(record: Any) -> bool:
 
 
 def sales_quality(session: Session) -> dict[str, Any]:
-    global _refreshing
-    run = session.execute(select(LotSyncRun.id, LotSyncRun.status, LotSyncRun.created_at,
-                                 LotSyncRun.checkpoint_json)
-        .where(LotSyncRun.trigger_type == "scheduled_incr")
-        .order_by(LotSyncRun.created_at.desc(), LotSyncRun.id.desc()).limit(1)).first()
+    global _refreshing, _failed, _next_refresh
     history = LotSyncSourceRun
+    runs = LotSyncRun
+    catalogue = runs.trigger_type.in_((
+        "scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
+        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
+    ))
+    order = (runs.created_at.desc(), runs.id.desc())
+    run = session.execute(select(runs.created_at, runs.status, runs.trigger_type)
+                          .where(catalogue).order_by(*order).limit(1)).first()
+    checkpoint = history.checkpoint_json
+    quarantine = checkpoint["quarantined_records"].as_integer()
     successes = dict(session.execute(
         select(history.source_system, func.max(history.finished_at))
-        .join(LotSyncRun, LotSyncRun.id == history.sync_run_id)
-        .where(history.status == "success", history.complete_source_run.is_(True), history.items_failed == 0,
-               LotSyncRun.trigger_type.in_(("scheduled_incr", "scheduled_retry")))
+        .join(runs, runs.id == history.sync_run_id)
+        .where(catalogue, history.status == "success", history.complete_source_run.is_(True),
+               history.items_failed == 0, func.coalesce(quarantine, 0) == 0)
         .group_by(history.source_system)
     ).all())
-    progress = {}
-    failed: set[str] = set()
+    # Rank narrow rows before reading potentially large checkpoints.
+    ranked = (select(history.id, func.row_number().over(
+        partition_by=history.source_system, order_by=order).label("position"))
+        .join(runs, runs.id == history.sync_run_id).where(catalogue).subquery())
+    progress = {r.source_system: r for r in session.execute(
+        select(history.source_system, history.status, history.items_seen, history.items_failed,
+               history.pages_scanned, history.items_inserted, history.complete_source_run,
+               runs.created_at, runs.id.label("run_id"), runs.trigger_type, runs.status.label("parent"),
+               checkpoint["catalogue_end_reached"].as_boolean().label("reached"),
+               checkpoint["phase"].as_string().label("phase"),
+               checkpoint["resume_cursor"].as_string().label("cursor"),
+               checkpoint["progress_current"].as_integer().label("current"),
+               checkpoint["progress_total"].as_integer().label("total"),
+               checkpoint["resume_cursor"].is_not(None).label("has_cursor"),
+               checkpoint["items_rejected"].as_integer().label("rejected"),
+               quarantine.label("quarantined"))
+        .select_from(history).join(ranked, ranked.c.id == history.id)
+        .join(runs, runs.id == history.sync_run_id).where(ranked.c.position == 1))}
+    failed: dict[str, Any] = {}
+    failures = runs.checkpoint_json["preflight"]["failed_sources"]
+    for attempt in session.execute(select(runs.created_at, runs.id, runs.trigger_type,
+                                          failures.label("sources")).where(catalogue).order_by(*order)):
+        for source in attempt.sources or ():
+            failed.setdefault(source, attempt)
     snapshot: dict[str, Any] | None
-    if run:
-        failed.update(((run.checkpoint_json or {}).get("preflight") or {}).get("failed_sources") or [])
-        progress = {r.source_system: r for r in session.execute(
-            select(LotSyncSourceRun.source_system, LotSyncSourceRun.status,
-                   LotSyncSourceRun.items_seen, LotSyncSourceRun.items_failed,
-                   LotSyncSourceRun.pages_scanned, LotSyncSourceRun.items_inserted,
-                   LotSyncSourceRun.complete_source_run,
-                   history.checkpoint_json["catalogue_end_reached"].as_boolean().label("reached"),
-                   history.checkpoint_json["phase"].as_string().label("phase"),
-                   history.checkpoint_json["resume_cursor"].as_string().label("cursor"),
-                   history.checkpoint_json["progress_current"].as_integer().label("current"),
-                   history.checkpoint_json["progress_total"].as_integer().label("total"),
-                   history.checkpoint_json["resume_cursor"].is_not(None).label("has_cursor"),
-                   LotSyncSourceRun.checkpoint_json["items_rejected"].as_integer().label("rejected"),
-                   LotSyncSourceRun.checkpoint_json["quarantined_records"].as_integer().label("quarantined"))
-            .where(LotSyncSourceRun.sync_run_id == run.id))}
     if session.get_bind().dialect.name == "sqlite":
         snapshot, refreshing, error = scan(session), False, False
     else:
         with _lock:
             if not _refreshing and time.monotonic() >= _next_refresh:
                 _refreshing = True
-                threading.Thread(target=_refresh, name="sales-quality", daemon=True).start()
+                try:
+                    threading.Thread(target=_refresh, name="sales-quality", daemon=True).start()
+                except RuntimeError:
+                    _refreshing, _failed = False, True
+                    _next_refresh = time.monotonic() + 120
+                    logging.getLogger(__name__).exception("Could not start sales snapshot")
             snapshot, refreshing, error = _snapshot, _refreshing, _failed
     items = []
     for source in SOURCES:
         record = progress.get(source)
         profile = _PROFILES.get(source)
         status = "blocked" if profile and profile.status == "blocked" else "unknown"
-        if source in failed:
+        attempt = record
+        failure = failed.get(source)
+        if failure and (not record or (failure.created_at, failure.id) > (record.created_at, record.run_id)):
+            attempt, record = failure, None
             status = "preflight_failed"
         if record:
             status = record.status
-            if run and run.status not in {"queued", "running"} and status in {"queued", "running"}:
+            if record.parent not in {"queued", "running"} and status in {"queued", "running"}:
                 status = "interrupted"
         complete = bool(record and status == "success" and record.complete_source_run
                         and not record.items_failed and not record.quarantined)
         items.append({"source": source, "status": status,
+                      "run_at": attempt.created_at if attempt else None,
+                      "trigger": attempt.trigger_type if attempt else None,
                       "complete": complete, "catalogue_scanned": catalogue_scanned(record),
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,

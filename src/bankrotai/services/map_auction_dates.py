@@ -703,8 +703,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.scheduled = scheduled
         super().__init__(session_factory, **kwargs)
         self.adaptive_budget = scheduled and limit_per_source is None
-        if limit_per_source is None:
-            limit_per_source = 500
+        limit_per_source = 500 if limit_per_source is None else limit_per_source
         if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
         self.limit_per_source, self.interval = limit_per_source, interval
@@ -722,7 +721,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.geo_field_counts: Counter = Counter()
         self.bidexpert_card_facts: Counter = Counter()
         self.bidexpert_observations: Counter = Counter()
-        self.bidexpert_limit = limit_per_source
+        self.waiting_sources: set[str] = set()
         self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
         self.published_ids: list[int] | None = []
         self.more_sources: set[str] = set()
@@ -759,10 +758,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             count = await refresh_links(self, run_id, groups, now, self._access_error)
             if count:
                 self.field_counts["linked_timing"] += count
-        # Only use spare time when every remaining source has a worker slot.
-        # Keep the existing request interval, deadline and explicit caller limits.
-        if self.adaptive_budget and len(specs) <= self.max_concurrent_sources:
-            self.bidexpert_limit = 1000
+        self.waiting_sources = {spec.source_id for spec in specs}
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
             sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
         failed = [r.source_system for r in results if r.status == "failed" or r.items_failed]
@@ -779,6 +775,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             "bidexpert_card_facts": dict(self.bidexpert_card_facts)}
 
     async def _refresh_source(self, run_id, spec):
+        self.waiting_sources.discard(spec.source_id)
         result = SourceSyncResult(source_system=spec.source_id, source_scope=self.scope)
         started = utc_now()
         self._upsert_source_run(run_id, result, started_at=started)
@@ -805,8 +802,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         last_request = 0.0
         failures = 0
         stopped = False
-        limit = self.bidexpert_limit if spec.source_id == "bidexpert.ru" else self.limit_per_source
-        for source_id in ids[:limit]:
+        from bankrotai.services.date_review_budget import wave_ids
+        for source_id in wave_ids(ids, result, self.limit_per_source, self.adaptive_budget, self.waiting_sources):
             if time.monotonic() >= self.deadline:
                 break
             self._raise_if_stalled(run_id)
@@ -822,6 +819,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             wait = self.interval - (time.monotonic() - last_request)
             if wait > 0:
                 await asyncio.sleep(wait)
+                if time.monotonic() >= self.deadline:
+                    break
             # A pause, provider circuit or network hold may be activated
             # while a long wave is running. Recheck before every request.
             with self.session_factory() as session:

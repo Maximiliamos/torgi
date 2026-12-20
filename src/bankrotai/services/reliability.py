@@ -291,6 +291,8 @@ def _current_error(item: Any) -> str | None:
         return None
     if item.last_success_at and item.last_success_at >= item.last_failure_at:
         return None
+    if item.last_error.endswith("date refresh deferred"):
+        return None
     return item.last_error
 
 
@@ -303,6 +305,9 @@ def _source_status(item: Any, *, paused: bool = False, retry_overdue: bool = Fal
         and getattr(item, "last_success_at", None) is None
     ):
         return "not_checked"
+    if (item.last_error and item.last_error.endswith("date refresh deferred") and item.last_failure_at
+            and (not item.last_success_at or item.last_success_at < item.last_failure_at)):
+        return "degraded"
     if item.status == "failed" or _current_error(item):
         return "failed"
     if (
@@ -367,7 +372,7 @@ def _legacy_reliability_sources(session: Session) -> dict[str, Any]:
                 "overall_status": overall,
                 "current_error": _safe_error(current_error),
                 "last_error": _safe_error(current_error),
-                "last_historical_error": _safe_error(item.last_historical_error),
+                "last_historical_error": _safe_error((item.last_error if not current_error else None) or item.last_historical_error),
                 "network_fingerprint": {},
                 "retry_overdue": retry_overdue,
             }
@@ -594,6 +599,13 @@ def reliability_sources(session: Session) -> dict[str, Any]:
     result["paused_total"] = sum(
         bool(row["paused"]) for row in result["items"] if row["configured"]
     )
+    active = [row for row in result["items"] if row["effective_scheduled"]]
+    result["current_full_snapshot_age"] = max(
+        (row["full_snapshot_age_seconds"] for row in active if row["full_snapshot_age_seconds"] is not None),
+        default=None,
+    )
+    result["stale"] = sum(row.get("freshness_status") == "stale" for row in active)
+    result["complete_fresh"] = sum(row.get("coverage_status") == "fresh" for row in active)
     result["inventory_total"] = len(inventory)
     result["inventory_configured_total"] = sum(bool(row["configured"]) for row in inventory_rows)
     result["inventory_registered_total"] = sum(bool(row["registered"]) for row in inventory_rows)
