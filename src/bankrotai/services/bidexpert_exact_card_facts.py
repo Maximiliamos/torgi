@@ -71,8 +71,15 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
     evidence = {"source_system": source.source_system, "external_id": source.external_id,
                 "source_url": detail.source_url, "checked_at_utc": fetched_at.isoformat()}
     forest = detail_raw.get("forest_use_only") is True
-    if detail_raw.get("typeTransaction") == "LEASE" or forest:
+    fraction = re.match(
+        r"^\s*(\d+)\s*/\s*(\d+)\s+дол(?:я|и|ей)\s+в\s+праве\s+общей\s+долевой\s+собственности\b",
+        detail.title or "", re.I,
+    )
+    share = bool(fraction and 0 < int(fraction[1]) < int(fraction[2]) and not is_sale_real_estate_lot(detail))
+    if detail_raw.get("typeTransaction") == "LEASE" or forest or share:
         reason = "bidexpert_forest_use" if forest else EXACT_LEASE_KIND
+        if share and not forest and detail_raw.get("typeTransaction") != "LEASE":
+            reason = "bidexpert_exact_share"
         previous = raw.get(PROOF) or {}
         if ((raw.get(FLAG) is not False or previous.get("reason") != reason)
                 and not _is_newer_than_fetch(parse_timestamp(previous.get("checked_at_utc")), fetched_at)):
