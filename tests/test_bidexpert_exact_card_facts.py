@@ -298,3 +298,15 @@ def test_municipal_rent_terms_and_existing_rights_on_sale():
         "Право заключения договора купли-продажи здания, находящегося в аренде",
     ):
         assert not lease_offer("Объект недвижимости", sale), sale
+
+
+def test_provider_non_sale_category_and_mixed_land_notices():
+    non_sale = field("Вид торгов", "Аренда, безвозмездное пользование, доверительное управление имуществом, иные договоры")
+    assert not is_sale_real_estate_lot(exact(extra=non_sale))
+    mixed = field("Вид торгов", "Аренда и продажа земельных участков")
+    assert is_sale_real_estate_lot(exact(extra=mixed))
+    for offer in ("Участок из земель населенных пунктов в аренду общей площадью 2620 кв.м.",
+                  "Предоставление земельного участка для заключения договора аренды",
+                  "Участок для строительства индивидуального жилого дома на праве аренды;",
+                  "Обременений нет. Целевое назначение арендуемого имущества: склад"):
+        assert not is_sale_real_estate_lot(exact(description=offer, extra=mixed))

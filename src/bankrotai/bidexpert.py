@@ -256,7 +256,7 @@ class BidExpertClient:
             # A local lot number in the subject can precede the site's card ID.
             # Require both an independently embedded URL and the fetched URL.
             pages = soup.select('input[name="page"]')
-            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,3}", numbers[0])
+            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,4}", numbers[0])
                     or not re.search(rf",\s*лот\s*№\s*{lot_id}\s*$", page_title, re.I)
                     or len(pages) != 1 or pages[0].get("type") != "hidden"
                     or pages[0].get("value") != endpoint
@@ -449,7 +449,11 @@ class BidExpertClient:
         # The provider's wide "Вид торгов" may list both rental and sale.
         # A primary lease heading or an explicitly concluded notice clause
         # can distinguish one lot; a mention of an existing lease cannot.
-        rental = lease_offer(title, description) or (
+        trade_category = self._detail_field(card, "Вид торгов")
+        non_sale = (trade_category or "").casefold().startswith(
+            "аренда, безвозмездное пользование, доверительное управление имуществом"
+        )
+        rental = non_sale or lease_offer(title, description) or (
             known_kind == "notice" and bool(re.search(
                 r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
                 r"|(?:^|[.!;])\s*Право\s+аренды[.\s]*$", description, re.I,
@@ -492,7 +496,7 @@ class BidExpertClient:
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
                 "source_status": source_status,
-                "provider_trade_category": self._detail_field(card, "Вид торгов"),
+                "provider_trade_category": trade_category,
                 "date_conflicts": sorted(conflicts),
                 "detail_status_evidence": status_evidence,
                 "current_stage_evidence": current_stages,
