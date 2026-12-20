@@ -56,4 +56,8 @@ def map_property_eligible(row: Mapping[str, Any]) -> bool:
         detail_level="projection", auction_type=row.get("auction_type"),
         raw_data={"typeTransaction": transaction},
     )
+    if evidence.source_system == "bidexpert.ru":
+        from bankrotai.services.bidexpert_sale import lease_offer
+        if lease_offer(evidence.title, evidence.description or ""):
+            return False
     return is_sale_real_estate_lot(evidence)
