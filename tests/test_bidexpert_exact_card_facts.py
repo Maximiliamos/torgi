@@ -310,3 +310,61 @@ def test_provider_non_sale_category_and_mixed_land_notices():
                   "Участок для строительства индивидуального жилого дома на праве аренды;",
                   "Обременений нет. Целевое назначение арендуемого имущества: склад"):
         assert not is_sale_real_estate_lot(exact(description=offer, extra=mixed))
+
+
+def test_sparse_detail_keeps_exact_photos_and_counts_zero_not_as_price():
+    lot = exact(title="Участокнеобразованный", description="Условный номер 74:21:0801010:ЗУ1",
+                amount="0,00 ₽", location="Челябинская область")
+    assert lot.start_price is None
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    result = wave(factory, lot)
+    assert result["bidexpert_observations"] == {"price_zero": 1, "gallery_found": 1}
+    with factory() as db:
+        source = db.scalar(select(SourceLot))
+        assert source.start_price is None
+        assert trusted_preview_raw(source)["image_urls"] == [IMAGE]
+
+
+def test_forest_use_is_not_a_property_sale_or_photo_source():
+    lot = exact(title="Лот № 29", description="Чойское лесничество, лесосека № 2",
+                extra=field("Вид торгов", "Аренда лесных участков и продажа лесных насаждений"))
+    assert not is_sale_real_estate_lot(lot)
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    result = wave(factory, lot)
+    assert result["bidexpert_card_facts"] == {"source_sale_eligibility": 1}
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+        raw = db.scalar(select(SourceLot)).raw_data
+        assert raw["source_sale_eligibility"] is False
+        assert "bidexpert_gallery_v1" not in raw
+
+
+def test_abbreviated_plot_with_single_cadastral_identity():
+    text = "Зем. уч., общ.пл. 40 001 кв.м., к/н: 50:30:0040103:147"
+    lot = exact(title=text, description=text)
+    assert lot.category == "land" and is_sale_real_estate_lot(lot)
+    assert exact(amount="цена по запросу").raw_data["initial_price_state"] == "invalid"
+
+
+def test_scheduled_budget_uses_spare_slots_without_raising_explicit_limits():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    specs = [SimpleNamespace(source_id="bidexpert.ru")]
+    for count, options, expected in (
+        (1, {"scheduled": True}, 1000),
+        (4, {"scheduled": True}, 500),
+        (1, {"scheduled": True, "limit_per_source": 500}, 500),
+        (1, {"scheduled": False}, 500),
+    ):
+        service = MapAuctionDateRefresh(sessions(), include_unmapped=True, max_concurrent_sources=3, **options)
+        with patch("bankrotai.services.map_auction_dates.run_bounded_sources", AsyncMock(return_value=[])):
+            asyncio.run(service._run_active("wave", specs * count))
+        assert service.bidexpert_limit == expected
