@@ -12,6 +12,10 @@ from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.domain import NormalizedLot
 
 
+class RoseltorgUnpricedGoods(SourceSchemaError):
+    """The numbered card explicitly offers movable goods without a price."""
+
+
 def _text(node):
     return _clean(node.get_text(" ", strip=True)) if node else ""
 
@@ -86,6 +90,10 @@ def parse_roseltorg(profile, content, url, external_id):
         " ".join([title, description, *(_text(x) for x in scope.select(".field-copyable"))]))))
     prices = {_text(x.select_one(".lot-sidebar__price-nums")).replace(" ", "")
               for x in scope.select(".lot-sidebar__price") if _text(x.select_one(".lot-price__title")) == "Начальная цена"}
+    if (not prices and not cadastres and not scope.select(".lot-sidebar__price")
+            and tags - sale in ({"Производственное оборудование и станки"}, {"Тара из полимерных материалов"})
+            and _text(scope.select_one(".lot-item__nmc")) == "НМЦ не указано"):
+        raise RoseltorgUnpricedGoods("Roseltorg non-property lot explicitly has no starting price")
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))

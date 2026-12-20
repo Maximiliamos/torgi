@@ -15,7 +15,7 @@ from test_persistent_ingestion import FakeConnector, lot, sessions  # noqa: F401
 from test_roseltorg_lots import card
 
 
-@pytest.mark.parametrize("failure", ["price", "identity", "access", "systemic_prices"])
+@pytest.mark.parametrize("failure", ["price", "identity", "access", "goods", "systemic_prices"])
 def test_roseltorg_ingestion_isolates_only_sparse_unverified_start_prices(sessions, monkeypatch, failure):
     source_id = "roseltorg.ru"
 
@@ -30,7 +30,7 @@ def test_roseltorg_ingestion_isolates_only_sparse_unverified_start_prices(sessio
         persist_lot(session, ros_lot(12, 424242), isolate_source=True)
         session.commit()
 
-    rejected_numbers = range(12, 16) if failure == "systemic_prices" else (12,)
+    rejected_numbers = range(12, 16) if failure in {"systemic_prices", "goods"} else (12,)
     listing = FakeConnector([[ros_lot(n, 100000) for n in rejected_numbers], [ros_lot(20, 28_205_000)]])
     connector = connector_registry.create(source_id)
     monkeypatch.setattr(connector, "search", listing.search)
@@ -44,7 +44,12 @@ def test_roseltorg_ingestion_isolates_only_sparse_unverified_start_prices(sessio
         if number in rejected_numbers:
             if failure == "access":
                 raise SourceAccessError("Unverified Roseltorg starting price")
-            if failure == "identity":
+            if failure == "goods":
+                html = html.replace("77:02:0020008:2010", "").replace("Нежилое помещение", "Станок")
+                html = html.replace('class="lot-sidebar__price"', 'class="other"').replace(
+                    'class="lot__text"', 'class="lot__category">Производственное оборудование и станки</div>'
+                    '<p class="lot-item__nmc">НМЦ не указано</p><div class="lot__text"')
+            elif failure == "identity":
                 html = html.replace(f"SALE-{number}", "SALE-999")
             else:
                 html = html.replace("28 205 000 ,00 ₽", "Цена не опубликована")
@@ -59,7 +64,9 @@ def test_roseltorg_ingestion_isolates_only_sparse_unverified_start_prices(sessio
     result = output["sources"][0]
     assert result["complete_source_run"] is False
     assert result["items_archived"] == 0
-    if failure == "price":
+    if failure == "goods":
+        assert 20 in detail_requests and not result["quarantined_records"] and not result["items_failed"]
+    elif failure == "price":
         assert detail_requests == [12, 20]
         assert result["status"] == "partial"
         assert result["quarantine_reasons"] == {"Unverified Roseltorg starting price": 1}
@@ -77,7 +84,7 @@ def test_roseltorg_ingestion_isolates_only_sparse_unverified_start_prices(sessio
         invalid = rows.pop(f"{source_id}:SALE-12-1")
         assert invalid.start_price == 424242
         assert invalid.last_sync_run_id != run_id
-        assert set(rows) == ({f"{source_id}:SALE-20-1"} if failure == "price" else set())
+        assert set(rows) == ({f"{source_id}:SALE-20-1"} if failure in {"price", "goods"} else set())
         if rows:
             valid = next(iter(rows.values()))
             assert valid.start_price == 28205000

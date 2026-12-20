@@ -13,6 +13,8 @@ import re
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
+
+from bankrotai.connectors.transient_http import request_with_retries
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 from bankrotai.connectors.etp_sources.application_timing_columns import catalogue_application_clocks
@@ -675,7 +677,7 @@ class SistematorgReadonlyClient:
         if type(page) is not int or page < 1:
             raise ValueError("sistematorg_invalid_page")
         if page == 1:
-            response = self._check_response(self.session.get(
+            response = self._check_response(request_with_retries(self.session, "get",
                 BASE_URL, timeout=self.timeout, allow_redirects=False,
             ))
             self._last_response, self._last_page = response, 1
@@ -696,7 +698,7 @@ class SistematorgReadonlyClient:
         )
         parsed = urlparse(action)
         action = parsed._replace(query="", fragment="").geturl()
-        response = self._check_response(self.session.get(
+        response = self._check_response(request_with_retries(self.session, "get",
             action,
             params=self._form_params(form, page),
             timeout=self.timeout,
@@ -709,7 +711,7 @@ class SistematorgReadonlyClient:
         trusted = _trusted_detail_url(detail_url)
         if trusted is None:
             raise ValueError("sistematorg_untrusted_detail_url")
-        response = self._check_response(self.session.get(
+        response = self._check_response(request_with_retries(self.session, "get",
             trusted[0], timeout=self.timeout, allow_redirects=False,
         ))
         return response

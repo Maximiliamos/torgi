@@ -672,8 +672,9 @@ class MetsPublicPilot:
         if detail and time.monotonic() < getattr(self, "_mirror_placeholder_until", 0.0):
             candidates = tuple(value for value in candidates if urlsplit(value).netloc != "meetings.m-ets.ru")
         placeholder_seen = False
+        attempts = iter((0.5, 1.0, 2.0, None))
         for request_url in candidates:
-            for delay in (0.5, 1.0, 2.0, None):
+            for delay in attempts:
                 response = None
                 stream_detail = detail and isinstance(self.session, requests.Session)
                 try:
@@ -738,10 +739,16 @@ class MetsPublicPilot:
                             self._mirror_placeholder_until = time.monotonic() + 60.0
                         break
                     return html
+                except requests.exceptions.SSLError:
+                    raise
                 except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
                     if delay is None:
                         raise
                     time.sleep(delay)
+                    # Preserve the four-request budget across both validated origins.
+                    if detail and request_url != candidates[-1] and delay >= 1.0:
+                        self._mirror_placeholder_until = time.monotonic() + 60.0
+                        break
                 finally:
                     if response is not None and stream_detail:
                         response.close()

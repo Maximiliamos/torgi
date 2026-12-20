@@ -1,14 +1,15 @@
 """Reconcile abandoned source progress in the replacement run transaction."""
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from bankrotai.db import LotSyncRun, LotSyncSourceRun
 
 
 def fail_expired_runs(session: Session, now: datetime) -> None:
-    abandoned = session.scalars(
+    expired = "Synchronization lease expired before a new run was created"
+    session.execute(
         update(LotSyncRun)
         .where(
             LotSyncRun.status.in_(("queued", "running")),
@@ -17,21 +18,28 @@ def fail_expired_runs(session: Session, now: datetime) -> None:
         .values(
             status="failed",
             finished_at=now,
-            error_message="Synchronization lease expired before a new run was created",
+            error_message=expired,
         )
-        .returning(LotSyncRun.id)
-    ).all()
-    if abandoned:
-        session.execute(
-            update(LotSyncSourceRun)
-            .where(
-                LotSyncSourceRun.sync_run_id.in_(abandoned),
-                LotSyncSourceRun.status.in_(("queued", "running")),
-            )
-            .values(
-                status="failed",
-                complete_source_run=False,
-                finished_at=now,
-                error_message="Parent synchronization lease expired before source completion",
-            )
+    )
+    # Older workers closed only the parent. Recover their dangling checkpoints
+    # too, retaining the original failure timestamp and all completed sources.
+    failed = select(LotSyncRun.id).where(
+        LotSyncRun.status == "failed", LotSyncRun.error_message == expired,
+        LotSyncRun.finished_at.is_not(None),
+    )
+    finished = select(LotSyncRun.finished_at).where(
+        LotSyncRun.id == LotSyncSourceRun.sync_run_id,
+    ).scalar_subquery()
+    session.execute(
+        update(LotSyncSourceRun)
+        .where(
+            LotSyncSourceRun.sync_run_id.in_(failed),
+            LotSyncSourceRun.status.in_(("queued", "running")),
         )
+        .values(
+            status="failed",
+            complete_source_run=False,
+            finished_at=finished,
+            error_message="Parent synchronization lease expired before source completion",
+        )
+    )

@@ -905,3 +905,25 @@ def test_streamed_exact_scoped_sku_after_old_three_mb_frontier_is_accepted(monke
     assert lot.external_id == "240512-1"
     assert lot.start_price == 22_500_000
     assert lot.cadastral_number == "48:20:0021101:37"
+
+
+def test_mets_mirror_transport_failure_falls_back_to_same_lot(monkeypatch):
+    import requests
+    import bankrotai.connectors.registry.mets_public as mod
+
+    calls = []
+
+    class MirrorOffline:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            if url.startswith("https://meetings.m-ets.ru/"):
+                raise requests.Timeout("read timeout")
+            return Response(DETAIL)
+
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    pilot = MetsPublicPilot(session=MirrorOffline())
+    assert pilot._get(URL) == DETAIL
+    assert calls == ["https://meetings.m-ets.ru/240512-1"] * 2 + [URL]
+    calls.clear()
+    assert pilot._get(URL) == DETAIL
+    assert calls == [URL]

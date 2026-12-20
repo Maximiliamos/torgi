@@ -691,6 +691,7 @@ class NationwideIngestionService:
             provider_refused = asyncio.Event()
             torgi_russia_refusal: Exception | None = None
             from bankrotai.services.torgi_russia_access import TorgiRussiaAccessRefused
+            from bankrotai.connectors.etp_sources.roseltorg import RoseltorgUnpricedGoods
 
             async def enrich_if_needed(lot: Any) -> None:
                 nonlocal torgi_russia_refusal
@@ -719,6 +720,11 @@ class NationwideIngestionService:
                 if needs_detail:
                     try:
                         await refresh_detail_evidence(lot, connector, enrichment_limit, provider_refused)
+                    except RoseltorgUnpricedGoods:
+                        observe_rejection(result, lot.external_id)
+                        current_raw["detail_enrichment_status"] = "failed"
+                        lot.raw_data = current_raw
+                        return
                     except Exception as exc:
                         if isinstance(exc, TorgiRussiaAccessRefused):
                             provider_refused.set()
