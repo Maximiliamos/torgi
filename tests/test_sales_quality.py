@@ -93,3 +93,43 @@ def test_quality_attributes_recheck_only_to_matching_publication():
             counts = next(item["counts"] for item in sales_quality(session)["items"]
                           if item["source"] == "torgi.gov.ru")
             assert counts["date_conflict"] == counts["date_unobserved"] == expected
+
+
+def test_catalogue_progress_per_source_survives_card_checks_and_unrelated_runs():
+    from datetime import timedelta
+
+    with sessions()() as session:
+        now = utc_now()
+        for i, trigger in enumerate(("manual_full", "scheduled_retry", "auction_dates", "manual_source_full")):
+            session.add(LotSyncRun(id=str(i), trigger_type=trigger, status="failed",
+                                   created_at=now + timedelta(seconds=i),
+                                   checkpoint_json={"preflight": {"failed_sources": ["m-ets.ru"]}} if i == 3 else {}))
+            session.flush()
+            for source in (["bidexpert.ru", "m-ets.ru", "vertrades.ru"] if i == 0 else
+                           ["bidexpert.ru"] if i < 3 else []):
+                session.add(LotSyncSourceRun(sync_run_id=str(i), source_system=source,
+                                             status="running" if i == 1 else "success",
+                                             complete_source_run=True, finished_at=now))
+            session.flush()
+        rows = {r["source"]: r for r in sales_quality(session)["items"]}
+        assert rows["bidexpert.ru"]["status"] == "interrupted"
+        assert rows["bidexpert.ru"]["trigger"] == "scheduled_retry"
+        assert rows["bidexpert.ru"]["last_complete"] == now
+        assert rows["m-ets.ru"]["status"] == "preflight_failed"
+        assert rows["m-ets.ru"]["seen"] is None
+        assert rows["vertrades.ru"]["trigger"] == "manual_full"
+        assert rows["vertrades.ru"]["run_at"] == now
+
+
+def test_deferred_check_is_not_a_provider_failure():
+    from types import SimpleNamespace
+
+    from bankrotai.services.reliability import _current_error, _source_status
+
+    state = SimpleNamespace(status="failed", last_failure_at=utc_now(), last_success_at=None,
+                            last_error="Provider circuit cooldown; date refresh deferred")
+    assert _current_error(state) is None
+    assert _source_status(state) == "degraded"
+    assert _source_status(state, paused=True) == "paused"
+    state.last_error = "Invalid lot status"
+    assert _source_status(state) == "failed"

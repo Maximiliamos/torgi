@@ -180,5 +180,5 @@ export type SalesSnapshot = {
   error: boolean;
   run_at: string | null;
   run_status: string | null;
-  items: Array<{ source: string; status: string; complete?: boolean; catalogue_scanned?: boolean; rejected?: number | null; quarantined?: number | null; last_complete: string | null; pages: number | null; added: number | null; seen: number | null; errors: number | null; counts: SaleCounts | null }>;
+  items: Array<{ source: string; run_at?: string | null; trigger?: string | null; status: string; complete?: boolean; catalogue_scanned?: boolean; rejected?: number | null; quarantined?: number | null; last_complete: string | null; pages: number | null; added: number | null; seen: number | null; errors: number | null; counts: SaleCounts | null }>;
 };
