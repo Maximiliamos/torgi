@@ -1,4 +1,5 @@
 import type { MapLot } from "../../lib/api";
+import { compareSales } from "./mapSaleRelation";
 
 export type PublicationGroup = { primaryId: number; lotIds: number[] };
 type Candidate = { id: number | string; title?: string };
@@ -13,12 +14,14 @@ function pointsTo(mirror: MapLot, native: MapLot): boolean {
       !!native.sources?.some(item => item.processed_lot_id === target));
 }
 
-/** Match only the server's exact sale evidence. Price, coordinates and clocks are not identity. */
+/** Keep map grouping separate from persistent source identity and sale timing. */
 export function sameMapPublication(a: MapLot, b: MapLot): boolean {
+  if (a.id === b.id || !source(a) || !source(b) || a.is_archived !== b.is_archived) return false;
+  const relation = compareSales(a, b);
+  if (relation !== "unknown") return relation !== "separate";
   const key = a.publication_identity_key;
   const sharedTarget = !!a.publication_target_id && a.publication_target_id === b.publication_target_id;
-  return a.id !== b.id && !!source(a) && !!source(b) && (source(a) !== source(b) || sharedTarget)
-    && a.is_archived === b.is_archived
+  return (source(a) !== source(b) || sharedTarget)
     && (pointsTo(a, b) || pointsTo(b, a) ||
       (typeof key === "string" && SALE_KEY.test(key) && key === b.publication_identity_key));
 }
@@ -26,12 +29,19 @@ export function sameMapPublication(a: MapLot, b: MapLot): boolean {
 export function publicationSources(primary: MapLot, details: MapLot[]): MapLot {
   const sources = new Map<string, MapLot["sources"][number]>();
   const proven = details.filter(lot => sameMapPublication(primary, lot));
-  for (const lot of [primary, ...proven]) {
+  const history = proven.some(lot => compareSales(primary, lot) === "repeat");
+  const rounds = [primary, ...proven];
+  if (history) rounds.sort((a, b) => (b.sale_evidence?.deadline || "").localeCompare(a.sale_evidence?.deadline || ""));
+  for (const lot of rounds) {
     const items = lot.sources?.length ? lot.sources : [{ processed_lot_id: lot.id,
       source_system: lot.source, external_id: lot.external_id, title: lot.title,
       price: lot.current_price ?? lot.start_price ?? null, url: lot.source_url, is_primary: lot.id === primary.id }];
-    for (const item of items) sources.set(`${item.processed_lot_id}|${item.source_system}|${item.external_id}`,
-      { ...item, is_primary: item.processed_lot_id === primary.id });
+    for (const item of items) {
+      const key = `${item.processed_lot_id}|${item.source_system}|${item.external_id}`;
+      if (!sources.has(key) || item.processed_lot_id === lot.id) sources.set(key,
+        { ...item, is_primary: item.processed_lot_id === primary.id,
+          round_deadline: history ? lot.sale_evidence?.deadline : null });
+    }
   }
   const images = [...new Set([primary, ...proven].flatMap(lot =>
     lot.image_urls?.length ? lot.image_urls : lot.image_url ? [lot.image_url] : []))];
@@ -87,8 +97,11 @@ export class MapPublicationResolver {
       if (group) group.push(result.value); else groups.push([result.value]);
     }
     const proven = groups.filter(items => items.length > 1).map(items => {
-      const primary = items.find(item => source(item) === "torgi.gov.ru") ||
-        items.find(item => !["bidexpert.ru", "torgi-russia.ru"].includes(source(item))) || items[0];
+      const history = items.some(item => compareSales(items[0], item) === "repeat");
+      const latest = history ? items.map(item => item.sale_evidence?.deadline || "").sort().pop() : null;
+      const choices = latest ? items.filter(item => item.sale_evidence?.deadline === latest) : items;
+      const primary = choices.find(item => source(item) === "torgi.gov.ru") ||
+        choices.find(item => !["bidexpert.ru", "torgi-russia.ru", "fedresurs.ru"].includes(source(item))) || choices[0];
       return { primaryId: primary.id, lotIds: items.map(item => item.id) };
     });
     this.proven.set(key, proven);

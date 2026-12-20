@@ -1074,6 +1074,9 @@ function LotPreview({
               <article key={`${source.processed_lot_id}-${source.external_id}`}>
                 <div>
                   <strong>{source.source_system}</strong>
+                  {source.round_deadline && (
+                    <span>{source.is_primary ? "Последние торги" : "Публикация"} · заявки до {formatMoscowDate(source.round_deadline)} МСК</span>
+                  )}
                   <span>Лот №{source.external_id}</span>
                   <small>
                     {source.title} · {money(source.price)}
