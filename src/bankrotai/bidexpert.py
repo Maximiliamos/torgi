@@ -22,6 +22,34 @@ from bankrotai.services.property_address_evidence import extract_asset_property_
 from bankrotai.services.linked_timing import form_kind
 
 
+def _positive_amount(text: str | None) -> float | None:
+    normalized = " ".join((text or "").split())
+    if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+)(?:[,.][0-9]{1,2})?(?: *(?:₽|руб[.]?))?", normalized, re.I):
+        return None
+    price = parse_money(normalized)
+    return price if price is not None and 0 < price < 10_000_000_000_000 else None
+
+
+def _catalogue_prices(nodes):
+    # The same card can show two roles in one block or separate blocks.
+    # An unlabelled amount remains display-only, even for an auction.
+    amounts: dict[str, set[float | None]] = {"начальная": set(), "текущая": set(), "display": set()}
+    for node in nodes:
+        text = " ".join(node.get_text(" ", strip=True).casefold().split())
+        parts = re.split(r"(?<!\S)(начальная|текущая) цена *: *", text)
+        if parts[0].strip():
+            amounts["display"].add(_positive_amount(parts[0]))
+        for role, value in zip(parts[1::2], parts[2::2]):
+            amount = _positive_amount(value)
+            amounts[role].add(amount)
+            amounts["display"].add(amount)
+    def unique(role: str) -> float | None:
+        values = amounts[role]
+        return next(iter(values)) if len(values) == 1 else None
+
+    return unique("начальная"), unique("текущая"), unique("display")
+
+
 class BidExpertClient:
     BASE_URL = "https://bidexpert.ru"
     SEARCH_ENDPOINT = f"{BASE_URL}/bids/"
@@ -289,10 +317,7 @@ class BidExpertClient:
             else None
         )
         price_text = self._detail_field(card, "Начальная цена")
-        amount = re.fullmatch(r"[0-9][0-9 ]*(?:[,.][0-9]{1,2})?(?:\s*(?:₽|руб[.]?))?", price_text or "", re.I)
-        price = parse_money(amount[0]) if amount else None
-        # Public notices can show a zero placeholder without offering a price.
-        price = price if price is not None and price > 0 else None
+        price = _positive_amount(price_text)
         source_status = self._detail_field(card, "Статус") or ""
         schedules = (
             card.parent.select(":scope > .bids-stages > .stages-list")
@@ -623,15 +648,7 @@ class BidExpertClient:
             status_node = card.select_one(".bids-card-status")
             source_status = status_node.get_text(" ", strip=True) if status_node else ""
             status = "scheduled" if source_status.casefold() in {"опубликован", "опубликована"} else _status(source_status)
-            price_node = card.select_one(".bids-card-price")
-            price_text = price_node.get_text(" ", strip=True) if price_node else ""
-            price = parse_money(price_text)
-            if price is not None and price <= 0:
-                price = None
-            # A generic advertised amount is not an initial/current price.
-            price_kind = re.match(r"^(начальная|текущая)\s+цена\s*:", price_text, re.I)
-            start_price = price if price_kind and price_kind[1].casefold() == "начальная" else None
-            current_price = price if price_kind and price_kind[1].casefold() == "текущая" else None
+            start_price, current_price, price = _catalogue_prices(card.select(".bids-card-price"))
             deadline_text = card.select_one(".bids-card-deadline")
             raw_deadline = deadline_text.get_text(" ", strip=True) if deadline_text else ""
             # The newly observed list doesn't declare a timezone. Retain the

@@ -74,3 +74,20 @@ def test_rendered_mixed_region_assets_do_not_select_first_region_or_address():
     lot, = BidExpertClient().parse_listing_html(page(html, 1), filters=BidExpertSearchFilters())
     assert lot.raw_data["cadastral_numbers"] == ["47:01:1012001:1364", "76:23:060906:119"]
     assert lot.region_slug is lot.address is lot.cadastral_number is None
+
+
+@pytest.mark.parametrize(("price", "start", "current"), [
+    ("Начальная цена: 900 000 ₽ Текущая цена: 650 000 ₽", 900000, 650000),
+    ("Текущая цена: 65 000,50 руб. Начальная цена: 90 000 руб.", 90000, 65000.5),
+    ("Начальная цена: по запросу, задаток 50 000 ₽", None, None),
+    ("Начальная цена: 10 000 ₽ Начальная цена: 15 000 ₽", None, None),
+    ("Начальная цена: 15 000 ₽</div><div class='bids-card-price'>Текущая цена: 12 000 ₽", 15000, 12000),
+    ("Начальная цена: -5 000 ₽", None, None),
+    ("Начальная цена: 1 200 000 ₽/мес.", None, None),
+])
+def test_rendered_prices_require_unambiguous_amount_per_role(monkeypatch, price, start, current):
+    client = BidExpertClient()
+    response = SimpleNamespace(text=page(card("1001", price=price), 1), url="https://bidexpert.ru/bids/?p=1")
+    monkeypatch.setattr(client, "_get_with_retry", lambda **kwargs: response)
+    lots, _ = client.search_lots(BidExpertSearchFilters(page=1))
+    assert (lots[0].start_price, lots[0].current_price) == (start, current)
