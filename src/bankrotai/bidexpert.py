@@ -55,13 +55,30 @@ class BidExpertClient:
     SEARCH_ENDPOINT = f"{BASE_URL}/bids/"
     RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0, 8.0)
     RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-    LEASE_LISTING_PATTERNS = (
-        re.compile(r"\bобъект\s+аренды\b", re.I),
-        re.compile(r"\bк\s+аренде\s+предлага", re.I),
-        re.compile(r"\bправо\s+заключения\s+договора\s+аренды\b", re.I),
-        re.compile(r"\b(?:размер|предмет\s+аукциона)[^.]{0,160}\bарендн\w*\s+плат", re.I),
-        re.compile(r"\bаукцион\w*[^.]{0,160}\bпо\s+(?:продаже\s+)?\(аренде\)", re.I),
-    )
+    @staticmethod
+    def _lease_subject(text: str) -> bool:
+        """Only the offered right, never the provider's mixed trade category."""
+        text = " ".join(text.split()).casefold()
+        if re.search(
+            r"^(?:лот\s*№?\s*\d+\s*[-.:–]?\s*)?(?:аренда|субаренда|право аренды|"
+            r"(?:продажа|выкуп|предоставление) права аренды|заключение договора аренды|объект аренды|в аренду|к аренде предлага\w*)\b"
+            r"|\bправо (?:на )?заключения договора (?:суб)?аренды\b"
+            r"|\bвыставля\w* на право аренды\b", text,
+        ):
+            return True
+        if re.search(r"\b(?:продаж[аиу]|прода[её]тся|в собственность|передан\w* в аренду|сдан\w* в аренду)\b", text):
+            return False
+        return bool(re.search(
+            r"\b(?:предоставить|предоставляется|предлагается) в аренду\b"
+            r"|\bпредоставлени\w*[^;]{0,120}\bв аренду\b"
+            r"|(?:^|[,;:–—-])\s*в аренду сроком на\b"
+            r"|\bобъектом аренды является\b"
+            r"|\b(?:ежегодная|годовая|ежемесячная) арендная плата за\b"
+            r"|\bначальная (?:цена|сумма) арендной платы\b"
+            r"|\bвид права\s*[:–—-]\s*аренда сроком на\b"
+            r"|\b(?:размер|предмет аукциона)[^.]{0,160}\bарендн\w* плат"
+            r"|\bаукцион\w*[^.]{0,160}\bпо \(аренде\)", text,
+        ))
 
     def __init__(self, *, timeout: tuple[float, float] | float = (10, 45), session: requests.Session | None = None) -> None:
         self.timeout = timeout
@@ -454,12 +471,7 @@ class BidExpertClient:
         # The provider's wide "Вид торгов" may list both rental and sale.
         # A primary lease heading or an explicitly concluded notice clause
         # can distinguish one lot; a mention of an existing lease cannot.
-        rental = bool(re.match(
-            r"^(?:право\s+(?:на\s+)?заключения\s+договора\s+аренды|"
-            r"аренда\b|выставля\w*\s+на\s+право\s+аренды|"
-            r"(?:предварительное\s+согласование\s+)?предоставлени\w*[^.]{0,120}\bв\s+аренду\b)",
-            title, re.I,
-        )) or (
+        rental = self._lease_subject(title) or self._lease_subject(description) or (
             known_kind == "notice" and bool(re.search(
                 r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
                 r"|(?:^|[.!;])\s*Право\s+аренды[.\s]*$", description, re.I,
@@ -633,7 +645,7 @@ class BidExpertClient:
             body = " ".join(line for line in paragraphs
                             if line.casefold() not in {"недвижимость", "земельные участки", "транспорт"}).strip()
             title = body or heading
-            if any(pattern.search(title) for pattern in self.LEASE_LISTING_PATTERNS):
+            if self._lease_subject(title):
                 continue
             numbers = extract_cadastral_numbers(body)
             cadastral_regions = {number.split(":", 1)[0].zfill(2) for number in numbers}
@@ -705,12 +717,14 @@ class BidExpertClient:
             title = title_node.get_text(" ", strip=True) if title_node else text
             # Exclude the transaction itself being a lease, while retaining a
             # sale whose description merely says the underlying land is leased.
-            if any(pattern.search(title) for pattern in self.LEASE_LISTING_PATTERNS):
+            if self._lease_subject(title):
                 continue
             numbers = extract_cadastral_numbers(title)
-            price_node = card.select_one(".start-price")
-            price = parse_money(price_node.get_text(" ", strip=True) if price_node else None)
-            price = price if price is not None and price > 0 else None
+            amounts = {
+                _positive_amount(re.sub(r"^начальная\s+цена\s*:\s*", "", node.get_text(" ", strip=True), flags=re.I))
+                for node in card.select(".start-price")
+            }
+            price = next(iter(amounts)) if len(amounts) == 1 else None
             # Read the official catalogue field even when its value no
             # longer uses an inner span. A title-only fallback must explicitly
             # name the deadline and its time zone before publishing a clock.

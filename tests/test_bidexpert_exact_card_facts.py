@@ -199,3 +199,45 @@ def test_sparse_list_cannot_retain_a_price_with_corrupted_exact_receipt():
         assert retained_exact_initial_price(source, listed(lot)) == source.start_price
         source.raw_data["verified_source_fields"]["start_price"]["checked_at_utc"] = "stale"
         assert retained_exact_initial_price(source, listed(lot)) is None
+
+
+def test_lease_subject_in_description_beats_generic_heading_but_not_existing_encumbrance():
+    mixed = field("Вид торгов", "Аренда и продажа земельных участков")
+    for subject in (
+        "Право аренды земельного участка из состава земель сельскохозяйственного назначения",
+        "Земельный участок площадью 890 кв. м, в аренду сроком на 20 лет",
+        "Земельный участок для ИЖС. Вид права – аренда сроком на 20 лет",
+        "Извещение о намерении предоставить в аренду на 20 лет земельный участок",
+        "Аукцион на право заключения договора аренды помещения",
+        "Ежегодная арендная плата за находящийся в государственной собственности участок",
+        "Земельный участок. Начальная цена арендной платы в год за земельный участок – 2700 рублей",
+        "Выкуп права аренды",
+        "Объектом аренды является нежилое помещение",
+    ):
+        lot = exact(title="Земельный участок", description=subject, extra=mixed)
+        assert lot.raw_data.get("typeTransaction") == "LEASE", subject
+        assert not is_sale_real_estate_lot(lot)
+    for sale in ("Продажа здания. Земельный участок передан в аренду сроком на 5 лет.",
+                 "Помещение продаётся с обременением. Договор аренды действует до 2030 года.",
+                 "Земельный участок предоставляется в собственность или в аренду сроком на 20 лет.",
+                 "Продажа земельного участка. Объект аренды ранее был передан арендатору."):
+        assert exact(description=sale, extra=mixed).raw_data.get("typeTransaction") is None
+
+
+def test_review_does_not_hide_verified_price_or_lease_and_remains_unchanged():
+    for lot, rental in ((exact(), False), (exact(title="Аренда помещения"), True)):
+        factory = sessions()
+        with factory() as db:
+            projection = persist_lot(db, listed(lot))
+            projection.review_status = "rejected"
+            db.commit()
+        wave(factory, lot)
+        with factory() as db:
+            projection = db.scalar(select(ProcessedLot))
+            source = db.scalar(select(SourceLot))
+            assert projection.review_status == "rejected" and not projection.is_archived
+            if rental:
+                assert source.raw_data["source_sale_eligibility"] is False
+                assert projection.start_price is None
+            else:
+                assert projection.start_price == source.start_price == Decimal("152575")

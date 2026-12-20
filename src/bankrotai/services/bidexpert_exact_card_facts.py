@@ -55,8 +55,11 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
         ProcessedLot.id == source.processed_lot_id,
         ProcessedLot.source_system == source.source_system, ProcessedLot.external_id == source.external_id,
     ).with_for_update())
-    if projection is None or projection.review_status is not None:
+    if projection is None:
         return set()
+    # A user decision is independent of the provider's price and sale type.
+    # Preserve it and keep the existing protection for media and location.
+    reviewed = projection.review_status is not None
     old = source.raw_data or {}
     if any(_is_newer_than_fetch(value, fetched_at) for value in (
         source.last_seen_at, parse_timestamp(old.get("ingestion_observed_at")),
@@ -89,7 +92,7 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
                 proofs["start_price"] = {**proof, "sha256": digest(proof)}
                 raw["verified_source_fields"] = proofs
         gallery = detail_raw.get(GALLERY)
-        if isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
+        if not reviewed and isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
             source.source_system, source.external_id,
         ) and gallery.get("image_urls") and GALLERY not in raw:
             raw[GALLERY] = {**gallery, "checked_at_utc": evidence["checked_at_utc"]}
@@ -99,7 +102,7 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
         # ambiguous assets and every existing coordinate untouched.
         cadastre = detail.cadastral_number
         address = detail.address
-        if (property_address_precision(address) > 1 and cadastre and detail_raw.get("cadastral_numbers") == [cadastre]
+        if (not reviewed and property_address_precision(address) > 1 and cadastre and detail_raw.get("cadastral_numbers") == [cadastre]
                 and projection.cadastral_number == source.cadastral_number == cadastre
                 and set(projection.cadastral_numbers or [cadastre]) == {cadastre}
                 and all(previous == address or property_address_precision(previous) <= 1
