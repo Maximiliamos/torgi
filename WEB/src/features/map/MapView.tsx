@@ -821,6 +821,9 @@ function LotPreview({
       ? [lot.image_url]
       : [];
   const [imageIndex, setImageIndex] = React.useState(0);
+  const viewer = React.useRef<HTMLDialogElement>(null);
+  const step = (delta: number) =>
+    setImageIndex((i) => (i + delta + images.length) % images.length);
   React.useEffect(() => setImageIndex(0), [lot.id]);
 
   return (
@@ -830,7 +833,10 @@ function LotPreview({
       </button>
       <div className="mapPreviewMedia">
         {images.length ? (
-          <img src={images[imageIndex]} alt="Фотография лота" />
+          <button type="button" className="lotPhotoOpen" aria-label="Открыть фото на весь экран"
+            onClick={() => viewer.current?.showModal()}>
+            <img src={images[imageIndex]} alt="Фотография лота" />
+          </button>
         ) : (
           <div className="mapPreviewPlaceholder">
             Фотография лота отсутствует
@@ -860,6 +866,31 @@ function LotPreview({
           </>
         )}
       </div>
+      {images.length > 0 && (
+        <dialog key={lot.id} ref={viewer} className="lotPhotoViewer" aria-label="Фотографии лота"
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === "ArrowLeft") step(-1);
+            if (event.key === "ArrowRight") step(1);
+          }}>
+          <button type="button" className="lotPhotoClose" aria-label="Закрыть просмотр"
+            onClick={() => viewer.current?.close()}>
+            <X size={26} />
+          </button>
+          <img src={images[imageIndex]} alt="Увеличенная фотография лота" />
+          {images.length > 1 && (
+            <>
+              <button className="mapPreviewArrow mapPreviewArrow--left" aria-label="Предыдущее фото" onClick={() => step(-1)}>
+                <ChevronLeft />
+              </button>
+              <button className="mapPreviewArrow mapPreviewArrow--right" aria-label="Следующее фото" onClick={() => step(1)}>
+                <ChevronRight />
+              </button>
+              <span className="mapPreviewCounter" aria-live="polite">{imageIndex + 1} / {images.length}</span>
+            </>
+          )}
+        </dialog>
+      )}
       <div className="mapPreviewBody">
         <span className="mapPreviewSource">
           {lot.source_name || lot.source}
