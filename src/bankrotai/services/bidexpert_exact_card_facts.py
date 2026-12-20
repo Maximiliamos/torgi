@@ -18,6 +18,7 @@ from bankrotai.services.source_verification_metadata import verification_value
 
 EXACT_PRICE_KIND = "bidexpert_exact_initial_price"
 EXACT_LEASE_KIND = "bidexpert_exact_lease"
+GIS_PRICE_KIND = "bidexpert_verified_gis_initial_price"
 GALLERY = "bidexpert_gallery_v1"
 
 
@@ -37,6 +38,43 @@ def _trusted_detail(detail):
             and raw.get("detail_identity_verified") is True
             and raw.get("detail_external_id") == detail.external_id
             and raw.get("source") == "bidexpert_detail_html")
+
+
+def _official_price(session, source, projection, detail):
+    """Only the same official auction may supply an absent initial price."""
+    from bankrotai.services.bidexpert_gis_evidence import KEY, bidexpert_target, corroborated_gis_schedule
+
+    target = bidexpert_target(source)
+    raw = detail.raw_data or {}
+    if (not target or raw.get(KEY) != (source.raw_data or {}).get(KEY)
+            or raw.get("initial_price_state") not in {"zero", "absent"}
+            or source.is_archived or projection.is_archived or source.start_price is not None
+            or projection.start_price is not None):
+        return None
+    official = session.scalar(select(SourceLot).where(
+        SourceLot.source_system == "torgi.gov.ru", SourceLot.external_id == target,
+        SourceLot.is_active.is_(True), SourceLot.is_archived.is_(False)))
+    if not official or not official.processed_lot_id or not official.start_price:
+        return None
+    peer = session.get(ProcessedLot, official.processed_lot_id)
+    original = (official.raw_data or {}).get("raw")
+    if (not peer or peer.external_id != target or peer.source_system != official.source_system
+            or peer.start_price != official.start_price or not isinstance(original, dict)
+            or original.get("typeTransaction") != "sale" or original.get("currency") not in (None, "RUB")
+            or not corroborated_gis_schedule(source, official, bid_projection=projection, gis_projection=peer)):
+        return None
+    from decimal import InvalidOperation
+    try:
+        price = Decimal(str(original.get("priceMin")))
+        if (not price.is_finite() or not 0 < price < 10**13 or price != official.start_price
+                or price != price.quantize(Decimal("0.01"))
+                or any(Decimal(str(original[k])) != price for k in ("initialPrice", "startPrice")
+                       if original.get(k) is not None)):
+            return None
+    except InvalidOperation:
+        return None
+    return price, {"official_external_id": target, "official_url": official.source_url or official.lot_url,
+                   "official_field": "priceMin", "evidence_kind": GIS_PRICE_KIND}
 
 
 def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id):
@@ -89,15 +127,19 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
     elif is_sale_real_estate_lot(detail) and raw.get(FLAG) is not False:
         proofs = dict(raw.get("verified_source_fields") or {})
         previous_price = proofs.get("start_price") or {}
-        if detail.start_price is not None and not _is_newer_than_fetch(parse_timestamp(previous_price.get("checked_at_utc")), fetched_at):
-            price = Decimal(str(detail.start_price))
+        observed = detail.start_price
+        origin = {"evidence_kind": EXACT_PRICE_KIND}
+        if observed is None and (fallback := _official_price(session, source, projection, detail)):
+            observed, origin = fallback
+        if observed is not None and not _is_newer_than_fetch(parse_timestamp(previous_price.get("checked_at_utc")), fetched_at):
+            price = Decimal(str(observed))
             if (price.is_finite() and 0 < price < Decimal("10000000000000")
                     and projection.start_price in {None, price} and source.start_price in {None, price}
                     and (projection.start_price is None or source.start_price is None)):
                 changes["start_price"] = {"before": verification_value(projection.start_price),
                                           "after": verification_value(price)}
                 projection.start_price = source.start_price = price
-                proof = {**evidence, "value": verification_value(price), "evidence_kind": EXACT_PRICE_KIND}
+                proof = {**evidence, **origin, "value": verification_value(price)}
                 proofs["start_price"] = {**proof, "sha256": digest(proof)}
                 raw["verified_source_fields"] = proofs
         # For an already located card, fill only a missing display address
@@ -147,7 +189,7 @@ def retained_exact_initial_price(source, normalized):
     proof = ((source.raw_data or {}).get("verified_source_fields") or {}).get("start_price") or {}
     if (isinstance(proof, dict)
             and proof.get("sha256") == digest({key: value for key, value in proof.items() if key != "sha256"})
-            and proof.get("evidence_kind") == EXACT_PRICE_KIND
+            and proof.get("evidence_kind") in {EXACT_PRICE_KIND, GIS_PRICE_KIND}
             and proof.get("source_system") == source.source_system
             and proof.get("external_id") == source.external_id
             and proof.get("source_url") == (source.source_url or source.lot_url)

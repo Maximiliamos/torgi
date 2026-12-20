@@ -186,3 +186,25 @@ def test_date_worker_saves_navigation_without_grouping_receipt_and_exact_detail_
     apply_dates(session, source_id=row.id, detail=_bid(anchor_in_card=False),
                 fetched_at=checked + timedelta(seconds=1))
     assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"] is None
+
+
+@pytest.mark.parametrize("transaction,deadline,expected", [
+    ("sale", "07:00", True), ("lease", "07:00", False), ("sale", "07:01", False),
+])
+def test_bidexpert_zero_only_uses_exact_matching_official_sale(session, transaction, deadline, expected):
+    from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
+
+    detail = replace(_bid(deadline=deadline), auction_status="active")
+    detail.raw_data["initial_price_state"] = "zero"
+    mirror = persist_lot(session, detail, isolate_source=True)
+    gis = _gis()
+    gis.raw_data["raw"]["typeTransaction"] = transaction
+    _persist(session, gis)
+    session.flush()
+    row = session.query(SourceLot).filter_by(processed_lot_id=mirror.id).one()
+    changes = apply_bidexpert_card_facts(session, source_id=row.id, detail=detail,
+                                         fetched_at=datetime.now(timezone.utc), run_id="review")
+    assert ("start_price" in changes) == expected
+    if expected:
+        assert row.start_price == mirror.start_price == Decimal("800605")
+        assert row.raw_data["verified_source_fields"]["start_price"]["official_field"] == "priceMin"

@@ -29,7 +29,7 @@ _EXCLUDED = {"fedresurs.ru", "tbankrot.ru"}
 _PROFILES = {p.source_id: p for p in PROFILES}
 SOURCES = sorted((_PROFILES.keys() | set(SCHEDULED_SOURCE_IDS)) - _EXCLUDED)
 FIELDS = ("active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock",
-          "offer", "geo_missing", "input_missing", "inverted", "price_missing",
+          "offer", "geo_missing", "input_missing", "inverted", "price_missing", "notice_zero", "price_unchecked",
           "address_missing", "date_conflict", "date_unobserved", "cadastre_missing", "geo_no_match", "geo_validation", "geo_network", "geo_terminal", "geo_pending")
 _GEO_BUCKETS = {"deferred_no_match": "geo_no_match", "deferred_validation": "geo_validation",
                 "network_wait": "geo_network", "terminal": "geo_terminal"}
@@ -66,6 +66,12 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         counts["input_missing"] += not (address or cadastre)
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         receipt = raw.get("map_auction_dates_refresh")
+        if row.source_system == "bidexpert.ru" and (not row.start_price or row.start_price < 0):
+            checked = (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
+                       and receipt.get("external_id") == row.external_id and receipt.get("bidexpert_facts_checked") is True
+                       and receipt.get("outcome") in ("completed", "no_date_found"))
+            counts["price_unchecked"] += not checked
+            counts["notice_zero"] += bool(checked and kind == "notice" and receipt.get("initial_price_state") == "zero")
         if (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
                 and receipt.get("external_id") == row.external_id
                 and receipt.get("outcome") in ("completed", "no_date_found")):

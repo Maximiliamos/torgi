@@ -178,3 +178,22 @@ def test_sales_snapshot_survives_restart_and_failed_refresh(monkeypatch):
     assert sales._snapshot["as_of"] == data["as_of"]
     del data["counts"]["bidexpert.ru"]
     assert sales._cached_snapshot(cache, "test") is None
+
+
+def test_bidexpert_notice_zero_remains_in_total_but_is_not_an_unchecked_price():
+    with sessions()() as session:
+        persist_lot(session, make_lot("bidexpert:123", "bidexpert.ru"))
+        session.flush()
+        source = session.scalar(select(SourceLot))
+        session.scalar(select(ProcessedLot)).start_price = None
+        source.start_price = None
+        source.auction_type = "Сообщение о предоставлении (реализации)"
+        receipt = {"source_system": source.source_system, "external_id": source.external_id,
+                   "outcome": "completed", "initial_price_state": "zero"}
+        for verified in (False, True):
+            source.raw_data = {"map_auction_dates_refresh": {**receipt, "bidexpert_facts_checked": verified}}
+            session.flush()
+            counts = next(i["counts"] for i in sales_quality(session)["items"] if i["source"] == "bidexpert.ru")
+            assert counts["price_missing"] == 1
+            assert counts["notice_zero"] == int(verified)
+            assert counts["price_unchecked"] == int(not verified)

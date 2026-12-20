@@ -200,8 +200,6 @@ def _review_priority(item, now, latest_catalogue) -> int | None:
         return 1
     if item.source_system == "bidexpert.ru":
         receipt = item.raw_data.get(RECEIPT)
-        # Old date-only visits did not examine prices or media. Give unexamined
-        # cards a share of review slots without repeatedly retrying empty galleries.
         if (not isinstance(receipt, dict) or not receipt.get("bidexpert_facts_checked")) and (
             not getattr(item, "start_price", None) or not item.raw_data.get("bidexpert_gallery_v1")
         ):
@@ -259,7 +257,10 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
-        if (row.id in unresolved_points and "bidexpert_gis_navigation_v1" not in raw
+        if (prioritize_review and source == "bidexpert.ru" and not row.start_price
+                and not (exact_receipt and receipt.get("bidexpert_facts_checked"))):
+            priority.append((datetime.min.replace(tzinfo=timezone.utc), -2, row.id))
+        elif (row.id in unresolved_points and "bidexpert_gis_navigation_v1" not in raw
                 and "bidexpert_gis_publication_v1" not in raw and not receipt.get("bidexpert_facts_checked")):
             # Use existing review slots, retaining the retry interval and source budget.
             priority.append((datetime.min.replace(tzinfo=timezone.utc), -1, row.id))

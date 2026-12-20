@@ -11,7 +11,8 @@ const metrics: Array<[keyof SaleCounts, string]> = [
   ["unknown_no_clock", "Неизвестны тип и дата"], ["input_missing", "Нет адреса и номера"],
   ["geo_no_match", "Адрес не найден"], ["geo_validation", "Координаты отклонены"],
   ["geo_network", "Ожидают сети"], ["geo_terminal", "Попытки исчерпаны"], ["geo_pending", "Прочие без координат"],
-  ["price_missing", "Нет положительной начальной цены"], ["cadastre_missing", "Нет кадастрового номера"],
+  ["price_missing", "Нет положительной начальной цены"],
+  ["notice_zero", "Из них ноль в сообщении BidExpert"], ["price_unchecked", "Из них цена BidExpert не проверена"], ["cadastre_missing", "Нет кадастрового номера"],
   ["address_missing", "Без адреса"], ["date_conflict", "Конфликт дат при сверке"],
   ["date_unobserved", "При сверке найдены не все даты"],
   ["offer", "Публичные предложения"], ["inverted", "Обратный интервал"],
@@ -38,6 +39,7 @@ function value(row: Item, key: Key) {
   if (key === "run_at") return row.run_at ? moscowTimestamp(row.run_at) : null;
   if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;
   if (key === "pages" || key === "added" || key === "source" || key === "errors" || key === "seen") return row[key];
+  if ((key === "notice_zero" || key === "price_unchecked") && row.source !== "bidexpert.ru") return null;
   return row.counts?.[key] ?? null;
 }
 function download(rows: Item[]) {
@@ -60,7 +62,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (section === "load") return !metrics.some(([metric]) => metric === key);
     if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "address_missing", "cadastre_missing"].includes(key);
     if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "date_conflict", "date_unobserved", "inverted"].includes(key);
-    return ["active", "status", "run_at", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing"].includes(key);
+    return ["active", "status", "run_at", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing", "notice_zero", "price_unchecked"].includes(key);
   });
   const registry = new Map(sources.map(s => [s.canonical_id, s]));
   const rows = snapshot.items.map(row => {
