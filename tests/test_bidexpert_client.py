@@ -400,3 +400,16 @@ def test_bidexpert_local_lot_number_requires_independent_card_url():
             client.parse_detail_html(invalid, lot_id="1145684", endpoint=endpoint)
     with pytest.raises(ValueError, match="identity mismatch"):
         client.parse_detail_html(html, lot_id="1", endpoint=endpoint)
+
+
+@pytest.mark.parametrize(("amount", "expected"), [
+    ("Начальная цена: 12 345,67 ₽", 12345.67),
+    ("Задаток 10 000 ₽", None),
+    ("1 500 ₽/мес.", None),
+    ("12 000 ₽</div><div class='start-price'>14 000 ₽", None),
+])
+def test_legacy_price_requires_single_initial_amount(amount, expected):
+    html = f"""<div class="bid-item"><a href="https://bidexpert.ru/bids/lot/?n=1072939">
+        <div class="title">Нежилое помещение</div><div class="start-price">{amount}</div></a></div>"""
+    lot, = BidExpertClient().parse_listing_html(html, filters=BidExpertSearchFilters())
+    assert lot.start_price == expected

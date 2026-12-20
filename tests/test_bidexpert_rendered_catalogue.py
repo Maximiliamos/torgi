@@ -91,3 +91,12 @@ def test_rendered_prices_require_unambiguous_amount_per_role(monkeypatch, price,
     monkeypatch.setattr(client, "_get_with_retry", lambda **kwargs: response)
     lots, _ = client.search_lots(BidExpertSearchFilters(page=1))
     assert (lots[0].start_price, lots[0].current_price) == (start, current)
+
+
+def test_lease_only_page_keeps_pagination_and_raw_ids(monkeypatch):
+    client = BidExpertClient()
+    html = page(card("1001").replace("Здание (гараж)", "Право аренды земельного участка"), 1)
+    response = SimpleNamespace(text=html, url="https://bidexpert.ru/bids/?p=1")
+    monkeypatch.setattr(client, "_get_with_retry", lambda **kwargs: response)
+    lots, meta = client.search_lots(BidExpertSearchFilters(page=1))
+    assert not lots and meta["has_more"] and meta["raw_ids"] == ["bidexpert:1001"]
