@@ -25,7 +25,7 @@ def _catalogue_terms(source):
             return source.application_deadline, source.start_price, None
         return None
     if (source.source_system != "bidexpert.ru" or raw.get("catalogue_template") != "rendered-card-v1"
-            or NAVIGATION_KEY in raw or raw.get("date_conflicts") or raw.get("geo_gis_lot_id")
+            or raw.get("date_conflicts") or raw.get("geo_gis_lot_id")
             or (KEY in raw and not bidexpert_target(source))
             or not re.fullmatch(r"bidexpert:[0-9]+", source.external_id)
             or source.source_url != "https://bidexpert.ru/bids/lot/?n=" + source.external_id.split(":")[1]):
@@ -62,6 +62,11 @@ def _official_match(lot, mirror, candidate, official, shown):
         target = bidexpert_target(mirror)
         if target and target != official.external_id:
             return False
+        if NAVIGATION_KEY in mirror.raw_data:
+            nav = mirror.raw_data[NAVIGATION_KEY]
+            if (not isinstance(nav, dict) or nav.get("bidexpert_id") != mirror.external_id
+                    or nav.get("gis_id") != official.external_id):
+                return False
         try:
             end = datetime.fromisoformat(str(original.get("biddEndTime")))
         except ValueError:
@@ -85,7 +90,8 @@ def catalogue_target_id(session: Session, lot: ProcessedLot, mirror: SourceLot) 
         return None
     deadline, price, shown = terms
     description = _text(lot.description)
-    if (not deadline or not price or price <= 0 or len(description) < 80
+    minimum = 50 if any(number in description for number in assets(lot)) else 80
+    if (not deadline or not price or price <= 0 or len(description) < minimum
             or not re.search(r"\d", description) or description != _text(mirror.description)):
         return None
     # Narrow by indexed deadline and price before fetching large raw documents.

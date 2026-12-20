@@ -24,6 +24,8 @@ describe("cross-source map publications", () => {
     await resolver.resolve(data);
     expect(publish).toHaveBeenCalledWith([{primaryId: 3, lotIds: [1, 2, 3]}]);
     expect(publicationSources(data[2], data).sources).toHaveLength(3);
+    expect(sameMapPublication(data[0], data[3])).toBe(false);
+    expect(sameMapPublication(data[0], { ...data[3], publication_target_id: 3 })).toBe(true);
   });
   it("never guesses identity from matching cadastral, price and a three-hour offset", () => {
     expect(sameMapPublication(lot(1, {publication_identity_key: null, start_price: 111667,

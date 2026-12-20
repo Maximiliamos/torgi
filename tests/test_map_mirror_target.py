@@ -93,7 +93,7 @@ def test_do_not_collapse_unproven_sales(session, conflict):
     session.flush()
     assert build_map_lot_detail(session, mirror.id)["publication_target_id"] is None
 
-@pytest.mark.parametrize("case", ["match", "no_cad", "rounded", "rad", "other_room", "wrong_deadline",
+@pytest.mark.parametrize("case", ["match", "nav", "bad_nav", "no_cad", "rounded", "rad", "other_room", "wrong_deadline",
                                   "wrong_price", "conflict", "ambiguous", "other_assets", "wrong_gis"])
 def test_display_only_catalogue_match(session, case):
     notice = "21000004310000003552"
@@ -125,13 +125,16 @@ def test_display_only_catalogue_match(session, case):
         source.application_deadline += timedelta(minutes=1)
     if case == "conflict":
         row.raw_data = {**row.raw_data, "geo_gis_lot_id": notice + "_11"}
+    if case in {"nav", "bad_nav"}:
+        row.raw_data = {**row.raw_data, "bidexpert_gis_navigation_v1": {
+            "bidexpert_id": row.external_id, "gis_id": official.external_id if case == "nav" else "other"}}
     if case == "ambiguous":
         other, extra = add(session, "torgi.gov.ru", GIS.replace("_10", "_11"), "torgi_gov:" + notice + "_11")
         other.description = extra.description = text
         extra.raw_data = {"raw": {**source.raw_data["raw"], "id": notice + "_11", "lotNumber": "11"}}
     session.flush()
     payload = build_map_lot_detail(session, mirror.id)
-    expected = official.id if case in {"match", "no_cad", "rounded", "rad"} else None
+    expected = official.id if case in {"match", "nav", "no_cad", "rounded", "rad"} else None
     assert payload["publication_target_id"] == expected
     if case != "rad":
         assert payload["start_price"] is None and row.application_deadline is None
