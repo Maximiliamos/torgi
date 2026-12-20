@@ -256,7 +256,7 @@ class BidExpertClient:
             # A local lot number in the subject can precede the site's card ID.
             # Require both an independently embedded URL and the fetched URL.
             pages = soup.select('input[name="page"]')
-            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,3}", numbers[0])
+            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,4}", numbers[0])
                     or not re.search(rf",\s*лот\s*№\s*{lot_id}\s*$", page_title, re.I)
                     or len(pages) != 1 or pages[0].get("type") != "hidden"
                     or pages[0].get("value") != endpoint
