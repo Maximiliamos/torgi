@@ -38,6 +38,7 @@ it("distinguishes an unfinished count from zero sales", () => {
   data.items.forEach(row => { row.counts = null; });
   render(<SalesPanel snapshot={data} sources={[]} />);
   expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.getAllByText("Расчёт…").length).toBeGreaterThan(0);
   expect(screen.getByText("Скачать CSV")).toBeDisabled();
 });
 

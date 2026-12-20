@@ -22,7 +22,7 @@ const number = new Intl.NumberFormat("ru-RU");
 const labels: Record<string, string> = {
   success: "Завершена", running: "В работе", queued: "В очереди", failed: "Ошибка",
   interrupted: "Прервана", blocked: "Заблокирована", paused: "На паузе", partial: "Частично",
-  preflight_failed: "Нет связи", unknown: "Нет данных", skipped: "Пропущена",
+  preflight_failed: "Сбой предварительной проверки", unknown: "Нет данных", skipped: "Пропущена",
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
 function value(row: Item, key: Key) {
@@ -95,7 +95,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <p className="rel-textWarn" role="status">Срез продаж устарел. С момента расчёта прошло более 10 минут.</p>}
     <p>Для каждой площадки показан её последний запуск каталога. Проверки отдельных карточек сюда не входят.</p>
     {snapshot.error ? <p role="alert">Не удалось обновить показатели. {snapshot.as_of ? "Показан предыдущий срез." : "Расчёт повторится автоматически."}</p>
-      : snapshot.refreshing && <p role="status">Идёт фоновый расчёт. Показатели появятся автоматически.</p>}
+      : snapshot.refreshing && <p role="status">{snapshot.as_of ? "Пересчёт продаж. Показаны предыдущие значения." : "Первый расчёт продаж занимает несколько минут. Числа появятся автоматически."}</p>}
     <div className="sales-switch" aria-label="Ход общероссийской загрузки" role="group">
       {([["full", "Полный проход", snapshot.items.filter(r => r.complete).length],
          ["running", "В работе", snapshot.items.filter(r => r.status === "running").length],
@@ -133,7 +133,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
         <tbody>{rows.map(row => <tr key={row.source}>{visible.map(([key]) => {
           const v = value(row, key);
           return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : ""}>
-            {typeof v === "number" ? number.format(v) : v ?? "—"}</td>;
+            {typeof v === "number" ? number.format(v) : v ?? (!row.counts && metrics.some(([metric]) => metric === key) ? (snapshot.error ? "Нет данных" : "Расчёт…") : "—")}</td>;
         })}</tr>)}</tbody>
       </table>
       {!rows.length && <p>Площадок с такими условиями нет.</p>}
