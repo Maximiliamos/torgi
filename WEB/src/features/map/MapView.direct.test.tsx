@@ -553,6 +553,27 @@ describe("direct Yandex tile transport", () => {
     await waitFor(() => expect(fetchMapReviewStatuses).toHaveBeenCalledWith([88]));
   });
 
+  it("collapses an already open point when the platform match arrives", async () => {
+    const base = await fetchMapLotDetail(77);
+    vi.mocked(fetchMapLotDetail).mockImplementation(async id => ({
+      ...base, id, sources: [], title: id === 88 ? "Гараж на площадке" : "Копия",
+      source: id === 88 ? "fabrikant.ru" : "torgi-russia.ru",
+      publication_target_id: id === 77 ? 88 : null,
+      image_urls: id === 77 ? ["https://example.test/garage.jpg"] : [],
+    }));
+    const { MapView } = await import("./MapView");
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    const lots = [77, 88].map(id => ({ id, kind: "lot", lat: 57.63, lon: 39.86, title: "Гараж" }));
+    act(() => {
+      send(frame, "bankrotai-publication-candidates", { lots });
+      send(frame, "bankrotai-cluster-select", { lotIds: [77, 88], lots });
+    });
+    expect(await screen.findByText("Гараж на площадке")).toBeInTheDocument();
+    expect(screen.queryByText("Лоты в этой точке: 2")).not.toBeInTheDocument();
+    expect(screen.getByAltText("Фотография лота")).toHaveAttribute("src", "https://example.test/garage.jpg");
+  });
+
   it("opens a direct-tile group in the left list and selects a specific publication", async () => {
     const base = await fetchMapLotDetail(77);
     vi.mocked(fetchMapLotDetail).mockImplementation(async id => ({ ...base, id, title: `Помещение ${id}` }));

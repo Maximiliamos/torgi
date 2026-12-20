@@ -438,4 +438,8 @@ def build_map_lot_detail(session: Session, lot_id: int) -> dict | None:
             if not any(processed.id == counterpart[0].id for processed, _source in source_rows):
                 source_rows.append(counterpart)
             return _map_lot_payload(lot, latest_geo, source_rows, linked_gis=(official, key, dates))
-    return _map_lot_payload(lot, latest_geo, source_rows)
+    payload = _map_lot_payload(lot, latest_geo, source_rows)
+    if primary_source is not None and primary_source.source_system == "torgi-russia.ru":
+        from bankrotai.services.map_mirror_target import mirror_target_id
+        payload["publication_target_id"] = mirror_target_id(session, lot, primary_source)
+    return payload

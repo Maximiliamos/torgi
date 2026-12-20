@@ -6,12 +6,19 @@ const CAD = /\b\d{1,2}:\d{1,2}:\d{4,10}:\d+\b/g;
 const source = (lot: MapLot) => lot.sources?.find(item => item.is_primary)?.source_system || lot.source;
 const SALE_KEY = /^[a-f0-9]{64}$/;
 
+function pointsTo(mirror: MapLot, native: MapLot): boolean {
+  const target = mirror.publication_target_id;
+  return source(mirror) === "torgi-russia.ru" && target != null &&
+    (target === native.id || !!native.sources?.some(item => item.processed_lot_id === target));
+}
+
 /** Match only the server's exact sale evidence. Price, coordinates and clocks are not identity. */
 export function sameMapPublication(a: MapLot, b: MapLot): boolean {
   const key = a.publication_identity_key;
   return a.id !== b.id && !!source(a) && !!source(b) && source(a) !== source(b)
-    && a.is_archived === b.is_archived && typeof key === "string" && SALE_KEY.test(key)
-    && key === b.publication_identity_key;
+    && a.is_archived === b.is_archived
+    && (pointsTo(a, b) || pointsTo(b, a) ||
+      (typeof key === "string" && SALE_KEY.test(key) && key === b.publication_identity_key));
 }
 
 export function publicationSources(primary: MapLot, details: MapLot[]): MapLot {
@@ -24,7 +31,10 @@ export function publicationSources(primary: MapLot, details: MapLot[]): MapLot {
     for (const item of items) sources.set(`${item.processed_lot_id}|${item.source_system}|${item.external_id}`,
       { ...item, is_primary: item.processed_lot_id === primary.id });
   }
-  return { ...primary, sources: [...sources.values()], display_publication_ids: proven.map(lot => lot.id) };
+  const images = [...new Set([primary, ...proven].flatMap(lot =>
+    lot.image_urls?.length ? lot.image_urls : lot.image_url ? [lot.image_url] : []))];
+  return { ...primary, image_urls: images, image_url: images[0] ?? null,
+    sources: [...sources.values()], display_publication_ids: proven.map(lot => lot.id) };
 }
 
 /** Only inspect coincident candidates, with two bounded workers and shared requests. */
@@ -72,7 +82,8 @@ export class MapPublicationResolver {
       if (group) group.push(result.value); else groups.push([result.value]);
     }
     const proven = groups.filter(items => items.length > 1).map(items => {
-      const primary = items.find(item => source(item) === "torgi.gov.ru") || items.find(item => source(item) !== "bidexpert.ru") || items[0];
+      const primary = items.find(item => source(item) === "torgi.gov.ru") ||
+        items.find(item => !["bidexpert.ru", "torgi-russia.ru"].includes(source(item))) || items[0];
       return { primaryId: primary.id, lotIds: items.map(item => item.id) };
     });
     this.proven.set(key, proven);
