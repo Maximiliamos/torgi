@@ -542,3 +542,12 @@ def test_etpu_fetch_lot_reconstructs_exact_individual_detail_url() -> None:
     assert parsed.external_id == "etpu.ru:auctions-143436"
 
 
+
+
+def test_scoped_cadastres():
+    from bankrotai.connectors.etp_sources.etpu import lot_cadastres
+    value = ("Другой объект 01:01:123456:42 Информация о лоте №2 Наименование: Дом "
+             "Статус: открыт Сведения об имуществе должника, его составе: "
+             "дом 02:65:020237:46 и земля 02:65:020237:259 Классификатор ЕФРСБ")
+    assert lot_cadastres(value) == ["02:65:020237:259", "02:65:020237:46"]
+    assert lot_cadastres(value + " Информация о лоте №3") == []

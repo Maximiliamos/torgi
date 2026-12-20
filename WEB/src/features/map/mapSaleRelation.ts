@@ -15,7 +15,7 @@ function sameText(a: string, b: string) {
 function rights(lot: MapLot) {
   const text = tokens(lot.title + " " + lot.description);
   const fractions = [...new Set(text.match(/\d+\s*\/\s*\d+(?=\s*(?:дол|част))|(?:доля|собственность)\s+\d+\/\d+/gu) || [])].sort();
-  return JSON.stringify([fractions, /прав[оа] аренды|договор[а]? аренды|в аренду/.test(text)]);
+  return JSON.stringify([fractions, /прав[оае] аренды|договор[а]? аренды|в аренду/.test(text)]);
 }
 
 export function compareSales(a: MapLot, b: MapLot): Relation {
@@ -25,6 +25,8 @@ export function compareSales(a: MapLot, b: MapLot): Relation {
   const conflict = x.assets.length && y.assets.length && !sameAsset;
   const sameDeadline = x.deadline && x.deadline === y.deadline;
   if (x.gis && x.gis === y.gis) return "reference";
+  const procedure = x.procedure && x.procedure === y.procedure;
+  if (procedure && x.lot_number && y.lot_number && x.lot_number !== y.lot_number) return "separate";
   if (conflict) return x.assets.some(c => y.assets.includes(c)) ? "unknown" : "separate";
   if (x.rad && y.rad && x.rad === y.rad && sameAsset) return "reference";
   // Catalogue cards can all link to the first RAD lot of a procedure.
@@ -61,6 +63,13 @@ export function compareSales(a: MapLot, b: MapLot): Relation {
   }
   const days = Math.abs(Date.parse(x.deadline + "Z") - Date.parse(y.deadline + "Z")) / 86400000;
   if (sameAsset && sameDescription && compatible && samePrice && days < 1 && a.source !== b.source) return "same-event";
+  // An entire individually owned apartment can lack a cadastral number.
+  // Never apply address-only history to shares or to different platforms.
+  if (days >= 5 && sameDescription && samePrice && compatible && !x.assets.length && !y.assets.length &&
+      x.procedure?.startsWith("cdtrf:") && y.procedure?.startsWith("cdtrf:") && !procedure &&
+      a.source !== b.source && (!x.auction || x.auction !== y.auction) &&
+      /площадью\s+\d+[.,]?\d*\s*кв\.\s*м.*адрес.*дом\s+\d+.*квартира\s+\d+.*вид собственности:\s*индивидуальная/u.test(tokens(a.description)) &&
+      !/дол[яиею]|\d+\s*\/\s*\d+/u.test(tokens(a.description + " " + b.description))) return "repeat";
   if (days >= 5 && sameAsset && (sameDescription || sameTitle) && compatible) {
     // Separate rounds need independent sale dates, not a rescheduled clock.
     if (x.auction && x.auction === y.auction) return "unknown";
@@ -68,6 +77,8 @@ export function compareSales(a: MapLot, b: MapLot): Relation {
     return "repeat";
   }
   if (!sameDeadline || a.source === b.source) return "unknown";
+  if (procedure && sameAsset && samePrice && compatible &&
+      (!x.auction || !y.auction || x.auction === y.auction)) return "same-event";
   const sameClock = x.auction && x.auction === y.auction;
   const mirror = [a.source, b.source].some(s => ["torgi-russia.ru", "fedresurs.ru", "bidexpert.ru", "lot-online.ru"].includes(s));
   if ((!mirror && !sameDescription) || (!sameAsset && !sameDescription)) return "unknown";

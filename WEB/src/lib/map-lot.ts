@@ -2,6 +2,8 @@ export type MapLot = {
   sale_evidence?: {
     assets: string[];
     gis: string | null;
+    procedure?: string | null;
+    lot_number?: string | null;
     rad?: string | null;
     deadline: string | null;
     auction: string | null;
