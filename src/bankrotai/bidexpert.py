@@ -449,7 +449,11 @@ class BidExpertClient:
         # The provider's wide "Вид торгов" may list both rental and sale.
         # A primary lease heading or an explicitly concluded notice clause
         # can distinguish one lot; a mention of an existing lease cannot.
-        rental = lease_offer(title, description) or (
+        trade_category = self._detail_field(card, "Вид торгов")
+        non_sale = (trade_category or "").casefold().startswith(
+            "аренда, безвозмездное пользование, доверительное управление имуществом"
+        )
+        rental = non_sale or lease_offer(title, description) or (
             known_kind == "notice" and bool(re.search(
                 r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
                 r"|(?:^|[.!;])\s*Право\s+аренды[.\s]*$", description, re.I,
@@ -492,7 +496,7 @@ class BidExpertClient:
                 "cadastral_numbers": numbers,
                 "region_code": region_code,
                 "source_status": source_status,
-                "provider_trade_category": self._detail_field(card, "Вид торгов"),
+                "provider_trade_category": trade_category,
                 "date_conflicts": sorted(conflicts),
                 "detail_status_evidence": status_evidence,
                 "current_stage_evidence": current_stages,
