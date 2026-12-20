@@ -92,3 +92,76 @@ def test_do_not_collapse_unproven_sales(session, conflict):
         row.raw_data = {"gis_torgi_url": GIS}
     session.flush()
     assert build_map_lot_detail(session, mirror.id)["publication_target_id"] is None
+
+@pytest.mark.parametrize("case", ["match", "nav", "bad_nav", "no_cad", "rounded", "rad", "other_room", "wrong_deadline",
+                                  "wrong_price", "conflict", "ambiguous", "other_assets", "wrong_gis"])
+def test_display_only_catalogue_match(session, case):
+    notice = "21000004310000003552"
+    identity = notice + "_10"
+    text = "Помещение 46, назначение: нежилое, общей площадью 9,5 кв. м, этаж - 1, расположенное по адресу: г. Ярославль, ул. Бахвалова, д. 3а."
+    official, source = add(session, "torgi.gov.ru", GIS, "torgi_gov:" + identity)
+    source.raw_data = {"source": "torgi_gov_json", "raw": {
+        "id": identity, "noticeNumber": notice, "lotNumber": "11" if case == "wrong_gis" else "10",
+        "biddEndTime": "2026-12-29T15:00:00+00:00"}}
+    official.description = source.description = text
+    if case == "rounded":
+        official.start_price = source.start_price = Decimal("585000.30")
+    if case == "rad":
+        mirror, row = add(session, "lot-online.ru", "https://catalog.lot-online.ru/", "lot-online:12",
+                          raw_data={"detail_identity_verified": True, "detail_external_id": "lot-online:12"})
+    else:
+        mirror, row = add(session, "bidexpert.ru", "https://bidexpert.ru/bids/lot/?n=123", "bidexpert:123")
+        row.start_price = mirror.start_price = None
+        row.application_deadline = None
+        row.raw_data = {"catalogue_template": "rendered-card-v1",
+                        "catalogue_display_price": 585001 if case == "wrong_price" else 585000,
+                        "catalogue_deadline_text": "Подача заявок до: 29-12-2026, 15:00 (4 дня)"}
+    mirror.description = row.description = text.replace("46", "47") if case == "other_room" else text
+    if case == "no_cad":
+        official.cadastral_number = source.cadastral_number = row.cadastral_number = mirror.cadastral_number = None
+    if case == "other_assets":
+        mirror.cadastral_number = "76:23:010101:54214"
+    if case == "wrong_deadline":
+        source.application_deadline += timedelta(minutes=1)
+    if case == "conflict":
+        row.raw_data = {**row.raw_data, "geo_gis_lot_id": notice + "_11"}
+    if case in {"nav", "bad_nav"}:
+        row.raw_data = {**row.raw_data, "bidexpert_gis_navigation_v1": {
+            "bidexpert_id": row.external_id, "gis_id": official.external_id if case == "nav" else "other"}}
+    if case == "ambiguous":
+        other, extra = add(session, "torgi.gov.ru", GIS.replace("_10", "_11"), "torgi_gov:" + notice + "_11")
+        other.description = extra.description = text
+        extra.raw_data = {"raw": {**source.raw_data["raw"], "id": notice + "_11", "lotNumber": "11"}}
+    session.flush()
+    payload = build_map_lot_detail(session, mirror.id)
+    expected = official.id if case in {"match", "nav", "no_cad", "rounded", "rad"} else None
+    assert payload["publication_target_id"] == expected
+    if case != "rad":
+        assert payload["start_price"] is None and row.application_deadline is None
+
+@pytest.mark.parametrize("system,platform,link", [
+    ("etp-profit.ru", "https://etp-profit.ru/oaof/23679/lots/41812", "https://etp-profit.ru/oaof/23679"),
+    ("sistematorg.com", "https://sistematorg.com/trade_view.php?trade_nid=67558",
+     "https://sistematorg.com/trade_view.php?trade_nid=67558"),
+    ("ausib.ru", "https://ausib.ru/trade/view/purchase/general.html?id=104712041&lotNumber=1#lotNumber1",
+     "https://ausib.ru/trade/view/purchase/general.html?id=104712041"),
+])
+def test_additional_procedure_routes(session, system, platform, link):
+    native, _ = add(session, system, platform, "native")
+    mirror, row = add(session, "torgi-russia.ru", "https://example.test/lot/123", "mirror", etp_url=link)
+    assert build_map_lot_detail(session, mirror.id)["publication_target_id"] == native.id
+    row.etp_url += "1"
+    session.flush()
+    assert build_map_lot_detail(session, mirror.id)["publication_target_id"] is None
+
+
+def test_registry_requires_platform_procedure_and_lot_number(session):
+    lot, source = add(session, "cdtrf.ru", TRADE, "native", title="Лот №9 - жилое помещение",
+                      procedure_number="395441")
+    mirror, _ = add(session, "fedresurs.ru", "https://fedresurs.ru/biddings/example", "registry",
+                    raw_data={"bidding": {"number": "395441", "tradePlace": {"name": "Центр дистанционных торгов"}},
+                              "lot_number": 9})
+    assert build_map_lot_detail(session, mirror.id)["publication_target_id"] == lot.id
+    source.title = "Лот №90 - жилое помещение"
+    session.flush()
+    assert build_map_lot_detail(session, mirror.id)["publication_target_id"] is None

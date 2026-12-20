@@ -8,14 +8,16 @@ const SALE_KEY = /^[a-f0-9]{64}$/;
 
 function pointsTo(mirror: MapLot, native: MapLot): boolean {
   const target = mirror.publication_target_id;
-  return source(mirror) === "torgi-russia.ru" && target != null &&
-    (target === native.id || !!native.sources?.some(item => item.processed_lot_id === target));
+  return target != null && target > 0 &&
+    (target === native.id || target === native.publication_target_id ||
+      !!native.sources?.some(item => item.processed_lot_id === target));
 }
 
 /** Match only the server's exact sale evidence. Price, coordinates and clocks are not identity. */
 export function sameMapPublication(a: MapLot, b: MapLot): boolean {
   const key = a.publication_identity_key;
-  return a.id !== b.id && !!source(a) && !!source(b) && source(a) !== source(b)
+  const sharedTarget = !!a.publication_target_id && a.publication_target_id === b.publication_target_id;
+  return a.id !== b.id && !!source(a) && !!source(b) && (source(a) !== source(b) || sharedTarget)
     && a.is_archived === b.is_archived
     && (pointsTo(a, b) || pointsTo(b, a) ||
       (typeof key === "string" && SALE_KEY.test(key) && key === b.publication_identity_key));
