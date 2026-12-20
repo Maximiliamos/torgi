@@ -1,4 +1,12 @@
 export type MapLot = {
+  sale_evidence?: {
+    assets: string[];
+    gis: string | null;
+    rad?: string | null;
+    deadline: string | null;
+    auction: string | null;
+    price: string | null;
+  } | null;
   display_publication_ids?: number[];
   publication_identity_key?: string | null;
   publication_target_id?: number | null;
@@ -50,5 +58,6 @@ export type MapLot = {
     price: number | null;
     url: string | null;
     is_primary: boolean;
+    round_deadline?: string | null;
   }>;
 };

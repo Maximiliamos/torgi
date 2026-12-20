@@ -16,6 +16,7 @@ from bankrotai.services.source_auction_facts import auction_timing_kind, busines
 from bankrotai.services.map_geo_projection import current_map_geo
 from bankrotai.services.stale_status_review import status_review_indicator
 from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
+from bankrotai.services.map_sale_evidence import sale_evidence
 
 
 def extract_map_image_urls(raw_data: object) -> list[str]:
@@ -149,6 +150,7 @@ def _map_lot_payload(
         "id": lot.id,
         "external_id": lot.external_id,
         "publication_identity_key": linked_key or sale_projection_key(lot),
+        "sale_evidence": sale_evidence(lot, primary),
         "title": lot.title,
         "description": lot.description,
         "address": lot.address,

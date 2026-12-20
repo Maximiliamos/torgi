@@ -165,3 +165,28 @@ def test_registry_requires_platform_procedure_and_lot_number(session):
     source.title = "Лот №90 - жилое помещение"
     session.flush()
     assert build_map_lot_detail(session, mirror.id)["publication_target_id"] is None
+
+def test_sale_evidence_reads_full_inventory_without_using_neighbouring_lots(session):
+    lot, source = add(session, "cdtrf.ru", TRADE, "native")
+    source.description = "Дом 76:23:010101:54213 и участок 76:23:010101:54214"
+    session.flush()
+    assert build_map_lot_detail(session, lot.id)["sale_evidence"]["assets"] == [
+        "76:23:010101:54213", "76:23:010101:54214"]
+    other, row = add(session, "arbbitlot.ru", "https://torgi.arbbitlot.ru/public/auctions/lots/view/1/", "other",
+                     raw_data={"individual_lot_identity_verified": True})
+    row.description = source.description
+    session.flush()
+    assert build_map_lot_detail(session, other.id)["sale_evidence"]["assets"] == ["76:23:010101:54213"]
+
+
+def test_coincident_review_only_considers_bidexpert_at_official_point(session):
+    from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
+    native, _ = add(session, "torgi.gov.ru", GIS, "torgi_gov:21000004310000003552_10")
+    mirror, row = add(session, "bidexpert.ru", "https://bidexpert.ru/bids/lot/?n=123", "bidexpert:123")
+    for p in (native, mirror):
+        p.current_geo_lat, p.current_geo_lon = 57.6, 39.8
+    session.flush()
+    assert coincident_bidexpert_rows(session) == {row.id}
+    native.is_archived = True
+    session.flush()
+    assert coincident_bidexpert_rows(session) == set()

@@ -77,3 +77,39 @@ describe("cross-source map publications", () => {
     expect(publish).toHaveBeenLastCalledWith([{primaryId: 2, lotIds: [1, 2]}]);
   });
 });
+
+describe("sale history at a point", () => {
+  const stage = (id: number, date: string, price: string, source = "torgi-russia.ru") =>
+    lot(id, { source, publication_identity_key: null, start_price: Number(price), current_price: Number(price),
+      description: "Квартира трехкомнатная с кадастровым номером 76:23:041702:326 общей площадью 76,5 кв. м, г. Ярославль",
+      sale_evidence: { assets: ["76:23:041702:326"], gis: null, deadline: date, auction: null, price } });
+  const first = stage(10, "2026-10-20T10:00", "9100000");
+  const second = stage(11, "2026-12-08T10:00", "8190000");
+  it("uses the last round, preserves previous dates, links and prices", async () => {
+    const publish = vi.fn();
+    const resolver = new MapPublicationResolver(async id => id === 10 ? first : second, publish);
+    await resolver.resolve([second, first]);
+    expect(publish).toHaveBeenCalledWith([{primaryId: 11, lotIds: [10, 11]}]);
+    const card = publicationSources(second, [first]);
+    expect(card.current_price).toBe(8190000);
+    expect(card.sources.map(row => [row.price, row.round_deadline])).toEqual([
+      [8190000, "2026-12-08T10:00"], [9100000, "2026-10-20T10:00"],
+    ]);
+  });
+  it("keeps other property, shares and sale rights separate", () => {
+    expect(sameMapPublication(first, { ...second, sale_evidence: { ...second.sale_evidence!, assets: ["76:23:041702:327"] } })).toBe(false);
+    for (const title of ["1/2 доли квартиры", "Право аренды квартиры"]) {
+      expect(sameMapPublication(first, { ...second, title })).toBe(false);
+    }
+  });
+  it("requires a verified link for indistinguishable GIS catalogue copies", () => {
+    const bid = stage(12, "2026-12-08T10:00", "8190000", "bidexpert.ru");
+    const gis = stage(13, "2026-12-08T10:00", "8190000", "torgi.gov.ru");
+    gis.sale_evidence!.gis = "21000002970000001145_1";
+    expect(sameMapPublication(bid, gis)).toBe(false);
+    bid.sale_evidence!.gis = "21000002970000001145_2";
+    expect(sameMapPublication(bid, gis)).toBe(false);
+    bid.sale_evidence!.gis = gis.sale_evidence!.gis;
+    expect(sameMapPublication(bid, gis)).toBe(true);
+  });
+});
