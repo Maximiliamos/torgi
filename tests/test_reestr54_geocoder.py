@@ -151,7 +151,7 @@ def test_redis_failure_does_not_send_requests(monkeypatch):
 
 @pytest.mark.parametrize("code, body, content_type", [
     (302, b"", "application/json"), (200, b"<html>not JSON</html>", "text/html"),
-    (200, b"x" * (512 * 1024 + 1), "application/json"),
+    pytest.param(200, b"x" * (512 * 1024 + 1), "application/json", id="oversized-json"),
 ])
 def test_refuse_redirect_html_and_oversized_body(monkeypatch, code, body, content_type):
     stub_runtime(monkeypatch)

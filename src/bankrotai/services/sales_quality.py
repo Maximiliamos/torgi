@@ -25,7 +25,7 @@ _PROFILES = {p.source_id: p for p in PROFILES}
 SOURCES = sorted((_PROFILES.keys() | set(SCHEDULED_SOURCE_IDS)) - _EXCLUDED)
 FIELDS = ("active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock",
           "offer", "geo_missing", "input_missing", "inverted", "price_missing",
-          "cadastre_missing", "geo_no_match", "geo_validation", "geo_network", "geo_terminal", "geo_pending")
+          "address_missing", "date_conflict", "date_unobserved", "cadastre_missing", "geo_no_match", "geo_validation", "geo_network", "geo_terminal", "geo_pending")
 _GEO_BUCKETS = {"deferred_no_match": "geo_no_match", "deferred_validation": "geo_validation",
                 "network_wait": "geo_network", "terminal": "geo_terminal"}
 _lock = threading.Lock()
@@ -54,8 +54,18 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
             counts["geo_missing"] += 1
             counts[_GEO_BUCKETS.get(row.geo_status, "geo_pending")] += 1
         counts["price_missing"] += not row.start_price or row.start_price < 0
-        counts["cadastre_missing"] += not row.cadastral_number
-        counts["input_missing"] += not (row.address or row.cadastral_number)
+        address = (row.address or "").strip()
+        cadastre = (row.cadastral_number or "").strip()
+        counts["address_missing"] += not address
+        counts["cadastre_missing"] += not cadastre
+        counts["input_missing"] += not (address or cadastre)
+        raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+        receipt = raw.get("map_auction_dates_refresh")
+        if (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
+                and receipt.get("external_id") == row.external_id
+                and receipt.get("outcome") in ("completed", "no_date_found")):
+            counts["date_conflict"] += bool(receipt.get("conflicting_date_fields"))
+            counts["date_unobserved"] += bool(receipt.get("unobserved_date_fields"))
     return result
 
 

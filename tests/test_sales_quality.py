@@ -78,3 +78,18 @@ def test_scan_proof_does_not_authorize_reconciliation():
     row.reached = True
     assert catalogue_scanned(row)
     assert not row.complete_source_run
+
+def test_quality_attributes_recheck_only_to_matching_publication():
+    with sessions()() as session:
+        persist_lot(session, make_lot("sale"))
+        session.flush()
+        source = session.scalar(select(SourceLot))
+        receipt = {"source_system": source.source_system, "external_id": source.external_id,
+                   "outcome": "completed", "conflicting_date_fields": ["auction_at"],
+                   "unobserved_date_fields": ["application_start_at"]}
+        for key, expected in ((source.external_id, 1), ("wrong-publication", 0)):
+            source.raw_data = {**source.raw_data, "map_auction_dates_refresh": {**receipt, "external_id": key}}
+            session.flush()
+            counts = next(item["counts"] for item in sales_quality(session)["items"]
+                          if item["source"] == "torgi.gov.ru")
+            assert counts["date_conflict"] == counts["date_unobserved"] == expected
