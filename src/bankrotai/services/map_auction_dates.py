@@ -660,6 +660,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             ("address", property_address), ("cadastral_number", bool(property_numbers)),
         ) if present],
         **({"bidexpert_facts_checked": True, "gallery_observed": bool(detail.raw_data.get("bidexpert_gallery_v1")),
+            "initial_price_state": detail.raw_data.get("initial_price_state"),
             "initial_price_observed": detail.start_price is not None}
            if row.source_system == "bidexpert.ru" and (detail.raw_data or {}).get("source") == "bidexpert_detail_html" else {}),
         "observed_auction_type": detail.auction_type,
@@ -688,11 +689,14 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
 class MapAuctionDateRefresh(NationwideIngestionService):
     """Bounded resumable waves using the existing durable ingestion lease."""
 
-    def __init__(self, session_factory, *, limit_per_source=500, interval=1.0, max_seconds=1200,
+    def __init__(self, session_factory, *, limit_per_source=None, interval=1.0, max_seconds=1200,
                  include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False,
                  exact_torgi_russia_ids=None, scheduled=False, **kwargs):
         self.scheduled = scheduled
         super().__init__(session_factory, **kwargs)
+        self.adaptive_budget = scheduled and limit_per_source is None
+        if limit_per_source is None:
+            limit_per_source = 500
         if not 1 <= limit_per_source <= 2000 or not 0 <= interval <= 10 or not 1 <= max_seconds <= 1800:
             raise ValueError("Invalid auction date refresh budget")
         self.limit_per_source, self.interval = limit_per_source, interval
@@ -709,6 +713,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         self.geo_inputs_filled = 0
         self.geo_field_counts: Counter = Counter()
         self.bidexpert_card_facts: Counter = Counter()
+        self.bidexpert_observations: Counter = Counter()
+        self.bidexpert_limit = limit_per_source
         self.scope = "active_publication_auction_dates" if self.include_unmapped else "published_map_auction_dates"
         self.published_ids: list[int] | None = []
         self.more_sources: set[str] = set()
@@ -745,6 +751,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             count = await refresh_links(self, run_id, groups, now, self._access_error)
             if count:
                 self.field_counts["linked_timing"] += count
+        # Only use spare time when every remaining source has a worker slot.
+        # Keep the existing request interval, deadline and explicit caller limits.
+        if self.adaptive_budget and len(specs) <= self.max_concurrent_sources:
+            self.bidexpert_limit = 1000
         results = await run_bounded_sources(run_id, specs, max_concurrent_sources=self.max_concurrent_sources,
             sync_source=self._refresh_source, checkpoint_writer=self._upsert_source_run)
         failed = [r.source_system for r in results if r.status == "failed" or r.items_failed]
@@ -757,6 +767,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             "restored_publications": self.restored_publications,
             "closed_publications": self.closed_publications, "geo_inputs_filled": self.geo_inputs_filled,
             "geo_fields_filled": dict(self.geo_field_counts),
+            "bidexpert_observations": dict(self.bidexpert_observations),
             "bidexpert_card_facts": dict(self.bidexpert_card_facts)}
 
     async def _refresh_source(self, run_id, spec):
@@ -786,7 +797,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         last_request = 0.0
         failures = 0
         stopped = False
-        for source_id in ids[:self.limit_per_source]:
+        limit = self.bidexpert_limit if spec.source_id == "bidexpert.ru" else self.limit_per_source
+        for source_id in ids[:limit]:
             if time.monotonic() >= self.deadline:
                 break
             self._raise_if_stalled(run_id)
@@ -864,6 +876,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 self.closed_publications += closed
                 self.geo_inputs_filled += geo_updated
                 self.bidexpert_card_facts.update(card_facts)
+                if row.source_system == "bidexpert.ru" and self.scheduled:
+                    payload = detail.raw_data or {}
+                    self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1
+                    self.bidexpert_observations["gallery_found" if payload.get("bidexpert_gallery_v1") else "gallery_absent"] += 1
                 outcomes["completed" if observed_fields else "no_date_found"] += 1
                 changed = bool(changes or closed or geo_updated or card_facts)
                 result.items_updated += changed

@@ -70,11 +70,13 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
     changes = {}
     evidence = {"source_system": source.source_system, "external_id": source.external_id,
                 "source_url": detail.source_url, "checked_at_utc": fetched_at.isoformat()}
-    if detail_raw.get("typeTransaction") == "LEASE":
+    forest = detail_raw.get("forest_use_only") is True
+    if detail_raw.get("typeTransaction") == "LEASE" or forest:
+        reason = "bidexpert_forest_use" if forest else EXACT_LEASE_KIND
         previous = raw.get(PROOF) or {}
-        if ((raw.get(FLAG) is not False or previous.get("reason") != EXACT_LEASE_KIND)
+        if ((raw.get(FLAG) is not False or previous.get("reason") != reason)
                 and not _is_newer_than_fetch(parse_timestamp(previous.get("checked_at_utc")), fetched_at)):
-            proof = {**evidence, "reason": EXACT_LEASE_KIND, "value": False}
+            proof = {**evidence, "reason": reason, "value": False}
             changes[FLAG] = {"before": raw.get(FLAG), "after": False}
             raw.update({FLAG: False, PROOF: {**proof, "sha256": digest(proof)}})
     elif is_sale_real_estate_lot(detail) and raw.get(FLAG) is not False:
@@ -91,15 +93,6 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
                 proof = {**evidence, "value": verification_value(price), "evidence_kind": EXACT_PRICE_KIND}
                 proofs["start_price"] = {**proof, "sha256": digest(proof)}
                 raw["verified_source_fields"] = proofs
-        gallery = detail_raw.get(GALLERY)
-        if isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
-            source.source_system, source.external_id,
-        ) and gallery.get("image_urls") and not (isinstance(raw.get(GALLERY), dict)
-                and raw[GALLERY].get("image_urls")
-                and raw[GALLERY].get("source_system") == source.source_system
-                and raw[GALLERY].get("external_id") == source.external_id):
-            raw[GALLERY] = {**gallery, "checked_at_utc": evidence["checked_at_utc"]}
-            changes[GALLERY] = {"before": 0, "after": len(gallery["image_urls"])}
         # For an already located card, fill only a missing display address
         # corroborated by the same sole cadastral identity. Leave manual or
         # ambiguous assets and every existing coordinate untouched.
@@ -116,6 +109,18 @@ def apply_bidexpert_card_facts(session, *, source_id, detail, fetched_at, run_id
             projection.address = source.address = address
             projection.needs_geo_check = True
             projection.geo_input_hash = None
+    # The validated gallery belongs to the exact publication even if the
+    # detail contains too little property text to classify a price or address.
+    if raw.get(FLAG) is not False:
+        gallery = detail_raw.get(GALLERY)
+        if isinstance(gallery, dict) and (gallery.get("source_system"), gallery.get("external_id")) == (
+            source.source_system, source.external_id,
+        ) and gallery.get("image_urls") and not (isinstance(raw.get(GALLERY), dict)
+                and raw[GALLERY].get("image_urls")
+                and raw[GALLERY].get("source_system") == source.source_system
+                and raw[GALLERY].get("external_id") == source.external_id):
+            raw[GALLERY] = {**gallery, "checked_at_utc": evidence["checked_at_utc"]}
+            changes[GALLERY] = {"before": 0, "after": len(gallery["image_urls"])}
     if changes:
         source.raw_data = raw
         log_action(session, "system", "bidexpert_exact_card_facts", "lot", str(projection.id), {

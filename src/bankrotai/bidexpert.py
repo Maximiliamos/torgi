@@ -313,6 +313,10 @@ class BidExpertClient:
         )
         price_text = self._detail_field(card, "Начальная цена")
         price = _positive_amount(price_text)
+        price_state = "positive" if price else (
+            "zero" if re.fullmatch(r"0+(?:[,.]0{1,2})?\s*(?:₽|руб[.]?)?", price_text or "", re.I)
+            else "invalid" if price_text else "absent_or_conflicting"
+        )
         source_status = self._detail_field(card, "Статус") or ""
         schedules = (
             card.parent.select(":scope > .bids-stages > .stages-list")
@@ -453,6 +457,14 @@ class BidExpertClient:
         non_sale = (trade_category or "").casefold().startswith(
             "аренда, безвозмездное пользование, доверительное управление имуществом"
         )
+        forest = (trade_category or "").casefold() == "аренда лесных участков и продажа лесных насаждений"
+        category = classify_category(title, description or "")
+        if forest:
+            category = "commodity"
+        elif category == "other" and len(numbers) == 1 and re.match(
+            r"^\s*зем[.]\s*уч[.](?:\s|,|$)", description, re.I,
+        ):
+            category = "land"
         rental = non_sale or lease_offer(title, description) or (
             known_kind == "notice" and bool(re.search(
                 r"^(?:предварительное\s+согласование\s+)?предоставлени\w*\s+земельного\s+участка\s+в\s+аренду\b"
@@ -463,14 +475,14 @@ class BidExpertClient:
             f"bidexpert:{lot_id}", gis_id, numbers,
             {"application_start_at": application_start, "application_deadline": deadline, "auction_at": auction_at},
             conflicts=conflicts, auction_type=kind, declared_zone=declared_zone,
-        ) if not rental and len(cards) == 1 and len(soup.select(".stages-list")) == 1 else None
+        ) if not rental and not forest and len(cards) == 1 and len(soup.select(".stages-list")) == 1 else None
         return NormalizedLot(
             external_id=f"bidexpert:{lot_id}",
             source="bidexpert",
             source_system="bidexpert.ru",
             title=(title or description or f"Лот №{lot_id}")[:500],
             description=(description or title)[:5000],
-            category=classify_category(title, description or ""),
+            category=category,
             region_slug=region_code,
             region_name=region_name,
             address=address,
@@ -485,6 +497,8 @@ class BidExpertClient:
             detail_level="detail",
             raw_data={
                 "source": "bidexpert_detail_html",
+                "initial_price_state": price_state,
+                "forest_use_only": forest,
                 "geo_gis_lot_id": gis_id,
                 # An exact detail with no reliable link explicitly revokes an
                 # old observation. Catalogue-only refetches do not.

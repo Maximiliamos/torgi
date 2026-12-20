@@ -172,7 +172,7 @@ def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, An
     # evidence, or relabel the lease as a sale, on the next shallow run.
     eligibility = previous.get("source_sale_eligibility_evidence")
     if (not result.get("detail_identity_verified") and previous.get("source_sale_eligibility") is False
-            and isinstance(eligibility, dict) and eligibility.get("reason") == "bidexpert_exact_lease"):
+            and isinstance(eligibility, dict) and eligibility.get("reason") in {"bidexpert_exact_lease", "bidexpert_forest_use"}):
         result.setdefault("source_sale_eligibility", False)
         result.setdefault("source_sale_eligibility_evidence", deepcopy(eligibility))
     for key in _KEYS:
