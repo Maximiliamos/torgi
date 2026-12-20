@@ -100,7 +100,17 @@ async def refresh_detail_evidence(lot: Any, connector: Any, semaphore: Any, refu
     async with semaphore:
         if refused is not None and refused.is_set():
             raise RuntimeError("Detail source access was refused earlier in this page")
-        returned = await connector.enrich_lot(candidate)
+        try:
+            returned = await connector.enrich_lot(candidate)
+        except Exception as exc:
+            # Some adapters convert the HTTP response into a typed access
+            # error. Stop waiting workers before releasing this slot.
+            if refused is not None and (
+                getattr(getattr(exc, "response", None), "status_code", None) in {401, 403, 429}
+                or any(f"provider returned HTTP {code}" in str(exc) for code in (401, 403, 429))
+            ):
+                refused.set()
+            raise
         if returned is not None:
             candidate = returned
     if (candidate.external_id, candidate.source_system) != (lot.external_id, lot.source_system):

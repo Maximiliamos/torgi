@@ -54,6 +54,8 @@ class TorgiGovConnector(AuctionConnector):
         self._total_pages = 0
         self._catalogue_signatures = CataloguePageSignatures("GIS")
         self._batch_number = 0
+        self._repair_pages: dict[tuple[str, str, int], None] = {}
+        self._repairing = False
 
     async def fetch_lot(self, external_id: str):
         return await asyncio.to_thread(self.client.fetch_lot_detail, external_id)
@@ -92,6 +94,8 @@ class TorgiGovConnector(AuctionConnector):
         cursor: str | None,
     ) -> ConnectorPage:
         if cursor is None:
+            self._repair_pages.clear()
+            self._repairing = False
             first_jobs = [(group, category, 1) for group, category in categories]
             first_results = self._run_jobs(normalized, first_jobs)
             remaining: list[tuple[str, str, int]] = []
@@ -119,11 +123,18 @@ class TorgiGovConnector(AuctionConnector):
         pagination_seen: set[str | None] = set()
         quarantined: dict[str, int] = {}
         for (group, category, requested_page), (lots, metadata) in zip(jobs, results, strict=True):
-            self._check_page(category, requested_page, metadata)
+            self._check_page(category, requested_page, metadata, repair=self._repairing)
+            # Live listings shift across offsets. Revisit both sides of each
+            # affected boundary once, after the primary walk, through the same
+            # request limiter. A repair cannot prove full catalogue coverage.
+            if not self._repairing and metadata.get("boundary_overlap"):
+                for offset in (requested_page - 1, requested_page):
+                    if offset > 0 and len(self._repair_pages) < 128:
+                        self._repair_pages[(group, category, offset)] = None
             pagination_seen.add(metadata.get("catalogue_pagination"))
             for reason, count in metadata.get("quarantine_reasons", {}).items():
                 quarantined[reason] = quarantined.get(reason, 0) + int(count)
-            if metadata.get("has_more") is True:
+            if not self._repairing and metadata.get("has_more") is True:
                 candidate = (group, category, requested_page + 1)
                 if candidate not in self._page_jobs and candidate not in jobs:
                     self._page_jobs.append(candidate)
@@ -139,10 +150,15 @@ class TorgiGovConnector(AuctionConnector):
             normalize_ms += float(timings.get("normalize_ms") or 0)
             response_bytes += int(timings.get("response_bytes") or 0)
             http_requests += int(timings.get("http_requests") or 0)
+        repairing = self._repairing
+        if not self._page_jobs and not repairing and self._repair_pages:
+            self._page_jobs = list(self._repair_pages)
+            self._total_pages += len(self._page_jobs)
+            self._repairing = True
         next_cursor = f"batch:{self._batch_number + 1}" if self._page_jobs else None
         return ConnectorPage(items=items, next_cursor=next_cursor, metadata={
             "page_manifest": [
-                {"group": group, "category": category, "requested": number,
+                {"group": group, "category": category, "requested": number, "repair": repairing,
                  "observed_zero": meta.get("page_number"), "signature": meta.get("raw_page_signature"),
                  "pagination": meta.get("catalogue_pagination"), "ids": meta.get("raw_ids", [])}
                 for (group, category, number), (_, meta) in zip(jobs, results, strict=True)
@@ -164,18 +180,22 @@ class TorgiGovConnector(AuctionConnector):
             },
         })
 
-    def _check_page(self, category, requested_page, metadata) -> None:
+    def _check_page(self, category, requested_page, metadata, *, repair=False) -> None:
         observed_page = metadata.get("page_number")
         if observed_page is not None and int(observed_page) != requested_page - 1:
             raise RuntimeError(
                 f"GIS returned the wrong page for category {category}: "
                 f"requested={requested_page} observed_zero_based={observed_page}"
             )
+        if repair:
+            metadata["catalogue_pagination"] = "unknown"
+            return
         overlap = self._catalogue_signatures.observe(
             category, requested_page, metadata.get("raw_page_signature"),
             metadata.pop("raw_page_identities", ()),
         )
         if overlap:
+            metadata["boundary_overlap"] = True
             metadata["catalogue_pagination"] = "unknown"
 
     def _run_jobs(
