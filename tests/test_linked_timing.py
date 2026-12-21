@@ -26,6 +26,40 @@ def card():
             "trade_form": "Открытый аукцион с закрытой формой представления предложений о цене"})
 
 
+def test_roseltorg_offer_window_requires_matching_price_form_and_end():
+    from decimal import Decimal
+
+    row = card()
+    row.source_system = "roseltorg.ru"
+    row.external_id = "roseltorg.ru:24000004800000000048-1"
+    row.auction_at = END + timedelta(days=2)
+    row.start_price = Decimal("250000.00")
+    url = "https://www.roseltorg.ru/procedure/24000004800000000048/1"
+    receipt = dict(source_system=row.source_system, external_id=row.external_id, status="completed",
+                   detail_url=url, source_url=url, observed_fields=["application_deadline", "auction_at"],
+                   sha256="a"*64, observed_auction_type="Продажа посредством публичного предложения")
+    row.raw_data = dict(individual_lot_identity_verified=True, map_auction_dates_refresh=receipt)
+    start = datetime(2026, 12, 1, 8)
+    identity = "torgi_gov:24000004800000000048_1"
+    proof = dict(source_system="torgi.gov.ru", external_id=identity, kind="public_offer", conflicts=[],
+                 fields=dict(application_start_at=start.isoformat(), application_deadline=END.isoformat()))
+    official = SimpleNamespace(source_system="torgi.gov.ru", external_id=identity, lot_url=URL,
+        is_active=True, is_archived=False, application_start_at=start, application_deadline=END,
+        auction_at=None, start_price=row.start_price, auction_type=None,
+        raw_data=dict(ingestion_observed_at=NOW.isoformat(), gis_exact_timing_v1=proof))
+    assert save(row, target(row), official, NOW)
+    assert source_auction_date(row, "application_start_at") == start
+    assert "auction_at" not in evidence(row)
+    official.auction_at = END + timedelta(hours=2)
+    assert linked_observation(row, official, NOW) is None
+    official.auction_at = None
+    for field, value in [("start_price", 100), ("application_deadline", END + timedelta(hours=1))]:
+        changed = SimpleNamespace(**{**vars(row), field: value})
+        assert not evidence(changed) and not linked_observation(changed, official, NOW)
+    receipt["observed_auction_type"] = "Аукцион"
+    assert not evidence(row) and not linked_observation(row, official, NOW)
+
+
 def trade():
     return dict(verified_detail=True, trade_id="401390", trade_type="Открытый аукцион",
         application_start="10.12.2026 09:00", application_end="15.01.2027 09:00", result_time="18.01.2027 10:00")
