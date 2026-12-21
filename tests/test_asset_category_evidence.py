@@ -5,6 +5,12 @@ from bankrotai.services.map_property_eligibility import map_property_eligible
 
 
 @pytest.mark.parametrize("title,description,expected", [
+    ("Гараж для автомобиля", "Нежилой гараж, кадастровый номер указан в ЕГРН", "parking"),
+    ("ГСК Автомобиль, гаражный бокс", "Гаражный бокс", "parking"),
+    ("ГСК «Автобус 7», гаражный бокс №8", "", "parking"),
+    ("Лот №3 ГСК «Автомобиль» №2, гараж", "", "parking"),
+    ("Автомобиль с земельным участком в месте хранения", "Продажа автомобиля", "car"),
+    ("Автомобиль на территории ГСК, гаражный бокс №5", "", "car"),
     ("АЗС, здание 62.4 м², ЗУ 3844 м²", "Для обслуживания автотранспорта", "commercial_building_with_land"),
     ("Земельный участок", "Подъезд по автомобильной дороге", "land"),
     ("Нежилое помещение", "Рядом автомобильная стоянка", "commercial_room"),
@@ -54,6 +60,6 @@ def test_generic_source_property_label_does_not_override_primary_object(title):
     assert not map_property_eligible({"category": "real_estate", "title": title})
 
 
-@pytest.mark.parametrize("title", ["Гараж для автомобиля с земельным участком", "Гараж в ГСК Автомобиль 1"])
+@pytest.mark.parametrize("title", ["ГСК Автомобиль, гаражный бокс", "Гараж для автомобиля с земельным участком", "Гараж в ГСК Автомобиль 1"])
 def test_vehicle_word_in_property_title_is_not_a_vehicle_lot(title):
     assert map_property_eligible({"category": "real_estate", "title": title})
