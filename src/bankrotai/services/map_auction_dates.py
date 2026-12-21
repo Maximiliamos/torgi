@@ -224,14 +224,20 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                          and receipt.get("external_id") == row.external_id)
         if not exact_receipt or (checked is not None and checked > current):
             checked = None
-        if checked is not None and timedelta(0) <= current - checked < MAX_AGE:
-            continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
+        if checked is not None and current - checked < MAX_AGE:
+            from bankrotai.services.source_auction_facts import required_gap
+            if (not receipt.get("outcome") or not required_gap(item)
+                    or (receipt.get("gap_checked") and current - checked < timedelta(hours=1))):
+                continue
+            if not receipt.get("gap_checked"):
+                checked = None
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)
         core_missing = needs_date_refresh(item)
-        start_missing = (source_auction_date(item, "application_start_at") is None
+        from bankrotai.services.roseltorg_dates import confirmed_day
+        start_missing = (source_auction_date(item, "application_start_at") is None and not confirmed_day(item)
                          and auction_timing_kind(item) != "direct_sale")
         if (prioritize_review and source == "bidexpert.ru" and not row.start_price
                 and (not exact_receipt or not receipt.get("bidexpert_facts_checked")
@@ -574,7 +580,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
-    if row.source_system == "cdtrf.ru" and detail_raw.get("sealed_result_at") and not detail.auction_at:
+    if row.source_system in {"cdtrf.ru", "m-ets.ru"} and detail_raw.get("sealed_result_at") and not detail.auction_at:
         from bankrotai.services.etp_cdtrf_canary import _official_moscow_time
         result_at = to_moscow_datetime(_official_moscow_time(detail_raw["sealed_result_at"]))
         end = observed.get("application_deadline")
@@ -643,7 +649,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     property_address, property_numbers = _properties_observed(detail)
     raw[RECEIPT] = {
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
-        "status": outcome, "outcome": outcome, "outcome_version": 1,
+        "status": outcome, "outcome": outcome, "outcome_version": 1, "gap_checked": True,
+        **({"start_day_proof": detail_raw["start_day_proof"]} if detail_raw.get("start_day_proof") else {}),
         "observed_fields": sorted(observed), "sha256": digest,
         "unobserved_date_fields": sorted(set(AUCTION_DATE_FIELDS) - set(observed) - not_applicable - set(conflicts)),
         "not_applicable_date_fields": sorted(not_applicable), "conflicting_date_fields": sorted(conflicts),
@@ -917,7 +924,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                                 raw[TIMING_FORM_RECEIPT] = form
                             raw[RECEIPT] = {
                                 "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
-                                "status": "error", "outcome": outcome, "outcome_version": 1,
+                                "status": "error", "outcome": outcome, "outcome_version": 1, "gap_checked": True,
                                 "category": failure.category, "error_type": type(exc).__name__,
                                 "source_system": failed_row.source_system, "external_id": failed_row.external_id,
                                 "source_lot_id": failed_row.id, "processed_lot_id": failed_row.processed_lot_id,

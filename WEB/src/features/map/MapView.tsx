@@ -1038,6 +1038,10 @@ function LotPreview({
           <dd>{lot.address || ""}</dd>
           <dt>Кадастр:</dt>
           <dd>{lot.cadastral_number || ""}</dd>
+          {!lot.application_start_at && lot.application_start_day && <>
+            <dt>Начало приёма заявок:</dt>
+            <dd>{lot.application_start_day.split("-").reverse().join(".")} (время не указано)</dd>
+          </>}
           {lot.application_start_at && <>
             <dt>Начало приёма заявок:</dt>
             <dd>{formatMoscowDate(lot.application_start_at)} {applicationZone(lot)}</dd>

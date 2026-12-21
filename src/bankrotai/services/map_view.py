@@ -12,6 +12,7 @@ from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.core import get_region_query_values
 from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.linked_timing import evidence
+from bankrotai.services.roseltorg_dates import confirmed_day
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
 from bankrotai.services.stale_status_review import status_review_indicator
@@ -186,6 +187,7 @@ def _map_lot_payload(
         "image_urls": images,
         "procedure_number": primary.procedure_number if primary else None,
         "application_start_at": business_datetime_iso(timing("application_start_at")),
+        "application_start_day": confirmed_day(timing_source),
         "application_deadline": business_datetime_iso(timing("application_deadline")),
         "auction_at": business_datetime_iso(timing("auction_at")),
         "result_at": business_datetime_iso(evidence(timing_source).get("result_at")),

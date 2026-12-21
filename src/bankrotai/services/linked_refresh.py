@@ -46,7 +46,9 @@ def pending(rows, now):
             continue
         last = row.raw_data.get(KEY)
         checked = str(last.get("checked") or "") if isinstance(last, dict) and last.get("url") == key[2] else ""
-        if checked < cutoff:
+        retry = (isinstance(last, dict) and last.get("status") == "unconfirmed"
+                 and checked < (now - timedelta(hours=1)).isoformat())
+        if checked < cutoff or retry:
             sealed = "закрытой формой представления предложений" in str(row.raw_data.get("trade_form")).casefold()
             groups[key[0]].append((checked, not sealed, -row.id, key))
     return {name: [(-n, k) for _, _, n, k in sorted(items)] for name, items in groups.items()}

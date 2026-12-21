@@ -44,6 +44,27 @@ def _ready_deferred_sources(session) -> list[str]:
     return [source for source in candidates if source in known and source_access_error(session, source) is None]
 
 
+def missing_sources(session, now):
+    """Revisit gaps without enabling catalogue discovery or resetting full-card leases."""
+    if session.get_bind().dialect.name != "postgresql":
+        return []
+    from bankrotai.services.sales_quality import SOURCES, _cached_snapshot, _store
+    try:
+        snapshot = _cached_snapshot(*_store())
+    except Exception:
+        logging.getLogger(__name__).warning("No sales snapshot for early date retries")
+        return []
+    if not snapshot:
+        return []
+    totals = snapshot["counts"]
+    gaps = [name for name in SOURCES if any(totals[name][k] for k in
+            ("start_missing", "end_missing", "auction_missing"))]
+    step = LotSyncSourceRun
+    recent = set(session.scalars(select(step.source_system).where(
+        step.source_system.in_(gaps), step.started_at > now - timedelta(hours=1))))
+    return [s for s in gaps if s not in recent and source_access_error(session, s) is None]
+
+
 def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str] | None]:
     """Full sweep after a catalogue, or recover an interrupted continuation once idle."""
     if catalogue_on_hold(session):
@@ -82,9 +103,11 @@ def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str]
             .order_by(last, step.source_system)
         )
         ready = [name for name in overdue if source_access_error(session, name) is None]
-        return True, list(dict.fromkeys([*(more or ()), *deferred, *ready]))
+        return True, list(dict.fromkeys([*missing_sources(session, now), *(more or ()), *deferred, *ready]))
     if latest.status == "failed":
         return age >= timedelta(hours=1), None
+    if age < MAX_AGE and (gaps := missing_sources(session, now)):
+        return True, gaps
     return age >= MAX_AGE, None
 
 

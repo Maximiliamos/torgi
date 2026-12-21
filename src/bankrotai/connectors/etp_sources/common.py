@@ -932,8 +932,8 @@ class HtmlEtpConnector(AuctionConnector):
             timeout=self.timeout, allow_redirects=False,
         )
         if self.source_id == "roseltorg.ru":
-            from bankrotai.connectors.etp_sources.roseltorg import parse_roseltorg
-            return parse_roseltorg(self.profile, response.content, detail_url, external_id)
+            from bankrotai.connectors.etp_sources.roseltorg import read_schedule
+            return await asyncio.to_thread(read_schedule, self, response.content, detail_url, external_id)
         if self.source_id == "etp-profit.ru":
             from bankrotai.connectors.etp_sources.profit import parse_profit
             return parse_profit(self.profile, response.content, detail_url, external_id)

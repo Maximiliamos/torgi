@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import re
 
 from bankrotai.services.linked_timing import evidence
+from bankrotai.services.roseltorg_dates import confirmed_day
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.services.source_verification_metadata import verification_value
@@ -257,6 +258,18 @@ def has_public_offer_period(source) -> bool:
     start = source_auction_date(source, "application_start_at")
     deadline = source_auction_date(source, "application_deadline")
     return start is not None and deadline is not None and start <= deadline
+
+
+def required_gap(source):
+    """Same required clocks as the active-sales dashboard, including linked proof."""
+    kind = auction_timing_kind(source)
+    if kind == "direct_sale":
+        return False
+    if source.source_system == "cdtrf.ru" and needs_date_refresh(source):
+        return True
+    return ((source_auction_date(source, "application_start_at") is None and not confirmed_day(source))
+            or source_auction_date(source, "application_deadline") is None
+            or (kind == "auction" and source_auction_date(source, "auction_at") is None))
 
 
 def needs_date_refresh(source) -> bool:

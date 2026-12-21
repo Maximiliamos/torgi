@@ -49,7 +49,8 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         kind = auction_timing_kind(row)
         counts = result[row.source_system]
         counts["active"] += 1
-        counts["start_missing"] += kind != "direct_sale" and start is None
+        from bankrotai.services.roseltorg_dates import confirmed_day
+        counts["start_missing"] += kind != "direct_sale" and start is None and not confirmed_day(row)
         counts["end_missing"] += kind != "direct_sale" and end is None
         counts["inverted"] += bool(start and end and start > end)
         counts["auction_missing"] += kind == "auction" and clock is None
