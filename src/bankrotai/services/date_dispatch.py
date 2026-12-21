@@ -95,7 +95,7 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
     if not specs:
         return {"status": "skipped", "reason": "no_active_publication_sources"}
     service = MapAuctionDateRefresh(factory, scheduled=scheduled, include_unmapped=include_unmapped,
-                                    refresh_closures=True, refresh_geo_inputs=True)
+                                    refresh_closures=True, refresh_geo_inputs=True, refresh_card_facts=True)
     try:
         run_id = service.create_run(triggered_by=AUTO if scheduled else "map_auction_dates",
                                     trigger_type="auction_dates", total_sources=len(specs))
