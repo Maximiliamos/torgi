@@ -272,7 +272,7 @@ class LotOnlineClient:
             raise LotOnlineClientError("ЛОТ-ОНЛАЙН: requested detail identity mismatch")
         document = BeautifulSoup(content, "lxml")
         from bankrotai.connectors.lot_online_dates import embedded_timeline, primary_lot_url, rad_no_separate_auction
-        from bankrotai.connectors.rad_sales import sales_reference
+        from bankrotai.connectors.rad_sales import sales_reference, title_deadline
         rendered = embedded_timeline(document)
         for element in document(["script", "style", "noscript"]):
             element.decompose()
@@ -450,6 +450,12 @@ class LotOnlineClient:
             schema_shape, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")).hexdigest()
         auction_type = labelled_value("вид процедуры", "форма проведения торгов", "форма торгов")
+        start_price = parse_money(labelled_value("начальная цена", "стартовая цена"))
+        if (not deadlines and not application_deadline and not re.search(end_pattern, form_text, re.I)
+                and len(soup.select("h1.ty-product-block-title")) == 1):
+            fallback = title_deadline(document, title_text, start_price)
+            if fallback and (not application_start or application_start < fallback) and (not auction_at or fallback <= auction_at):
+                application_deadline = fallback
         return {
             "address": address,
             "cadastral_numbers": list(dict.fromkeys(cadastral_numbers)),
@@ -460,7 +466,7 @@ class LotOnlineClient:
             "primary_auction_url": primary_url,
             "sales_reference": sales_reference(soup),
             "auction_type": auction_type,
-            "start_price": parse_money(labelled_value("начальная цена", "стартовая цена")),
+            "start_price": start_price,
             "current_price": parse_money(labelled_value("текущая цена")),
             "url": page_url,
             "requested_url": requested_url or page_url,
