@@ -551,7 +551,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             )
     if (matching_skus and not truncated_detail and len(sku_nodes) == 1
             and auction_type in {"Аукцион на повышение «Своя цена»", "Аукцион «Своя цена»"}
-            and deadline and application_start is None):
+            and (deadline or (period_deadline and price_periods)) and application_start is None):
         # The start is displayed in a popup. Read only the fixed literal, never run scripts.
         popups = re.findall(r"function\s+timeBid\s*\(\s*\)\s*\{([^{}]{1,1200})\}", html)
         if len(popups) == 1:
@@ -561,7 +561,13 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             )
             if match:
                 value = _date_after_label("Начало приема заявок " + match[1], "Начало приема заявок")
-                if value and value <= deadline:
+                # A price table alone is insufficient. Verify the explicit
+                # popup and the active period against the same ordered grid.
+                if (value and not deadline and period_deadline and price_periods
+                        and value.isoformat() == price_periods[0]["start"]
+                        and any(p["end"] == period_deadline.isoformat() for p in price_periods)):
+                    application_start = value
+                elif value and deadline and value <= deadline:
                     application_start = value
     if application_start and deadline and application_start > deadline:
         application_start = deadline = None

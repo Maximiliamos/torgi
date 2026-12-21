@@ -129,3 +129,16 @@ def test_mets_price_table_is_not_a_bidding_clock():
     lot = parse_mets_lot(html.replace("</div>", table + "</div>", 1), "https://m-ets.ru/215028-134")
     assert lot.raw_data["price_periods"][0]["end"] == "2026-11-05T10:00:00"
     assert lot.auction_at is lot.application_deadline is lot.application_start_at is None
+    marker = '<div class="lot-cost-item status">'
+    summary = ('<div class="lot-cost-item date"><div class="title">Окончание приема заявок на периоде:</div>'
+               '<div class="value">05.11.2026 10:00</div></div>')
+    popup = """<script>function timeBid(){
+      alert("<div class='title'>Начало приема заявок:</div>" +
+      "<div class='value'>01.11.2026 10:00</div>");
+    }</script>"""
+    page = html.replace("</div>", table + "</div>", 1).replace(marker, summary + marker) + popup
+    lot = parse_mets_lot(page, "https://m-ets.ru/215028-134")
+    assert lot.application_start_at.isoformat() == "2026-11-01T10:00:00"
+    assert lot.application_deadline is lot.auction_at is None
+    mismatch = page.replace(popup, popup.replace("01.11.", "02.11."))
+    assert parse_mets_lot(mismatch, "https://m-ets.ru/215028-134").application_start_at is None

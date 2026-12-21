@@ -81,3 +81,14 @@ def test_rad_navigation_and_id_must_point_to_one_lot():
     assert sales_reference(page(URL)) == (URL, "РАД-123")
     assert sales_reference(page(URL.replace("393", "394"))) is None
     assert sales_reference(page(URL, "РАД-456")) is None
+
+
+def test_rad_first_page_only_proves_start():
+    pager = """<div class="ui-paginator"><span class="ui-paginator-prev ui-state-disabled"></span>
+    <a class="ui-paginator-page ui-state-active">1</a></div>"""
+    html = HTML.replace("</table>", "</table>" + pager)
+    dates = parse(html)
+    assert dates["application_start_at"].isoformat() == "2026-11-05T00:00:00"
+    assert "application_deadline" not in dates
+    assert not parse(html.replace(">1</a>", ">2</a>"))
+    assert not parse(html.replace("ui-state-disabled", "enabled"))

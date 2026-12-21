@@ -55,8 +55,20 @@ def sales_period_dates(content, *, reference, http_date, auction=False):
     tables = [t for t in soup.select("table") if [
         " ".join(th.get_text(" ", strip=True).split()).casefold() for th in t.select("th")
     ][:3] == headers]
-    if len(tables) != 1 or tables[0].parent.parent.select('[class*="paginator"]'):
+    if len(tables) != 1:
         return {}
+    scope = tables[0].parent.parent
+    paginated = bool(scope.select('[class*="paginator"]'))
+    if paginated:
+        # A first page proves the start only. Never publish its last row as
+        # the closing date of a longer, partially visible schedule.
+        pagers = scope.select(".ui-paginator")
+        if len(pagers) != 1:
+            return {}
+        active = pagers[0].select(".ui-paginator-page.ui-state-active")
+        if (len(active) != 1 or active[0].get_text(strip=True) != "1"
+                or not pagers[0].select_one(".ui-paginator-prev.ui-state-disabled")):
+            return {}
     periods: list[tuple[datetime, datetime, datetime]] = []
     for row in tables[0].select("tbody tr"):
         cells = row.find_all("td", recursive=False)
@@ -71,7 +83,8 @@ def sales_period_dates(content, *, reference, http_date, auction=False):
         periods.append((start, end, stop))
     if not periods:
         return {}
-    return {"application_start_at": periods[0][0], "application_deadline": periods[-1][1],
+    return {"application_start_at": periods[0][0],
+            **({} if paginated else {"application_deadline": periods[-1][1]}),
             "primary_auction_url": url, "primary_auction_identity_verified": True,
             "primary_auction_id": code}
 

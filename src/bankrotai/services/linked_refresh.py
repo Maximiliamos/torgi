@@ -65,7 +65,7 @@ def save(row, key, official, now):
         k: v for k, v in record.items() if k != "checked"} and bool(item or old.get("external_id"))
 
 
-def reconcile_gis(factory, entries, now):
+def reconcile_gis(factory, entries, now, missing=None):
     changed = 0
     for offset in range(0, len(entries), 100):
         batch = dict(entries[offset:offset + 100])
@@ -75,6 +75,12 @@ def reconcile_gis(factory, entries, now):
                 SourceLot.external_id.in_([key[1] for key in batch.values()])))}
             for row in session.scalars(select(SourceLot).where(SourceLot.id.in_(list(batch))).with_for_update()):
                 key = batch[row.id]
+                if missing is not None and key[1] not in officials:
+                    # Preserve any still-valid proof while awaiting a network slot.
+                    # Unattempted links must remain eligible on the next wave.
+                    if not row.is_archived and row.is_active and target(row) == key:
+                        missing.append((row.id, key))
+                    continue
                 changed += save(row, key, officials.get(key[1]), now)
             session.commit()
     return changed
@@ -82,12 +88,16 @@ def reconcile_gis(factory, entries, now):
 
 async def refresh_links(worker, run_id, groups, now, access_error):
     updated = 0
+    missing: list[tuple] = []
     for offset in range(0, min(len(groups["torgi.gov.ru"]), worker.limit_per_source), 100):
         if time.monotonic() >= worker.deadline:
             break
         worker._raise_if_stalled(run_id)
         batch = groups["torgi.gov.ru"][offset:min(offset + 100, worker.limit_per_source)]
-        updated += reconcile_gis(worker.session_factory, batch, now)
+        updated += reconcile_gis(worker.session_factory, batch, now, missing)
+    if missing:
+        from bankrotai.services.linked_gis_detail import refresh_missing
+        updated += await refresh_missing(worker, run_id, missing, access_error, save)
     budget_end = min(worker.deadline - 26, time.monotonic() + 90)
     for i, (row_id, key) in enumerate(groups["cdtrf.ru"][:min(40, worker.limit_per_source)]):
         if time.monotonic() >= budget_end:
