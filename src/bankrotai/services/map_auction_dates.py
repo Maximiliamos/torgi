@@ -257,29 +257,29 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             continue
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
-        if (prioritize_review and source == "bidexpert.ru" and not row.start_price
-                and not (exact_receipt and receipt.get("bidexpert_facts_checked"))):
-            priority.append((datetime.min.replace(tzinfo=timezone.utc), -2, row.id))
-        elif (row.id in unresolved_points and "bidexpert_gis_navigation_v1" not in raw
-                and "bidexpert_gis_publication_v1" not in raw and not receipt.get("bidexpert_facts_checked")):
-            # Use existing review slots, retaining the retry interval and source budget.
-            priority.append((datetime.min.replace(tzinfo=timezone.utc), -1, row.id))
-        elif prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None:
-            priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)
         core_missing = needs_date_refresh(item)
         start_missing = source_auction_date(item, "application_start_at") is None
+        if (prioritize_review and source == "bidexpert.ru" and not row.start_price
+                and not (exact_receipt and receipt.get("bidexpert_facts_checked"))):
+            # One verified card read can repair both price and schedule.
+            rank = -3 if core_missing or start_missing else -2
+            priority.append((datetime.min.replace(tzinfo=timezone.utc), rank, row.id))
+        elif (row.id in unresolved_points and "bidexpert_gis_navigation_v1" not in raw
+                and "bidexpert_gis_publication_v1" not in raw and not receipt.get("bidexpert_facts_checked")):
+            # Use existing review slots, retaining the retry interval and source budget.
+            priority.append((datetime.min.replace(tzinfo=timezone.utc), -1, row.id))
+        # A second property issue must not move date gaps into the slower review queue.
+        elif (prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None
+              and (reason < 2 or not (core_missing or start_missing))):
+            priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         if core_missing and start_missing and prioritize_zero and all(
             source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")
         ):
             zero.add(row.id)
         if core_missing or start_missing or include_complete:
-            # Never-checked/oldest observations must advance across the whole
-            # source. Otherwise persistent core gaps can starve application
-            # starts and closure checks whenever their 12-hour retry expires.
-            # Among equally old receipts, repair missing application intervals before
-            # repeatedly asking sealed bids for a live bidding clock they may lack.
+            # Oldest first, breaking ties in favour of missing core dates.
             rank = 0 if core_missing else (1 if start_missing else 2)
             if source == "torgi-russia.ru" and (start_missing or not source_auction_date(item, "application_deadline")):
                 rank = -1
