@@ -47,6 +47,7 @@ export type MapLot = {
   image_urls: string[];
   procedure_number: string | null;
   application_deadline: string | null;
+  application_start_day?: string | null;
   application_start_at?: string | null;
   auction_at: string | null;
   result_at?: string | null;

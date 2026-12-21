@@ -26,7 +26,7 @@ def sales_reference(form):
     return (url, code) if re.fullmatch(r"РАД-[0-9]{1,15}", code) else None
 
 
-def sales_period_dates(content, *, reference, http_date, auction=False):
+def sales_period_dates(content, *, reference, http_date, auction=False, session=None, timeout=10):
     url, code = reference
     if not _LINK.fullmatch(url) or len(content) > 2_000_000:
         raise ValueError("Invalid RAD sales reference")
@@ -70,7 +70,14 @@ def sales_period_dates(content, *, reference, http_date, auction=False):
                 or not pagers[0].select_one(".ui-paginator-prev.ui-state-disabled")):
             return {}
     periods: list[tuple[datetime, datetime, datetime]] = []
-    for row in tables[0].select("tbody tr"):
+    rows = tables[0].select("tbody tr")
+    if paginated and session is not None:
+        from bankrotai.connectors.rad_pages import remaining_rows
+        extra = remaining_rows(scope, tables[0], url, session, timeout)
+        if extra:
+            rows.extend(extra)
+            paginated = False
+    for row in rows:
         cells = row.find_all("td", recursive=False)
         if len(cells) < 3:
             return {}

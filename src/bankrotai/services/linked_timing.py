@@ -51,7 +51,7 @@ def target(row):
 
 
 def evidence(row):
-    if row is not None and row.source_system == "cdtrf.ru" and not getattr(row, "auction_at", None):
+    if row is not None and row.source_system in {"cdtrf.ru", "m-ets.ru"} and not getattr(row, "auction_at", None):
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         proof = raw.get("map_auction_timing_form_v1")
         if (isinstance(proof, dict) and proof.get("source_system") == row.source_system

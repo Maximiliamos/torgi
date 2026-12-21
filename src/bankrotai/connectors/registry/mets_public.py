@@ -480,6 +480,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     application_start = summary_clock("Начало приема заявок")
     auction_type = None
     price_periods = []
+    sealed_result = None
     # Current HTML places the procedure timeline beside the primary lot,
     # outside .lot-container and inside a noindex disclosure block. Bind that
     # block to the exact SKU; recommendations and another procedure must never
@@ -544,6 +545,11 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             observed_auction_dates = {
                 value for value in auction_candidates if value is not None
             }
+            if (not observed_auction_dates and application_start and deadline and application_start <= deadline
+                    and auction_type == "Открытый аукцион с закрытой формой представления предложений о цене"):
+                result_clock = procedure_clock(None, "дата и время подведения результатов торгов")
+                if result_clock and result_clock >= deadline:
+                    sealed_result = result_clock.strftime("%d.%m.%Y %H:%M:%S")
             # Conflicting exact-primary date labels remain unresolved.
             auction_at = (
                 next(iter(observed_auction_dates))
@@ -681,6 +687,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             "lot_number": int(lot_number),
             "status_evidence": status,
             **({"price_periods": price_periods} if price_periods else {}),
+            **({"sealed_result_at": sealed_result} if sealed_result else {}),
             "period_deadline": period_deadline.isoformat() if period_deadline else None,
             "source_current_price_observed": current is not None,
             "source_initial_price_observed": initial is not None,

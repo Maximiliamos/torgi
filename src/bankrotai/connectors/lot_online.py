@@ -211,6 +211,7 @@ class LotOnlineClient:
                 linked.raise_for_status()
                 dates = sales_period_dates(
                     linked.content, reference=reference, http_date=linked.headers.get("Date"), auction=is_auction,
+                    session=self.session, timeout=self.timeout,
                 )
                 if any(fields.get(k) and fields[k] != dates.get(k) for k in date_fields if k in dates):
                     raise LotOnlineClientError("RAD sales dates conflict with catalogue")

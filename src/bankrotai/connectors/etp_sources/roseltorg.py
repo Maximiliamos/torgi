@@ -67,6 +67,12 @@ def has_next(content, page):
     return True
 
 
+def read_schedule(client, content, url, external_id):
+    from bankrotai.services.roseltorg_dates import enrich
+    lot = parse_roseltorg(client.profile, content, url, external_id)
+    return enrich(lot, client.session, client.timeout)
+
+
 def parse_roseltorg(profile, content, url, external_id):
     soup = _parse_soup(content)
     match = profile.lot_url_re.search(url)
@@ -152,6 +158,9 @@ def parse_roseltorg(profile, content, url, external_id):
             or ("auction" in dates and dates["auction"] < dates["end"])):
         raise SourceSchemaError("Invalid Roseltorg timeline")
     rental = "Аренда" in sale
+    from bankrotai.services.roseltorg_dates import LINK
+    docs = {a["href"] for a in scope.select(".lot__docs-list a[href]")
+            if LINK.fullmatch(a["href"]) and re.search(r"извещени|аукционная документация", _text(a), re.I)}
     return NormalizedLot(
         source="roseltorg", source_system=profile.source_id, external_id=external_id,
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),
@@ -165,5 +174,6 @@ def parse_roseltorg(profile, content, url, external_id):
         "source_sale_eligibility": not rental, "cadastral_numbers": cadastres, "detail_identity_verified": True,
         "detail_external_id": external_id, "detail_enrichment_status": "success", "detail_enrichment_version": 2,
         "source_status_text": status_text,
+        **({"schedule_attachment": docs.pop()} if len(docs) == 1 and not rental and "start" not in dates else {}),
         "detail_evidence_sha256": hashlib.sha256(content).hexdigest(),
         "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False})

@@ -30,6 +30,18 @@ def parse_structured_lot_page(html, page_url, client_cls):
             candidate, _ = json.JSONDecoder().raw_decode(flight, marker.end())
         except ValueError:
             continue
+        # A Flight property can point to a separately serialized record.
+        # Resolve only the named row, never a recommendation or a nearby ID.
+        if isinstance(candidate, str) and re.fullmatch(r"\$[0-9a-f]{1,12}", candidate):
+            payloads = re.findall(r"(?m)^" + candidate[1:] + r":([^\r\n]+)", flight)
+            if len(payloads) != 1:
+                raise RuntimeError("Torgi Russia primary detail identity missing or ambiguous")
+            try:
+                candidate = json.loads(payloads[0])
+            except ValueError:
+                raise RuntimeError("Torgi Russia primary detail identity missing or ambiguous") from None
+            if not isinstance(candidate, dict) or canonical_lot_id(candidate.get("id")) != expected:
+                raise RuntimeError("Torgi Russia primary detail identity missing or ambiguous")
         if (isinstance(candidate, dict) and canonical_lot_id(candidate.get("id")) is not None
                 and isinstance(candidate.get("title"), str)):
             named.append(candidate)
