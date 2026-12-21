@@ -124,7 +124,10 @@ class TorgiRussiaConnector(AuctionConnector):
         )
         return ConnectorPage(items=lots, next_cursor=next_cursor, metadata=metadata)
 
-    async def enrich_lot(self, lot):
+    async def enrich_schedule(self, lot):
+        return await self.enrich_lot(lot, schedule_only=True)
+
+    async def enrich_lot(self, lot, *, schedule_only=False):
         html, page_url = await asyncio.to_thread(self.client.fetch_lot_page, lot.external_id)
         detail = self.client.parse_lot_page(html, page_url)
         if not detail.detail_identity_verified or detail.detail_external_id != lot.external_id:
@@ -135,7 +138,13 @@ class TorgiRussiaConnector(AuctionConnector):
             address_region = region_code_from_text(detail.address)
             cadastre_region = region_code_from_cadastral_number(detail.cadastral_numbers[0])
             if address_region and cadastre_region and address_region != cadastre_region:
-                raise ValueError("torgi_russia_exact_property_region_conflict")
+                if not schedule_only:
+                    raise ValueError("torgi_russia_exact_property_region_conflict")
+                # The exact publication is verified. Quarantine both conflicting
+                # property claims and any fallback listing location on this read.
+                detail = replace(detail, address=None, cadastral_numbers=[], description=None,
+                                 gis_torgi_url=None, etp_url=None, image_urls=[], auction_status=None)
+                lot = replace(lot, address=None, cadastral_number=None, description="", raw_data={})
         raw = dict(lot.raw_data or {})
         listing_cadastres = raw.get("cadastral_numbers") or []
         raw.update(detail.as_dict())

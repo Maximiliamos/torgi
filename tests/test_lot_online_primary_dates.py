@@ -297,8 +297,13 @@ def test_optional_sales_denial_keeps_verified_catalogue_and_stops_linked_request
         return SimpleNamespace(status_code=302, headers={"Location": "accessDenied.xhtml"})
 
     monkeypatch.setattr(client.session, "get", denied)
-    for _ in range(2):
+    from bankrotai.services.source_auction_facts import clock_outcome
+    for deferred in (False, True):
         fields = client.fetch_detail_fields(url, expected_external_id="lot-online:123")
         assert fields["address"] == "Казань" and fields["linked_date_outcome"] == "sales_access_denied"
         assert not fields.get("auction_at") and fields["application_deadline"] == datetime(2027, 3, 10)
+        assert fields["sales_deferred"] is deferred
+        detail = SimpleNamespace(source_system="lot-online.ru", raw_data=fields)
+        assert clock_outcome(detail, []) == "source_access_error"
+        assert clock_outcome(detail, ["application_deadline"]) == "completed"
     assert calls == [sales]

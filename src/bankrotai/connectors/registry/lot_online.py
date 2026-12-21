@@ -33,6 +33,8 @@ class LotOnlineConnector(AuctionConnector):
         detail = await asyncio.to_thread(self.client.fetch_detail_fields, lot.source_url or lot.lot_url or "",
                                          expected_external_id=lot.external_id)
         raw = dict(lot.raw_data or {})
+        raw.pop("linked_date_outcome", None)
+        raw.pop("sales_deferred", None)
         raw.update(json_safe_value(detail))
         raw["detail_observed_fields"] = [name for name in (
             "address", "description", "application_start_at", "application_deadline", "auction_at",

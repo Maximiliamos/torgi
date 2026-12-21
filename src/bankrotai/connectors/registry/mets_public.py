@@ -530,6 +530,8 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             auction_form = " ".join(str(auction_type or "").casefold().replace("ё", "е").split())
             is_public_offer = bool(re.search(r"публичн\w*\s+предлож", auction_form))
             is_open_auction = "аукцион" in auction_form and not is_public_offer
+            if auction_form == "открытый конкурс с открытой формой представления предложений о цене":
+                auction_candidates.extend(clocks("начало подачи предложений о цене имущества"))
             if is_open_auction:
                 # M-ETS open-auction cards publish the actual bidding start as
                 # "Начало подачи предложений о цене имущества". The later

@@ -194,7 +194,8 @@ class LotOnlineClient:
             # verified catalogue card. Never follow it or retry in this walk.
             with self._sales_lock:
                 linked = None
-                if not self._sales_denied:
+                deferred = self._sales_denied
+                if not deferred:
                     linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
                     if 300 <= linked.status_code < 400:
                         if (linked.status_code != 302 or linked.headers.get("Location") != "accessDenied.xhtml"
@@ -204,6 +205,7 @@ class LotOnlineClient:
                         linked = None
             if linked is None:
                 fields["linked_date_outcome"] = "sales_access_denied"
+                fields["sales_deferred"] = deferred
             elif linked.status_code in {404, 410}:
                 fields["linked_date_outcome"] = "publication_unavailable"
                 fields["unavailable_primary_auction_url"] = reference[0]

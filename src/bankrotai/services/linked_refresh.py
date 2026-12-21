@@ -32,7 +32,10 @@ def pending(rows, now):
         if (url and row.source_system not in {"fedresurs.ru", "tbankrot.ru"}
                 and not (row.application_start_at or row.application_deadline or row.auction_at)):
             last_vtb = direct_sale.last_check(row, raw)
-            if not last_vtb or now - last_vtb >= timedelta(days=1):
+            # An empty item shell is not a verified method. Retry gaps without
+            # repeatedly fetching cards with an already confirmed method.
+            interval = timedelta(days=1) if last_vtb and raw[direct_sale.KEY].get("method") else timedelta(hours=1)
+            if not last_vtb or now - last_vtb >= interval:
                 groups["vtb"].append((last_vtb.isoformat() if last_vtb else "", False, -row.id,
                                       (row.source_system, row.external_id, url)))
         if row.source_system == "roseltorg.ru" and row.application_start_at is not None:
@@ -46,8 +49,9 @@ def pending(rows, now):
             continue
         last = row.raw_data.get(KEY)
         checked = str(last.get("checked") or "") if isinstance(last, dict) and last.get("url") == key[2] else ""
-        retry = (isinstance(last, dict) and last.get("status") == "unconfirmed"
-                 and checked < (now - timedelta(hours=1)).isoformat())
+        from bankrotai.services.source_auction_facts import required_gap
+        retry = (isinstance(last, dict) and checked < (now - timedelta(hours=1)).isoformat()
+                 and (last.get("status") == "unconfirmed" or required_gap(row)))
         if checked < cutoff or retry:
             sealed = "закрытой формой представления предложений" in str(row.raw_data.get("trade_form")).casefold()
             groups[key[0]].append((checked, not sealed, -row.id, key))

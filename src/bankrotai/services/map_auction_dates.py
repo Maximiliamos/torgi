@@ -34,7 +34,7 @@ from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import (
     has_public_offer_period as has_public_offer_period, needs_date_refresh as needs_date_refresh,
-    AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
+    clock_outcome, required_gap, AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
@@ -227,11 +227,11 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         item = SimpleNamespace(**row._mapping)
         item.raw_data = raw
         if checked is not None and current - checked < MAX_AGE:
-            from bankrotai.services.source_auction_facts import required_gap
-            if (not receipt.get("outcome") or not required_gap(item)
-                    or (receipt.get("gap_checked") and current - checked < timedelta(hours=1))):
+            if (not required_gap(item)
+                    or ((receipt.get("gap_checked") or not receipt.get("outcome"))
+                        and current - checked < timedelta(hours=1))):
                 continue
-            if not receipt.get("gap_checked"):
+            if not receipt.get("gap_checked") and receipt.get("outcome"):
                 checked = None
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)
@@ -259,7 +259,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         ):
             zero.add(row.id)
         if core_missing or start_missing or include_complete:
-            # Oldest first, breaking ties in favour of missing core dates.
+            if source == "lot-online.ru" and exact_receipt and receipt.get("sales_deferred") and (core_missing or start_missing):
+                checked = None  # Give previously skipped schedules a turn after cooldown.
             rank = 0 if core_missing else (1 if start_missing else 2)
             if source == "torgi-russia.ru" and (start_missing or (core_missing and not source_auction_date(item, "application_deadline"))):
                 rank = -1
@@ -491,7 +492,7 @@ async def fetch_dates(
             if not _torgi_russia_url_matches(row.source_url or row.lot_url, row.external_id):
                 raise StoredPublicationIdentityError("Torgi Russia stored publication URL does not match its lot identity")
         mark_submitted()
-        enriched = await connector.enrich_lot(lot)
+        enriched = await getattr(connector, "enrich_schedule", connector.enrich_lot)(lot)
         if isinstance(enriched, NormalizedLot):
             lot = enriched
     else:
@@ -643,7 +644,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             and detail.auction_type in {"Публичный голландский аукцион", "Аукцион «Своя цена»"}):
         raw["price_periods"] = detail_raw["price_periods"]
     raw["verified_source_fields"] = proofs
-    outcome = "completed" if observed else "no_date_found"
+    outcome = clock_outcome(detail, observed)
     conflicts = _date_conflicts(detail)
     not_applicable = {"auction_at"} if not evidence["auction_at_applicable"] and "auction_at" not in conflicts else set()
     property_address, property_numbers = _properties_observed(detail)
@@ -651,6 +652,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
         "status": outcome, "outcome": outcome, "outcome_version": 1, "gap_checked": True,
         **({"start_day_proof": detail_raw["start_day_proof"]} if detail_raw.get("start_day_proof") else {}),
+        "sales_deferred": detail_raw.get("sales_deferred") is True,
         "observed_fields": sorted(observed), "sha256": digest,
         "unobserved_date_fields": sorted(set(AUCTION_DATE_FIELDS) - set(observed) - not_applicable - set(conflicts)),
         "not_applicable_date_fields": sorted(not_applicable), "conflicting_date_fields": sorted(conflicts),
@@ -883,7 +885,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     payload = detail.raw_data or {}
                     self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1
                     self.bidexpert_observations["gallery_found" if payload.get("bidexpert_gallery_v1") else "gallery_absent"] += 1
-                outcomes["completed" if observed_fields else "no_date_found"] += 1
+                outcomes[clock_outcome(detail, observed_fields)] += 1
                 changed = bool(changes or closed or geo_updated or card_facts)
                 result.items_updated += changed
                 result.items_unchanged += not changed

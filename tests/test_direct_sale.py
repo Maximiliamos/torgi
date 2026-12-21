@@ -86,6 +86,11 @@ def test_worker_reads_verified_method_and_rechecks(monkeypatch):
         row = db.scalar(select(SourceLot))
         assert auction_timing_kind(row) == "direct_sale"
         assert not linked_refresh.pending([row], datetime.now(timezone.utc))["vtb"]
+        row.raw_data[direct_sale.KEY]["checked"] = (NOW - timedelta(hours=1)).isoformat()
+        assert not linked_refresh.pending([row], NOW)["vtb"]
+        row.raw_data[direct_sale.KEY]["method"] = None
+        assert linked_refresh.pending([row], NOW)["vtb"]
+        assert not linked_refresh.pending([row], NOW - timedelta(minutes=1))["vtb"]
         row.raw_data[direct_sale.KEY]["method"] = "Торги"
         assert auction_timing_kind(row) == "auction"
         row.raw_data[direct_sale.KEY]["method"] = "моя цена"

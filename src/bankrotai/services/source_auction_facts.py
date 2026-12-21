@@ -260,6 +260,15 @@ def has_public_offer_period(source) -> bool:
     return start is not None and deadline is not None and start <= deadline
 
 
+def clock_outcome(detail, observed):
+    if observed:
+        return "completed"
+    raw = detail.raw_data or {}
+    if detail.source_system == "lot-online.ru" and raw.get("linked_date_outcome") == "sales_access_denied":
+        return "source_access_error"
+    return "no_date_found"
+
+
 def required_gap(source):
     """Same required clocks as the active-sales dashboard, including linked proof."""
     kind = auction_timing_kind(source)
