@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import re
 
 from bankrotai.services.linked_timing import evidence
+from bankrotai.services.direct_sale import direct_sale
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.services.source_verification_metadata import verification_value
@@ -47,6 +48,8 @@ def auction_timing_kind(source) -> str:
         if official_kind is not None:
             return official_kind
     refreshed_type = exact_timing_form_receipt(source, raw).get("observed_auction_type")
+    if direct_sale(source, raw, original, refreshed_type):
+        return "direct_sale"
     if source.source_system == "lot-online.ru" and (
         rad_minimum_price_form(refreshed_type)
         or (not refreshed_type and _scoped_identity(source, raw, 4)

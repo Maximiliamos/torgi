@@ -8,6 +8,7 @@ import requests
 from sqlalchemy import select
 
 from bankrotai.db import SourceLot
+from bankrotai.services import direct_sale
 from bankrotai.services.linked_timing import KEY, linked_observation, target
 
 log = logging.getLogger(__name__)
@@ -23,9 +24,17 @@ def fetch_trade(url):
 
 
 def pending(rows, now):
-    groups: dict[str, list[tuple]] = {"torgi.gov.ru": [], "cdtrf.ru": []}
+    groups: dict[str, list[tuple]] = {"torgi.gov.ru": [], "cdtrf.ru": [], "vtb": []}
     cutoff = (now - timedelta(hours=12)).isoformat()
     for row in rows:
+        raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+        url = direct_sale.vtb_url(raw)
+        if (url and row.source_system not in {"fedresurs.ru", "tbankrot.ru"}
+                and not (row.application_start_at or row.application_deadline or row.auction_at)):
+            last_vtb = direct_sale.last_check(row, raw)
+            if not last_vtb or now - last_vtb >= timedelta(days=1):
+                groups["vtb"].append((last_vtb.isoformat() if last_vtb else "", False, -row.id,
+                                      (row.source_system, row.external_id, url)))
         if row.source_system == "roseltorg.ru" and row.application_start_at is not None:
             continue
         key = target(row)
@@ -107,4 +116,35 @@ async def refresh_links(worker, run_id, groups, now, access_error):
             except ValueError:
                 updated += save(row, key, None, now)
             session.commit()
-    return updated
+    return updated + await refresh_methods(worker, run_id, groups.get("vtb", []), access_error)
+
+
+async def refresh_methods(worker, run_id, entries, access_error):
+    from datetime import datetime, timezone
+    changed = 0
+    stop = min(worker.deadline - 20, time.monotonic() + 120)
+    for i, (row_id, (source, external_id, url)) in enumerate(entries[:min(50, worker.limit_per_source)]):
+        if i:
+            await asyncio.sleep(max(2, worker.interval))
+        if time.monotonic() >= stop:
+            break
+        worker._raise_if_stalled(run_id)
+        with worker.session_factory() as session:
+            if access_error(session, source):
+                break
+        try:
+            method = await worker._await_with_lease_heartbeat(run_id, asyncio.to_thread(direct_sale.fetch_method, url))
+        except requests.RequestException as exc:
+            log.warning("VTB sale method deferred (%s)", type(exc).__name__)
+            break
+        with worker.session_factory() as session:
+            row = session.get(SourceLot, row_id, with_for_update=True)
+            if (not row or row.is_archived or not row.is_active or row.source_system != source
+                    or row.external_id != external_id or direct_sale.vtb_url(row.raw_data or {}) != url):
+                continue
+            record = {"source": source, "external_id": external_id, "url": url, "method": method,
+                      "checked": datetime.now(timezone.utc).isoformat()}
+            row.raw_data = {**row.raw_data, direct_sale.KEY: record}
+            session.commit()
+            changed += int(bool(method))
+    return changed

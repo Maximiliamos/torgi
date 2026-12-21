@@ -49,8 +49,8 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         kind = auction_timing_kind(row)
         counts = result[row.source_system]
         counts["active"] += 1
-        counts["start_missing"] += start is None
-        counts["end_missing"] += end is None
+        counts["start_missing"] += kind != "direct_sale" and start is None
+        counts["end_missing"] += kind != "direct_sale" and end is None
         counts["inverted"] += bool(start and end and start > end)
         counts["auction_missing"] += kind == "auction" and clock is None
         counts["unknown_no_clock"] += kind == "unknown" and clock is None
@@ -76,7 +76,7 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
                 and receipt.get("external_id") == row.external_id
                 and receipt.get("outcome") in ("completed", "no_date_found")):
             counts["date_conflict"] += bool(receipt.get("conflicting_date_fields"))
-            counts["date_unobserved"] += bool(receipt.get("unobserved_date_fields"))
+            counts["date_unobserved"] += kind != "direct_sale" and bool(receipt.get("unobserved_date_fields"))
     return result
 
 
@@ -100,7 +100,7 @@ def _store():
     config = get_settings()
     database = hashlib.sha256(config.database_url.encode()).hexdigest()[:20]
     return (Redis.from_url(config.redis_url, socket_timeout=1, socket_connect_timeout=1),
-            f"bankrotai:sales:v1:{database}")
+            f"bankrotai:sales:v2:{database}")
 
 
 def _cached_snapshot(client, key):
