@@ -36,7 +36,7 @@ async def refresh_missing(worker, run_id, entries, access_error, save):
 
     stop = min(worker.deadline - 30, time.monotonic() + 80)
     changed = 0
-    fetched = {}
+    fetched: dict[str, SimpleNamespace | None] = {}
     with requests.Session() as session:
         client = TorgiGovClient(session=session, timeout=(4, 9), allow_html_fallback=False)
         for row_id, key in entries:
