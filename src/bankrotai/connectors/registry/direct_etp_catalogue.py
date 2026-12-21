@@ -88,8 +88,9 @@ PROFILES: tuple[EtpProfile, ...] = (
     EtpProfile("aukcioncenter.ru", "Аукцион-центр", "https://aukcioncenter.ru/etp/trade/list.html?show=current", "trade_rows",
                "Public trade table; confirm detail URLs"),
     EtpProfile("etp-profit.ru", "Профит",
-               "https://etp-profit.ru/etp/trade/list.html?show=current", "trade_rows",
-               "Public HTML trade list; second www platform version needs separate evidence"),
+               "https://old.etp-profit.ru/etp/trade/list.html?procurementMethod=any"
+               "&processStatus=BID_SUBMISSION&eventSubmit_doList=%CF%EE%E8%F1%EA", "trade_rows",
+               "Legacy public trade list filtered to bid submission"),
     EtpProfile("ausib.ru", "Аукционы Сибири", "https://ausib.ru/", "research",
                "Public catalogue route not yet established"),
     EtpProfile("vertrades.ru", "Вердиктъ", "https://arest.vertrades.ru/bidding",
@@ -479,6 +480,12 @@ def fetch_catalogue(profile: EtpProfile, *, session: requests.Session,
         raise EtpCatalogError("Expected a public HTML catalogue")
     if len(response.content) > MAX_RESPONSE_BYTES:
         raise EtpCatalogError("Public response exceeded 2 MB")
+    if profile.source_id == "etp-profit.ru":
+        selected = BeautifulSoup(response.content, "html.parser").select(
+            'select[name="processStatus"] option[selected]'
+        )
+        if len(selected) != 1 or selected[0].get("value") != "BID_SUBMISSION":
+            raise EtpCatalogError("Legacy Profit catalogue lost its acceptance filter")
     return response.text
 
 
