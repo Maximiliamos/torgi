@@ -11,6 +11,21 @@ from bankrotai.scraper_contracts import TorgiRussiaSearchFilters
 from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_EXPECTATIONS, PUBLIC_REGION_FILTER_IDS, TorgiRussiaClient
 
 
+def test_missing_next_route_is_not_a_schema_failure_or_closure():
+    from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
+
+    def parse(route, status):
+        flight = f'0:{{"c":["","lot","{route}"]}}\n6c:E{{"digest":"NEXT_HTTP_ERROR_FALLBACK;{status}"}}\n'
+        html = f"<script>self.__next_f.push({json.dumps([1, flight])})</script>"
+        return TorgiRussiaClient.parse_lot_page(html, "https://xn----etbpba5admdlad.xn--p1ai/lot/123")
+
+    with pytest.raises(ExactPublicationUnavailable, match="next_route_404"):
+        parse("123", 404)
+    for route, status in (("124", 404), ("123", 403)):
+        with pytest.raises(RuntimeError, match="identity does not match"):
+            parse(route, status)
+
+
 def _nextjs_search_html(
     items: list[dict],
     *,

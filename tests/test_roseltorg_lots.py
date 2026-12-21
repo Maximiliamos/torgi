@@ -25,6 +25,19 @@ def card():
                      ("Проведение торгов", "03.02.27 10:00 (МСК)")])
 
 
+def test_commission_preserves_calendar_without_reopening_or_closing(monkeypatch):
+    html = card().replace('lot-sidebar__status--acceptance">Прием заявок',
+                          'lot-sidebar__status lot-sidebar__status--inwork">Работа комиссии')
+    detail = fetch(monkeypatch, html)
+    assert detail.auction_status == "unknown"
+    assert detail.application_deadline.isoformat() == "2027-01-25T15:00:00"
+    assert detail.application_start_at is None
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("Работа комиссии", "Ошибка"))
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("--inwork", "--inwork lot-sidebar__status--acceptance"))
+
+
 def fetch(monkeypatch, html):
     connector = connector_registry.create("roseltorg.ru")
     def request(method, url, **kwargs):

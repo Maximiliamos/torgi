@@ -103,13 +103,20 @@ def parse_roseltorg(profile, content, url, external_id):
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
-    badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled")
+    badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")
     if price <= 0 or len(badges) != 1 or not _text(badges[0]):
         raise SourceSchemaError("Roseltorg price or acceptance state not verified")
     status_text = _text(badges[0])
     # Acceptance styling can remain after the label changes. It does not
     # prove either active acceptance or a terminal sale by itself.
-    if "lot-sidebar__status--canceled" in badges[0].get("class", []):
+    if "lot-sidebar__status--inwork" in badges[0].get("class", []):
+        if (status_text.casefold() != "работа комиссии" or len(scope.select(".lot-sidebar__status")) != 1
+                or scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled")):
+            raise SourceSchemaError("Ambiguous Roseltorg commission state")
+        # The calendar remains readable. Commission review proves neither
+        # that applications are still open nor that the lot has closed.
+        status = "unknown"
+    elif "lot-sidebar__status--canceled" in badges[0].get("class", []):
         if (status_text.casefold() != "процедура отменена"
                 or "lot-sidebar__status--acceptance" in badges[0].get("class", [])
                 or len(scope.select(".lot-sidebar__status")) != 1):
