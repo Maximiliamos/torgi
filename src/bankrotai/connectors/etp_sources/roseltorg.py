@@ -131,8 +131,8 @@ def parse_roseltorg(profile, content, url, external_id):
             if not interval or "start" in dates or "end" in dates:
                 raise SourceSchemaError("Ambiguous Roseltorg interval")
             try:
-                for key, stamp in zip(("start", "end"), interval.groups(), strict=True):
-                    dates[key] = datetime.strptime(stamp, "%d.%m.%Y %H:%M" if len(stamp) == 16 else "%d.%m.%y %H:%M")
+                for boundary, stamp in zip(("start", "end"), interval.groups(), strict=True):
+                    dates[boundary] = datetime.strptime(stamp, "%d.%m.%Y %H:%M" if len(stamp) == 16 else "%d.%m.%y %H:%M")
             except ValueError:
                 raise SourceSchemaError("Invalid Roseltorg calendar clock") from None
             continue
