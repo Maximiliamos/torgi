@@ -486,9 +486,11 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
 
             application_start = procedure_clock(
                 application_start, "начало предоставления заявок на участие", "начало приема заявок",
+                "дата и время начала приема заявок", "начало подачи заявок", "дата и время начала подачи заявок",
             )
             deadline = procedure_clock(
                 deadline, "окончание предоставления заявок на участие", "окончание приема заявок",
+                "дата и время окончания приема заявок", "окончание подачи заявок", "дата и время окончания подачи заявок",
             )
             forms = fields.get("форма проведения торгов и подачи предложений", set())
             auction_type = next(iter(forms)) if len(forms) == 1 else None

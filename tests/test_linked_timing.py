@@ -122,10 +122,12 @@ def _same_catalogue(**fields):
     return {"catalogue_date_evidence": {"version": 1, "external_id": "torgi-russia:123", "fields": fields}}
 
 
-def test_exact_gis_link_survives_catalogue_only_ingestion_without_refreshing_receipt_age():
+@pytest.mark.parametrize("version", [8, 9])
+def test_exact_gis_link_survives_catalogue_only_ingestion_without_refreshing_receipt_age(version):
     from bankrotai.services.source_verification_metadata import ingestion_metadata
 
     old = _retained_exact_gis()
+    old["verified_timing_links"]["detail_enrichment_version"] = version
     raw = ingestion_metadata(_same_catalogue(), old, run_id="catalogue", observed_at=NOW + timedelta(hours=5))
     assert raw["verified_timing_links"]["gis_torgi_url"] == URL
     assert "etp_url" not in raw["verified_timing_links"]

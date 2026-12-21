@@ -302,6 +302,11 @@ def parse_detail(html: str, url: str) -> dict:
         "application_end": trade.get("requestTimeEnd"),
         "auction_start": trade.get("auctionTimeBegin"),
         "result_time": trade.get("winnerTime"),
+        "sealed_price": [
+            _text(node.select_one(".info-table__val"))
+            for node in soup.select(".info-table__tr")
+            if _text(node.select_one(".info-table__name")) == "Форма представления предложений о цене:"
+        ] == ["Закрытая форма"],
         "efrsb_message_id": trade.get("idEFRSB"),
         "price_periods": periods, "coordinates": coords,
         "detail_url": canonical,

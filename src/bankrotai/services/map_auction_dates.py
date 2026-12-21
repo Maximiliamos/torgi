@@ -587,6 +587,12 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
+    if row.source_system == "cdtrf.ru" and detail_raw.get("sealed_result_at") and not detail.auction_at:
+        from bankrotai.services.etp_cdtrf_canary import _official_moscow_time
+        result_at = to_moscow_datetime(_official_moscow_time(detail_raw["sealed_result_at"]))
+        end = observed.get("application_deadline")
+        if result_at and end and result_at >= end:
+            evidence.update(sealed_result_at=result_at.isoformat(), sealed_deadline=end.isoformat(), auction_at_applicable=False)
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
     previous_proofs = {field: proofs.get(field) for field in observed}
     changes = {}
@@ -608,7 +614,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
             "evidence_kind": "parsed_exact_source_dates",
         }
     if (row.source_system == "torgi-russia.ru"
-            and detail_raw.get("detail_enrichment_version") in (7, 8)
+            and detail_raw.get("detail_enrichment_version") in (7, 8, 9)
             and detail_raw.get("detail_identity_verified") is True
             and detail_raw.get("detail_external_id") == row.external_id
             and _torgi_russia_url_matches(detail_raw.get("torgi_russia_url"), row.external_id)):
@@ -661,6 +667,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
            if row.source_system == "bidexpert.ru" and (detail.raw_data or {}).get("source") == "bidexpert_detail_html" else {}),
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": evidence["auction_at_applicable"],
+        **{key: evidence[key] for key in ("sealed_result_at", "sealed_deadline") if key in evidence},
         "source_system": row.source_system, "external_id": row.external_id,
         "source_lot_id": row.id, "processed_lot_id": row.processed_lot_id,
         "source_url": source_url, "detail_url": detail_url,
@@ -737,12 +744,12 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         else:
             with self.session_factory() as session:
                 self.published_ids = None if self.include_unmapped else published_map_lot_ids(session)
-        if (self.exact_ids is None and self.include_unmapped and self.refresh_closures
-                and any(spec.source_id == "torgi-russia.ru" for spec in specs)):
+        linked_sources = sorted({spec.source_id for spec in specs} & {"torgi-russia.ru", "roseltorg.ru"})
+        if self.exact_ids is None and self.include_unmapped and self.refresh_closures and linked_sources:
             from bankrotai.services.linked_refresh import pending, refresh_links
             now = datetime.now(timezone.utc)
             with self.session_factory() as session:
-                rows = _candidate_rows(session, None, "torgi-russia.ru")
+                rows = (row for name in linked_sources for row in _candidate_rows(session, None, name))
                 groups = pending(rows, now)
             count = await refresh_links(self, run_id, groups, now, self._access_error)
             if count:

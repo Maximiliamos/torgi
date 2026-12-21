@@ -70,7 +70,19 @@ def scheduled_plan(session, *, now, parent_run_id=None) -> tuple[bool, list[str]
     more = (latest.result_json or {}).get("more_sources")
     deferred = _ready_deferred_sources(session)
     if more or deferred:
-        return True, list(dict.fromkeys([*(more or ()), *deferred]))
+        # A long chain of bounded continuations must also revisit sources
+        # whose cards became eligible again after the first wave.
+        step = LotSyncSourceRun
+        last = func.max(step.started_at)
+        overdue = session.scalars(
+            select(step.source_system).join(run, run.id == step.sync_run_id)
+            .where(run.trigger_type == "auction_dates", run.triggered_by == AUTO,
+                   step.source_system.notin_(("tbankrot.ru", "fedresurs.ru")))
+            .group_by(step.source_system).having(last <= now - MAX_AGE)
+            .order_by(last, step.source_system)
+        )
+        ready = [name for name in overdue if source_access_error(session, name) is None]
+        return True, list(dict.fromkeys([*(more or ()), *deferred, *ready]))
     if latest.status == "failed":
         return age >= timedelta(hours=1), None
     return age >= MAX_AGE, None

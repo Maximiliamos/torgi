@@ -108,7 +108,7 @@ def _preserve_catalogue_only_gis_link(result: dict, previous: dict) -> None:
         return
     if (old.get("detail_external_id") != external_id
             or type(old.get("detail_enrichment_version")) is not int
-            or old["detail_enrichment_version"] not in (7, 8)
+            or old["detail_enrichment_version"] not in (7, 8, 9)
             or old.get("date_conflicts")):
         return
     parent_url = old.get("torgi_russia_url")
@@ -159,6 +159,15 @@ def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, An
     elif NAVIGATION_KEY not in result and NAVIGATION_KEY in previous:
         result[NAVIGATION_KEY] = deepcopy(previous[NAVIGATION_KEY])
     linked = previous.get("linked_timing_v1")
+    # A thin catalogue refresh may drop the Roseltorg detail URL. Retain the
+    # original GIS receipt only for the same individual publication. The
+    # reader revalidates the URL, deadline, proof, and original expiry.
+    if (isinstance(linked, dict) and isinstance(linked.get("external_id"), str)
+            and linked["external_id"].startswith("roseltorg.ru:")
+            and result.get("individual_lot_identity_verified") is True
+            and not result.get("date_conflicts")
+            and result.get("detail_external_id", linked["external_id"]) == linked["external_id"]):
+        result.setdefault("linked_timing_v1", deepcopy(linked))
     if (isinstance(linked, dict) and linked.get("external_id")
             and linked["external_id"] == result.get("detail_external_id")
             and result.get("detail_identity_verified") is True

@@ -120,7 +120,7 @@ def torgi_gov_form(payload: dict, external_id: str):
 def gis_form_kind(form) -> str | None:
     from bankrotai.services.linked_timing import form_kind
 
-    if isinstance(form, dict) and form.get("code") == "EA":
+    if isinstance(form, dict) and form.get("code") in ("EA", "EK"):
         return "auction"
     return form_kind(form)
 
@@ -177,6 +177,16 @@ def torgi_gov_schedule(payload: dict, *, external_id: str) -> tuple[dict, dict, 
     literal: dict = {}
     conflicts: set[str] = set()
     scopes = _schedule_scopes(payload, external_id)
+    form = torgi_gov_form(payload, external_id)
+    if (isinstance(form, dict) and form.get("code") == "EK"
+            and torgi_gov_root_identity(payload) == external_id.removeprefix("torgi_gov:")):
+        # The competition clock is a named notice attribute, not the result date.
+        for scope in list(scopes):
+            attributes = scope.get("noticeAttributes")
+            for entry in attributes if isinstance(attributes, list) else ():
+                if (isinstance(entry, dict) and entry.get("code") == "DA_auctionStartDate_EK(178)"
+                        and entry.get("fullName") == "Дата и время проведения конкурса"):
+                    scopes.append({"auctionStartDate": entry.get("value")})
     for field, aliases in fields.items():
         clocks: set[datetime] = set()
         for scope in scopes:

@@ -1152,6 +1152,19 @@ def test_torgi_russia_detail_enrichment_v8_keeps_v7_until_natural_expiry() -> No
 
 
 
+def test_scoped_reverse_time_labels_with_seconds():
+    primary = _new_site_lot()
+    primary["stages"] = {}
+    flight = "25:" + json.dumps(["$", "$L86", None, {"lot": primary}], ensure_ascii=False, separators=(",", ":")) + "\n"
+    html = f"<script>self.__next_f.push({json.dumps([1, flight])})</script>"
+    html += """<li><p>Дата и время начала подачи заявок:</p><p>01.12.2026 в 09:00:15 (МСК)</p></li>
+        <li><p>20.12.2026, 18:00</p><p>Дата и время окончания приема заявок</p></li>
+        <div class="similar"><li><p>Начало подачи заявок</p><p>01.01.2027, 10:00</p></li></div>"""
+    lot = TorgiRussiaClient.parse_lot_page(html, f"https://торги-россии.рф/lot/{primary['id']}")
+    assert lot.application_start_at == datetime(2026, 12, 1, 9, 0, 15)
+    assert lot.application_deadline == datetime(2026, 12, 20, 18)
+
+
 def test_primary_detail_record_wins_over_short_recommendation_with_same_id():
     primary = _new_site_lot()
     primary["stages"] = {"begin_bid_time": "2026-12-01 09:00:00",

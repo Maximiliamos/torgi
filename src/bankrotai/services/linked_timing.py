@@ -16,6 +16,22 @@ _GIS_EVIDENCE_KINDS = frozenset({"exact_gis_receipt", "exact_gis_raw_reparse"})
 
 def target(row):
     raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+    if row.source_system == "roseltorg.ru":
+        match = re.fullmatch(r"roseltorg[.]ru:([0-9]{20})-([1-9][0-9]{0,5})", row.external_id or "")
+        if (not match or raw.get("individual_lot_identity_verified") is not True or raw.get("date_conflicts")
+                or not row.application_deadline):
+            return None
+        url = f"https://www.roseltorg.ru/procedure/{match[1]}/{match[2]}"
+        receipt = raw.get("map_auction_dates_refresh")
+        if (not isinstance(receipt, dict) or receipt.get("external_id") != row.external_id
+                or receipt.get("source_system") != row.source_system or receipt.get("status") != "completed"
+                or receipt.get("detail_url") != url or receipt.get("source_url") != url
+                or "application_deadline" not in (receipt.get("observed_fields") or [])
+                or receipt.get("conflicting_date_fields")
+                or not re.fullmatch("[a-f0-9]{64}", str(receipt.get("sha256", "")))):
+            return None
+        identity = "_".join(match.groups())
+        return ("torgi.gov.ru", "torgi_gov:" + identity, "https://torgi.gov.ru/new/public/lots/lot/" + identity)
     links = raw.get("verified_timing_links")
     if isinstance(links, dict):
         raw = links
@@ -35,7 +51,20 @@ def target(row):
 
 
 def evidence(row):
-    if row is None or row.source_system != "torgi-russia.ru":
+    if row is not None and row.source_system == "cdtrf.ru" and not getattr(row, "auction_at", None):
+        raw = row.raw_data if isinstance(row.raw_data, dict) else {}
+        proof = raw.get("map_auction_timing_form_v1")
+        if (isinstance(proof, dict) and proof.get("source_system") == row.source_system
+                and proof.get("external_id") == row.external_id and proof.get("status") == "completed"
+                and proof.get("sealed_result_at") and row.application_deadline
+                and re.fullmatch("[a-f0-9]{64}", str(proof.get("sha256", "")))
+                and to_moscow_datetime(proof.get("sealed_deadline")) == to_moscow_datetime(row.application_deadline)):
+            result = to_moscow_datetime(proof["sealed_result_at"])
+            end = to_moscow_datetime(row.application_deadline)
+            if result and end and result >= end:
+                return {"kind": "sealed_bids", "result_at": result.isoformat()}
+        return {}
+    if row is None or row.source_system not in {"torgi-russia.ru", "roseltorg.ru"}:
         return {}
     raw = row.raw_data if isinstance(row.raw_data, dict) else {}
     item = raw.get(KEY)
@@ -67,6 +96,11 @@ def evidence(row):
         existing = to_moscow_datetime(getattr(row, field, None))
         if existing and item.get(field) and existing != to_moscow_datetime(item[field]):
             return {}
+    if row.source_system == "roseltorg.ru" and (
+        not item.get("application_start_at") or not item.get("application_deadline")
+        or to_moscow_datetime(row.application_deadline) != to_moscow_datetime(item["application_deadline"])
+    ):
+        return {}
     if item.get("kind") == "sealed_bids" and (
         "закрытой формой представления предложений" not in str(raw.get("trade_form")).casefold()
         or not item.get("result_at") or not getattr(row, "application_deadline", None)
@@ -163,6 +197,13 @@ def linked_observation(row, official, now):
             return None
         clocks, kind, provenance = native
         start, end, clock = (clocks.get(field) for field in _GIS_FIELDS)
+        if row.source_system == "roseltorg.ru":
+            if (not start or not end or end != to_moscow_datetime(row.application_deadline)
+                    or getattr(official, "is_active", False) is not True
+                    or not observed or row.application_start_at is not None):
+                return None
+            if row.auction_at and (kind != "auction" or clock != to_moscow_datetime(row.auction_at)):
+                return None
         gis_proof = {"version": 1, "external_id": identity, "kind": kind, "provenance": provenance,
                      "fields": {field: clock.isoformat() for field, clock in clocks.items()}}
     else:

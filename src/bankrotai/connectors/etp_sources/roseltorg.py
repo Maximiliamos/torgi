@@ -124,15 +124,28 @@ def parse_roseltorg(profile, content, url, external_id):
         name = _text(node).casefold().replace("ё", "е")
         label = labels.get(name)
         value = _text(row.select_one(".data-table__info"))
+        if name in {"прием заявок", "период приема заявок"} and value.startswith("с "):
+            interval = re.fullmatch(
+                r"с (\d{2}\.\d{2}\.(?:\d{4}|\d{2}) \d{2}:\d{2})(?: \(МСК\))? (?:по|до|–|-) "
+                r"(\d{2}\.\d{2}\.(?:\d{4}|\d{2}) \d{2}:\d{2}) \(МСК\)", value)
+            if not interval or "start" in dates or "end" in dates:
+                raise SourceSchemaError("Ambiguous Roseltorg interval")
+            try:
+                for boundary, stamp in zip(("start", "end"), interval.groups(), strict=True):
+                    dates[boundary] = datetime.strptime(stamp, "%d.%m.%Y %H:%M" if len(stamp) == 16 else "%d.%m.%y %H:%M")
+            except ValueError:
+                raise SourceSchemaError("Invalid Roseltorg calendar clock") from None
+            continue
         if name == "прием заявок" and value.startswith("до "):
             label = "end"
         if not label:
             continue
-        value = value.removeprefix("до ")
-        if label in dates or not re.fullmatch(r"\d\d\.\d\d\.\d\d \d\d:\d\d \(МСК\)", value):
+        value = value.removeprefix("с " if label == "start" else "до ")
+        if label in dates or not re.fullmatch(r"\d\d\.\d\d\.(?:\d{4}|\d{2}) \d\d:\d\d \(МСК\)", value):
             raise SourceSchemaError("Ambiguous Roseltorg clock")
         try:
-            dates[label] = datetime.strptime(value, "%d.%m.%y %H:%M (МСК)")
+            fmt = "%d.%m.%Y" if len(value.split()[0]) == 10 else "%d.%m.%y"
+            dates[label] = datetime.strptime(value, fmt + " %H:%M (МСК)")
         except ValueError:
             raise SourceSchemaError("Invalid Roseltorg calendar clock") from None
     if ("end" not in dates or ("start" in dates and dates["start"] >= dates["end"])
