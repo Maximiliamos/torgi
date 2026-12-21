@@ -16,8 +16,9 @@ from bankrotai.services.torgi_gov_normalization import torgi_gov_schedule
 from test_gis_batch_persistence import make_lot, sessions
 
 
-def test_land_portal_uses_exact_lot_and_only_moscow_clocks():
-    url = "https://land.lot-online.ru/lot/details.html?lotId=42"
+@pytest.mark.parametrize("host", ["land", "rad", "lease"])
+def test_rad_portal_uses_exact_lot_and_only_moscow_clocks(host):
+    url = f"https://{host}.lot-online.ru/lot/details.html?lotId=42"
     html = b"""<input id="l_id" value="42"><table>
     <tr><td id="app_receipt_elapsed"></td><td>18/11/2026 08:00 (MCK)</td></tr>
     <tr><td id="till_end_app_receipt"></td><td>01/12/2026 20:00 (MCK)</td></tr>
