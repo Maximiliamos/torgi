@@ -33,6 +33,7 @@ from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import (
+    has_public_offer_period,
     AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
@@ -119,15 +120,6 @@ def published_map_lot_ids(session) -> list[int]:
     return sorted({f["id"] for payload in session.scalars(select(MapTile.payload_json).where(
         MapTile.dataset_id == dataset, MapTile.z == 12))
         for f in payload.get("features", []) if f.get("kind") == "lot"})
-
-
-def has_public_offer_period(source) -> bool:
-    """Some confirmed procedures only publish an application period."""
-    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
-        return False
-    start = source_auction_date(source, "application_start_at")
-    deadline = source_auction_date(source, "application_deadline")
-    return start is not None and deadline is not None and start <= deadline
 
 
 def needs_date_refresh(source) -> bool:

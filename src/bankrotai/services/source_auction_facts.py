@@ -216,6 +216,15 @@ def source_auction_date(source, field: str) -> datetime | None:
     return to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
 
 
+def has_public_offer_period(source) -> bool:
+    """Some confirmed procedures only publish an application period."""
+    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
+        return False
+    start = source_auction_date(source, "application_start_at")
+    deadline = source_auction_date(source, "application_deadline")
+    return start is not None and deadline is not None and start <= deadline
+
+
 def unverified_auction_fields(source) -> list[str]:
     return [field for field in AUCTION_DATE_FIELDS
             if source is not None and getattr(source, field, None) is not None
