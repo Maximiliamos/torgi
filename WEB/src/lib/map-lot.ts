@@ -50,7 +50,7 @@ export type MapLot = {
   application_start_at?: string | null;
   auction_at: string | null;
   result_at?: string | null;
-  auction_timing_kind?: "notice" | "minimum_price" | "sealed_bids" | "competition" | "own_price" | "public_offer" | "auction" | "unknown";
+  auction_timing_kind?: "direct_sale" | "notice" | "minimum_price" | "sealed_bids" | "competition" | "own_price" | "public_offer" | "auction" | "unknown";
   unverified_auction_fields?: string[];
   sources: Array<{
     processed_lot_id: number;

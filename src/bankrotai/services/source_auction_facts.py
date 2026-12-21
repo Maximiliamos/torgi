@@ -80,7 +80,10 @@ def auction_timing_kind(source) -> str:
         official_kind = gis_form_kind(original.get("biddForm"))
         if official_kind is not None:
             return official_kind
+    from bankrotai.services.direct_sale import direct_sale
     refreshed_type = form_receipt.get("observed_auction_type")
+    if direct_sale(source, raw, original, refreshed_type):
+        return "direct_sale"
     if source.source_system == "lot-online.ru" and (
         rad_minimum_price_form(refreshed_type)
         or (not refreshed_type and _scoped_identity(source, raw, 4)
@@ -254,6 +257,18 @@ def has_public_offer_period(source) -> bool:
     start = source_auction_date(source, "application_start_at")
     deadline = source_auction_date(source, "application_deadline")
     return start is not None and deadline is not None and start <= deadline
+
+
+def needs_date_refresh(source) -> bool:
+    if auction_timing_kind(source) == "direct_sale":
+        return False
+    deadline = source_auction_date(source, "application_deadline")
+    auction = source_auction_date(source, "auction_at")
+    # A Dutch auction has separate starts for successive application periods.
+    if (source.source_system == "cdtrf.ru" and auction and deadline and auction < deadline
+            and (now := to_moscow_datetime(datetime.now(timezone.utc))) and auction < now):
+        return True
+    return (deadline is None or auction is None) and not has_public_offer_period(source)
 
 
 def unverified_auction_fields(source) -> list[str]:

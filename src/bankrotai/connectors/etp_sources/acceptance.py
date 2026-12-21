@@ -18,11 +18,12 @@ def configure(connector, source):
         connector.acceptance_only = True
 
 
-def verify_selected(response, name, value):
+def verify_selected(response, name, value, label=None):
     from bankrotai.connectors.etp_sources.common import SourceSchemaError, _parse_soup
     form = _parse_soup(response.content)
     selected = form.select(f'select[name="{name}"] option[selected]')
-    if len(selected) != 1 or selected[0].get("value", selected[0].get_text(strip=True)) != value:
+    if (len(selected) != 1 or selected[0].get("value", selected[0].get_text(strip=True)) != value
+            or label and selected[0].get_text(" ", strip=True).casefold().replace("ё", "е") != label.casefold()):
         raise SourceSchemaError(f"Catalogue did not retain acceptance filter {name}")
 
 

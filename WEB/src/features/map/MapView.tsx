@@ -97,6 +97,7 @@ const applicationZone = (lot: Pick<MapLot, "auction_timing_kind"> & Partial<Pick
 export const auctionTimingText = (lot: Pick<MapLot, "auction_at" | "application_start_at" |
   "application_deadline" | "result_at" | "auction_timing_kind" | "unverified_auction_fields"> & Partial<Pick<MapLot, "source">>) => {
   if (lot.auction_at) return `${formatMoscowDate(lot.auction_at)} МСК`;
+  if (lot.auction_timing_kind === "direct_sale") return "Прямая продажа";
   if (lot.unverified_auction_fields?.includes("auction_at")) return "Требует проверки на площадке";
   if ((lot.auction_timing_kind === "competition" || lot.auction_timing_kind === "own_price") && lot.application_deadline) {
     const form = lot.auction_timing_kind === "competition" ? "Электронный конкурс" : "Своя цена";

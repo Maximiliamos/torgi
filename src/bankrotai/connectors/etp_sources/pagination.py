@@ -107,6 +107,13 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
+    if source == "etp-profit.ru" and current == {page} and page > 1 and all(
+        nav.select_one("li.page-item.active + li.disabled:last-child > a:not([href])")
+        and nav.select_one("li:last-child").get_text(strip=True) == "»"
+        and not nav.select_one('a[rel="next"]')
+        for nav in pagers
+    ):
+        return "terminal"
     if source in {"zakazrf.ru", "arbbitlot.ru", "centerr.ru", "etpu.ru"} and page > 1 and soup.select("td.pager"):
         for nav in soup.select("td.pager"):
             selected = [s.get_text(strip=True) for s in nav.select("span") if s.get_text(strip=True).isdecimal()]
