@@ -135,3 +135,60 @@ def test_profit_explicit_stage_keeps_exact_status(monkeypatch, kind, label, stat
     if status == "scheduled":
         with pytest.raises(SourceSchemaError):
             fetch(monkeypatch, html.replace("2099", "2017").replace("2026", "2016"), kind)
+
+
+@pytest.mark.parametrize("page", [1, 2, 50])
+def test_profit_requests_only_application_acceptance(monkeypatch, page):
+    c = connector_registry.create("etp-profit.ru")
+
+    def read(method, url, **kwargs):
+        assert method == "get"
+        suffix = "" if page == 1 else f"&page={page}"
+        assert url == "https://etp-profit.ru/lots?status_id=3" + suffix
+        html = '<select name="status_id"><option selected value="3">Идёт приём заявок</option></select>'
+        return SimpleNamespace(content=html.encode())
+
+    monkeypatch.setattr(c, "_read_request", read)
+    c._request(page)
+
+
+@pytest.mark.parametrize("option", [
+    "",
+    '<option selected value="">Статус торгов</option>',
+    '<option selected value="3">Торги завершены</option>',
+])
+def test_profit_fails_closed_on_filter_reset(monkeypatch, option):
+    c = connector_registry.create("etp-profit.ru")
+    html = f'<select name="status_id">{option}</select>'
+    monkeypatch.setattr(c, "_read_request", lambda *a, **k: SimpleNamespace(content=html.encode()))
+    with pytest.raises(SourceSchemaError, match="acceptance filter"):
+        asyncio.run(c.search({}, "2"))
+
+
+def test_profit_terminal_requires_disabled_next():
+    from bankrotai.connectors.etp_sources.pagination import page_evidence
+
+    nav = ('<ul class="pagination"><li class="page-item active blue"><a>4</a></li>'
+           '<li class="page-item disabled"><a>»</a></li></ul>')
+    assert page_evidence("etp-profit.ru", nav, 4, None, None, 15) == "terminal"
+    assert page_evidence("etp-profit.ru", nav.replace("disabled", ""), 4, None, None, 15) == "unknown"
+
+
+@pytest.mark.parametrize("value", ["BID_SUBMISSION", "any"])
+def test_profit_legacy_trade_filter(value):
+    from bankrotai.connectors.registry.direct_etp_catalogue import PROFILE_BY_ID, EtpCatalogError, fetch_catalogue
+
+    def get(url, **kwargs):
+        assert url.startswith("https://old.etp-profit.ru/etp/trade/list.html?")
+        assert "processStatus=BID_SUBMISSION" in url
+        text = f'<select name="processStatus"><option selected value="{value}">Status</option></select>'
+        return SimpleNamespace(status_code=200, headers={"Content-Type": "text/html"},
+                               raise_for_status=lambda: None, text=text, content=text.encode())
+
+    profile = PROFILE_BY_ID["etp-profit.ru"]
+    session = SimpleNamespace(get=get)
+    if value == "any":
+        with pytest.raises(EtpCatalogError, match="acceptance filter"):
+            fetch_catalogue(profile, session=session)
+    else:
+        assert "BID_SUBMISSION" in fetch_catalogue(profile, session=session)
