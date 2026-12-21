@@ -316,7 +316,10 @@ class BidExpertClient:
         price = _positive_amount(price_text)
         price_state = "positive" if price else (
             "zero" if re.fullmatch(r"0+(?:[,.]0{1,2})?\s*(?:₽|руб[.]?)?", price_text or "", re.I)
-            else "invalid" if price_text else "absent_or_conflicting"
+            else "invalid" if price_text else "absent_or_conflicting" if any(
+                node.get_text(" ", strip=True).casefold().rstrip(":") == "начальная цена"
+                for node in card.select(".bid-card-content-item > .title")
+            ) else "absent"
         )
         source_status = self._detail_field(card, "Статус") or ""
         schedules = (

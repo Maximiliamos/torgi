@@ -1060,3 +1060,29 @@ def test_date_gaps_keep_their_lane_when_an_address_review_is_due(monkeypatch):
         got = candidates(session, None, "bidexpert.ru", include_complete=True,
                          prioritize_zero=True, prioritize_review=True)
         assert got[:4] == [rows[i].id for i in (0, 4, 5, 6)]
+
+
+def test_bidexpert_missing_price_and_dates_gets_one_early_review(monkeypatch):
+    factory = sessions()
+    mapped(factory, count=9)
+    monkeypatch.setattr("bankrotai.services.map_auction_dates._review_priority", lambda *_: 2)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows:
+            row.start_price = 100
+            row.application_start_at = row.application_deadline = row.auction_at = datetime(2027, 1, 1)
+        rows[0].start_price = None  # Price only
+        for row in rows[1:]:
+            row.application_start_at = row.application_deadline = row.auction_at = None
+        rows[-1].start_price = rows[-2].start_price = None
+        rows[-2].raw_data = {RECEIPT: {
+            "version": 1, "checked_at_utc": now.isoformat(),
+            "source_system": rows[-2].source_system, "external_id": rows[-2].external_id,
+        }}
+        session.commit()
+        got = candidates(session, None, "bidexpert.ru", now=now, include_complete=True,
+                         prioritize_zero=True, prioritize_review=True)
+        assert got[:5] == [rows[i].id for i in (-1, 1, 2, 3, 0)]
+        assert len(got) == len(set(got)) == 8
+        assert rows[-2].id not in got

@@ -1,6 +1,10 @@
 """One read-only background scan per API process, independent of dashboard polling."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from datetime import datetime
+import hashlib
+import json
 import logging
 import threading
 import time
@@ -10,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from bankrotai.connectors.etp_sources.profiles import PROFILES
+from bankrotai.core import get_settings
 from bankrotai.db import GeoFailure, LotSyncRun, LotSyncSourceRun, ProcessedLot, SessionLocal, SourceLot, utc_now
 from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.services.map_property_eligibility import (
@@ -24,7 +29,7 @@ _EXCLUDED = {"fedresurs.ru", "tbankrot.ru"}
 _PROFILES = {p.source_id: p for p in PROFILES}
 SOURCES = sorted((_PROFILES.keys() | set(SCHEDULED_SOURCE_IDS)) - _EXCLUDED)
 FIELDS = ("active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock",
-          "offer", "geo_missing", "input_missing", "inverted", "price_missing",
+          "offer", "geo_missing", "input_missing", "inverted", "price_missing", "notice_zero", "price_unchecked",
           "address_missing", "date_conflict", "date_unobserved", "cadastre_missing", "geo_no_match", "geo_validation", "geo_network", "geo_terminal", "geo_pending")
 _GEO_BUCKETS = {"deferred_no_match": "geo_no_match", "deferred_validation": "geo_validation",
                 "network_wait": "geo_network", "terminal": "geo_terminal"}
@@ -61,6 +66,12 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         counts["input_missing"] += not (address or cadastre)
         raw = row.raw_data if isinstance(row.raw_data, dict) else {}
         receipt = raw.get("map_auction_dates_refresh")
+        if row.source_system == "bidexpert.ru" and (not row.start_price or row.start_price < 0):
+            checked = (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
+                       and receipt.get("external_id") == row.external_id and receipt.get("bidexpert_facts_checked") is True
+                       and receipt.get("outcome") in ("completed", "no_date_found"))
+            counts["price_unchecked"] += not checked
+            counts["notice_zero"] += bool(checked and isinstance(receipt, dict) and kind == "notice" and receipt.get("initial_price_state") == "zero")
         if (isinstance(receipt, dict) and receipt.get("source_system") == row.source_system
                 and receipt.get("external_id") == row.external_id
                 and receipt.get("outcome") in ("completed", "no_date_found")):
@@ -84,23 +95,107 @@ def scan(session: Session) -> dict[str, Any]:
     return {"as_of": utc_now().isoformat(), "counts": count_sales(session.execute(query))}
 
 
+def _store():
+    from redis import Redis
+    config = get_settings()
+    database = hashlib.sha256(config.database_url.encode()).hexdigest()[:20]
+    return (Redis.from_url(config.redis_url, socket_timeout=1, socket_connect_timeout=1),
+            f"bankrotai:sales:v1:{database}")
+
+
+def _cached_snapshot(client, key):
+    raw = client.get(key)
+    if not raw:
+        return None
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("counts"), dict):
+        return None
+    if not all(isinstance(data["counts"].get(source), dict) and all(
+        type(data["counts"][source].get(field)) is int and data["counts"][source][field] >= 0
+        for field in FIELDS) for source in SOURCES):
+        return None
+    if not isinstance(data.get("as_of"), str) or datetime.fromisoformat(data["as_of"]) > utc_now():
+        return None
+    return data
+
+
 def _refresh() -> None:
     global _refreshing, _failed, _snapshot, _next_refresh
-    data = None
+    delay = 120.0
+    failed = True
+    client = None
+    key = ""
     try:
+        try:
+            client, key = _store()
+            cached = _cached_snapshot(client, key)
+            if cached:
+                with _lock:
+                    if not _snapshot or cached["as_of"] > _snapshot["as_of"]:
+                        _snapshot = cached
+                remaining = 300 - (time.time() - float(cached.get("completed", 0)))
+                if 0 < remaining <= 300:
+                    failed, delay = False, remaining
+                    return
+        except Exception:
+            logging.getLogger(__name__).warning("Sales snapshot cache unavailable", exc_info=True)
         with SessionLocal() as session:
-            session.connection().exec_driver_sql("SET TRANSACTION READ ONLY")
-            session.connection().exec_driver_sql("SET LOCAL max_parallel_workers_per_gather=0")
+            conn = session.connection()
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql("SET LOCAL max_parallel_workers_per_gather=0")
+            if client is not None and not conn.exec_driver_sql(
+                "SELECT pg_try_advisory_xact_lock(724822, 1491)"
+            ).scalar_one():
+                failed, delay = False, 15.0
+                return
             data = scan(session)
+            data["completed"] = time.time()
+            with _lock:
+                _snapshot = data
+            failed, delay = False, 300.0
+            if client is not None:
+                try:
+                    client.set(key, json.dumps(data), ex=86400)
+                except Exception:
+                    logging.getLogger(__name__).warning("Cannot save sales snapshot", exc_info=True)
     except Exception:
         logging.getLogger(__name__).exception("Could not refresh real estate sale counts")
     finally:
         with _lock:
-            if data is not None:
-                _snapshot = data
-            _failed = data is None
-            _next_refresh = time.monotonic() + (120 if _failed else 300)
+            _failed = failed
+            _next_refresh = time.monotonic() + delay
             _refreshing = False
+
+
+def _ensure_refresh():
+    global _refreshing, _failed, _next_refresh
+    with _lock:
+        if not _refreshing and time.monotonic() >= _next_refresh:
+            _refreshing = True
+            try:
+                threading.Thread(target=_refresh, name="sales-quality", daemon=True).start()
+            except RuntimeError:
+                _refreshing, _failed = False, True
+                _next_refresh = time.monotonic() + 120
+                logging.getLogger(__name__).exception("Could not start sales snapshot")
+        return _snapshot, _refreshing or (_snapshot is None and not _failed), _failed
+
+
+@asynccontextmanager
+async def sales_lifespan(app):
+    stop = threading.Event()
+
+    def warm():
+        while not stop.is_set():
+            _ensure_refresh()
+            stop.wait(15)
+
+    if get_settings().database_url.startswith("postgres"):
+        threading.Thread(target=warm, name="sales-warmup", daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
 
 
 def catalogue_scanned(record: Any) -> bool:
@@ -120,7 +215,6 @@ def catalogue_scanned(record: Any) -> bool:
 
 
 def sales_quality(session: Session) -> dict[str, Any]:
-    global _refreshing, _failed, _next_refresh
     history = LotSyncSourceRun
     runs = LotSyncRun
     catalogue = runs.trigger_type.in_((
@@ -128,7 +222,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
         "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
     ))
     order = (runs.created_at.desc(), runs.id.desc())
-    run = session.execute(select(runs.created_at, runs.status, runs.trigger_type)
+    run = session.execute(select(runs.created_at, runs.status, runs.trigger_type, runs.id, runs.checkpoint_json)
                           .where(catalogue).order_by(*order).limit(1)).first()
     checkpoint = history.checkpoint_json
     quarantine = checkpoint["quarantined_records"].as_integer()
@@ -167,16 +261,11 @@ def sales_quality(session: Session) -> dict[str, Any]:
     if session.get_bind().dialect.name == "sqlite":
         snapshot, refreshing, error = scan(session), False, False
     else:
-        with _lock:
-            if not _refreshing and time.monotonic() >= _next_refresh:
-                _refreshing = True
-                try:
-                    threading.Thread(target=_refresh, name="sales-quality", daemon=True).start()
-                except RuntimeError:
-                    _refreshing, _failed = False, True
-                    _next_refresh = time.monotonic() + 120
-                    logging.getLogger(__name__).exception("Could not start sales snapshot")
-            snapshot, refreshing, error = _snapshot, _refreshing, _failed
+        snapshot, refreshing, error = _ensure_refresh()
+    pending: set[str] = set()
+    if run and run.status in {"running", "queued"}:
+        preflight = (run.checkpoint_json or {}).get("preflight") or {}
+        pending.update(preflight.get("required_sources") or ())
     items = []
     for source in SOURCES:
         record = progress.get(source)
@@ -187,6 +276,9 @@ def sales_quality(session: Session) -> dict[str, Any]:
         if failure and (not record or (failure.created_at, failure.id) > (record.created_at, record.run_id)):
             attempt, record = failure, None
             status = "preflight_failed"
+        if run and source in pending and (not record or record.run_id != run.id):
+            attempt, record = run, None
+            status = "preflight_failed" if failure and failure.id == run.id else "queued"
         if record:
             status = record.status
             if record.parent not in {"queued", "running"} and status in {"queued", "running"}:

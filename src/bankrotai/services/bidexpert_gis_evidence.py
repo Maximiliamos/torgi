@@ -124,7 +124,27 @@ def bidexpert_official_source_url(row) -> str | None:
     return f"https://torgi.gov.ru/new/public/lots/lot/{identity[0]}_{identity[1]}/(lotInfo:info)?fromRec=false"
 
 
-def _gis_schedule(gis) -> dict[str, datetime] | None:
+def _exact_gis_price_clock(gis, raw, field, value):
+    """Use a bound detail receipt only for omitted catalogue timestamps."""
+    receipt = raw.get("map_auction_dates_refresh")
+    proofs = raw.get("verified_source_fields")
+    proof = proofs.get(field) if isinstance(proofs, dict) else None
+    if not isinstance(receipt, dict) or not isinstance(proof, dict) or not isinstance(value, datetime):
+        return False
+    url = gis.source_url or gis.lot_url
+    return (receipt.get("status") == "completed" and not receipt.get("conflicting_date_fields")
+            and receipt.get("source_lot_id") == gis.id and receipt.get("processed_lot_id") == gis.processed_lot_id
+            and receipt.get("detail_url") == url and field in (receipt.get("observed_fields") or ())
+            and proof.get("evidence_kind") == "parsed_exact_source_dates"
+            and proof.get("value") == value.isoformat() and bool(receipt.get("checked_at_utc"))
+            and proof.get("checked_at_utc") == receipt.get("checked_at_utc")
+            and bool(re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256"))))
+            and proof.get("sha256") == receipt.get("sha256")
+            and all(item.get("source_system") == gis.source_system and item.get("external_id") == gis.external_id
+                    and item.get("source_url") == url for item in (receipt, proof)))
+
+
+def _gis_schedule(gis, *, for_price=False) -> dict[str, datetime] | None:
     from bankrotai.services.source_auction_facts import source_auction_date
     from bankrotai.services.torgi_gov_normalization import torgi_gov_schedule
 
@@ -157,6 +177,11 @@ def _gis_schedule(gis) -> dict[str, datetime] | None:
     for field in _FIELDS:
         value = dates.get(field)
         literal = literals.get(field)
+        if for_price and value is None and literal is None:
+            checked = source_auction_date(gis, field)
+            if isinstance(checked, datetime) and _exact_gis_price_clock(gis, raw, field, checked):
+                clock[field] = checked
+                continue
         if (not isinstance(value, datetime) or not isinstance(literal, str)
                 or not _EXPLICIT_TIME.search(literal.strip())
                 or source_auction_date(gis, field) != value):
@@ -165,7 +190,7 @@ def _gis_schedule(gis) -> dict[str, datetime] | None:
     return clock
 
 
-def corroborated_gis_schedule(bid, gis, *, bid_projection, gis_projection) -> dict[str, datetime] | None:
+def corroborated_gis_schedule(bid, gis, *, bid_projection, gis_projection, for_price=False) -> dict[str, datetime] | None:
     """Return GIS times only when independently verified clocks corroborate the entire event."""
     from bankrotai.logic import _processed_lot_cadastral_numbers, normalize_status
 
@@ -188,7 +213,7 @@ def corroborated_gis_schedule(bid, gis, *, bid_projection, gis_projection) -> di
         return None
     if bid.start_price is not None and gis.start_price is not None and bid.start_price != gis.start_price:
         return None
-    official = _gis_schedule(gis)
+    official = _gis_schedule(gis, for_price=for_price)
     wall = receipt.get("wall_clocks")
     if not official or not isinstance(wall, dict) or set(wall) != set(_FIELDS):
         return None

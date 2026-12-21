@@ -123,6 +123,8 @@ class ScheduledRefreshAttempt:
                 }
             )
             run.checkpoint_json = checkpoint
+            if "required_sources" in preflight:
+                run.total_sources = len(preflight["required_sources"])
             run.heartbeat_at = now
             from bankrotai.services.torgi_russia_access import SOURCE, refusal_status
             observed = (preflight.get("results") or {}).get(SOURCE)

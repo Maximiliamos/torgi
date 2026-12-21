@@ -1064,3 +1064,19 @@ def test_nistp_trade_only_markup_never_yields_phantom_single_asset():
     </td><td>Всего лотов: 10. Машино-место</td></tr></table>
     """
     assert parse_listing_html(profile("nistp.ru"), html) == []
+
+
+def test_ruson_price_in_description_is_not_a_structured_listing_quote():
+    from dataclasses import replace
+    from bankrotai.connectors.etp_sources.source_specific import apply_detail
+
+    template = """<table class="node_view"><tr><th>Лот</th><th>Начальная цена</th></tr>
+      <tr><td><a href="/bankrot/lot_view.php?lot_nid=123456"><b>Лот № 3</b><br/>
+      Нежилое помещение. Начальная цена - 59 312 967,26 рублей.</a></td><td>{}</td></tr></table>"""
+    listing, = parse_listing_html(profile("rus-on.ru"), template.format(""))
+    assert listing.start_price is None
+    detail = replace(listing, start_price=53381670.53, detail_level="detail")
+    assert apply_detail(listing, detail, version=1).start_price == 53381670.53
+    structured, = parse_listing_html(profile("rus-on.ru"), template.format("59 312 967,26"))
+    with pytest.raises(ValueError, match="price_conflicts"):
+        apply_detail(structured, detail, version=1)

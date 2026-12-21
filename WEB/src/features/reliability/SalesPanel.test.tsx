@@ -12,7 +12,7 @@ function snapshot(): SalesSnapshot {
     items: ["first.ru", "second.ru"].map((source, i) => ({
       source, seen: 10, pages: 1, added: 2, last_complete: null, errors: i, status: "running",
       counts: { active: i + 1, start_missing: 0, end_missing: 0, auction_missing: 0, unknown_no_clock: 0,
-        offer: 0, geo_missing: i, input_missing: 0, inverted: 0, price_missing: 0, cadastre_missing: 0, address_missing: 0, date_conflict: 0, date_unobserved: 0,
+        offer: 0, geo_missing: i, input_missing: 0, inverted: 0, price_missing: 0, notice_zero: 0, price_unchecked: 0, cadastre_missing: 0, address_missing: 0, date_conflict: 0, date_unobserved: 0,
         geo_no_match: i, geo_validation: 0, geo_network: 0, geo_terminal: 0, geo_pending: 0 },
     })),
   };
@@ -38,6 +38,7 @@ it("distinguishes an unfinished count from zero sales", () => {
   data.items.forEach(row => { row.counts = null; });
   render(<SalesPanel snapshot={data} sources={[]} />);
   expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.getAllByText("Расчёт…").length).toBeGreaterThan(0);
   expect(screen.getByText("Скачать CSV")).toBeDisabled();
 });
 
