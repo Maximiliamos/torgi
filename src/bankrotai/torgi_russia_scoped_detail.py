@@ -55,6 +55,19 @@ def parse_structured_lot_page(html, page_url, client_cls):
         records = client_cls._extract_public_lot_records(html, require_linked=False)
         record = next((item for item in records if canonical_lot_id(item.get("id")) == expected), None)
     if record is None:
+        # A Next.js not-found page can have HTTP 200. Require the exact root
+        # route and a standalone error frame, never a phrase in page text.
+        if expected and not named and not records:
+            roots = re.findall(r"(?m)^0:(\{[^\r\n]+\})\r?$", flight)
+            errors = re.findall(r'(?m)^[0-9a-f]+:E\{"digest":"NEXT_HTTP_ERROR_FALLBACK;404"\}\r?$', flight)
+            if len(roots) == len(errors) == 1:
+                try:
+                    root = json.loads(roots[0])
+                except (ValueError, RecursionError):
+                    root = None
+                if isinstance(root, dict) and root.get("c") == ["", "lot", str(expected)]:
+                    from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
+                    raise ExactPublicationUnavailable("torgi-russia.ru", "next_route_404")
         raise RuntimeError("Torgi Russia detail identity does not match requested lot")
     detail = client_cls.parse_detail_payload(record)
     dom_labels = collect_primary_detail_labels(BeautifulSoup(html, "html.parser"))
