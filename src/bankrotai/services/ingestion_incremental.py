@@ -25,8 +25,9 @@ SAFE_RESUME_ERROR_CATEGORIES = frozenset({
 
 def filter_signature(spec: Any) -> str:
     """Stable crawl-contract signature used to reject stale/incompatible checkpoints."""
+    from bankrotai.connectors.etp_sources.acceptance import SOURCES
     payload = (
-        "whole-property-v2", spec.source_id,
+        "acceptance-v1" if spec.source_id in SOURCES else "whole-property-v2", spec.source_id,
         repr(spec.filters),
         spec.archive_region_code,
         spec.reconcile_missing,
@@ -145,6 +146,8 @@ def prepare_source(
     run_id: str,
     result: Any,
 ) -> str | None:
+    from bankrotai.connectors.etp_sources.acceptance import configure
+    configure(connector, spec.source_id)
     result.filter_signature = filter_signature(spec)
     if spec.reuse_unchanged_details:
         connector.configure_incremental_detail_cache(

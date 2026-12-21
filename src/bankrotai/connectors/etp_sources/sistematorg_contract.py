@@ -676,6 +676,9 @@ class SistematorgReadonlyClient:
     def fetch_catalogue_page(self, page: int) -> requests.Response:
         if type(page) is not int or page < 1:
             raise ValueError("sistematorg_invalid_page")
+        if getattr(self, "acceptance_only", False):
+            from bankrotai.connectors.etp_sources.acceptance import filtered_get
+            return filtered_get(self, BASE_URL, page)
         if page == 1:
             response = self._check_response(request_with_retries(self.session, "get",
                 BASE_URL, timeout=self.timeout, allow_redirects=False,

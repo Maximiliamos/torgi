@@ -724,9 +724,13 @@ class HtmlEtpConnector(AuctionConnector):
         return response
 
     def _read_request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
-        response = request_with_retries(
-            self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs
-        )
+        from bankrotai.connectors.etp_sources.acceptance import asp_catalogue
+        if getattr(self, "acceptance_only", False) and url.split("?")[0].rstrip("/") == self.profile.listing_url.rstrip("/"):
+            return asp_catalogue(self, method, url, kwargs)
+        return self._plain_read(method, url, **kwargs)
+
+    def _plain_read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
         return self._check_response(response)
 
     def _request(self, page: int) -> requests.Response:
@@ -763,6 +767,9 @@ class HtmlEtpConnector(AuctionConnector):
         supports_form = bool(self.profile.form_page_field or self.profile.postback_pagination)
         if page > 1 and not self.profile.supports_get_pagination and not supports_form:
             raise SourceAccessError(f"{self.source_id}: pagination requires a provider-specific browser/form contract")
+        if self.source_id == "rus-on.ru" and getattr(self, "acceptance_only", False):
+            from bankrotai.connectors.etp_sources.acceptance import filtered_get
+            return filtered_get(self, self.profile.listing_url, page)
         if page <= 1 or self.profile.supports_get_pagination:
             page_url = _safe_provider_url(self.profile, _page_url(self.profile, page))
             response = self._read_request(
