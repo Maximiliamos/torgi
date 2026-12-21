@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import func, select, text
 
+from bankrotai.services.auction_review_queue import interleave_reviews
 from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
@@ -209,22 +210,6 @@ def _review_priority(item, now, latest_catalogue) -> int | None:
     return None
 
 
-def _interleave_reviews(ordinary: list[int], priority: list[tuple[datetime, int, int]]) -> list[int]:
-    """Reserve every fourth slot for suspicious cards without starving ordinary gaps."""
-    if not priority:
-        return ordinary
-    reviews = deque(entry[-1] for entry in sorted(priority))
-    special = set(reviews)
-    regular = deque(row_id for row_id in ordinary if row_id not in special)
-    result: list[int] = []
-    while reviews or regular:
-        if reviews:
-            result.append(reviews.popleft())
-        for _ in range(min(3, len(regular))):
-            result.append(regular.popleft())
-    return result
-
-
 def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
                include_complete=False, prioritize_zero=False, prioritize_review=False) -> list[int]:
     if published_ids == []:
@@ -311,17 +296,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                     scheduled.append(lane.popleft())
             if closures:
                 scheduled.append(closures.popleft())
-        return _interleave_reviews(scheduled, priority)
+        return interleave_reviews(scheduled, priority)
     if not include_complete or not complete:
-        return _interleave_reviews([entry[2] for entry in ordered], priority)
+        return interleave_reviews([entry[2] for entry in ordered], priority)
     if not gaps:
-        return _interleave_reviews([entry[2] for entry in complete], priority)
+        return interleave_reviews([entry[2] for entry in complete], priority)
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
         if i < len(complete):
             output.append(complete[i][2])
-    return _interleave_reviews(output, priority)
+    return interleave_reviews(output, priority)
 
 
 def catalogue_on_hold(session) -> bool:
