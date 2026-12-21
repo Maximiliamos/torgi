@@ -268,8 +268,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
             # Use existing review slots, retaining the retry interval and source budget.
             priority.append((datetime.min.replace(tzinfo=timezone.utc), -1, row.id))
         # A second property issue must not move date gaps into the slower review queue.
-        elif (prioritize_review and not core_missing and not start_missing
-              and (reason := _review_priority(item, current, latest_catalogue)) is not None):
+        elif (prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None
+              and (reason < 2 or not (core_missing or start_missing))):
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         if core_missing and start_missing and prioritize_zero and all(
             source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")

@@ -378,7 +378,7 @@ def test_bidexpert_does_not_invent_invalid_auction_timestamp(clock):
     assert lot.auction_at is None
 
 
-@pytest.mark.parametrize("local_number", ["1", "10495"])
+@pytest.mark.parametrize("local_number", ["1", "10495", "218437"])
 def test_bidexpert_local_lot_number_requires_independent_card_url(local_number):
     endpoint = "https://bidexpert.ru/bids/lot/?n=1145684"
     marker = f'<input name="page" type="hidden" value="{endpoint}"/>'

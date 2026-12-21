@@ -1049,7 +1049,7 @@ def test_synthetic_large_zero_cohort_advances_across_bounded_waves(monkeypatch):
 def test_date_gaps_keep_their_lane_when_an_address_review_is_due(monkeypatch):
     factory = sessions()
     mapped(factory, count=8)
-    monkeypatch.setattr("bankrotai.services.map_auction_dates._review_priority", lambda *_: 1)
+    monkeypatch.setattr("bankrotai.services.map_auction_dates._review_priority", lambda *_: 2)
     with factory() as session:
         rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
         for row in rows[:4]:
