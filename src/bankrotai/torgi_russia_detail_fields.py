@@ -78,11 +78,13 @@ def collect_timeline_labels(soup: BeautifulSoup) -> dict[str, str]:
 def _timeline_entries(soup: BeautifulSoup) -> list[tuple[str, str]]:
     labels: list[tuple[str, str]] = []
     timeline_date = re.compile(
-        r"^\d{2}\.\d{2}\.\d{4}\s*,?\s*\d{1,2}:\d{2}$"
+        r"^\d{2}\.\d{2}\.\d{4}\s*,?\s*(?:в\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*\(МСК\))?$", re.I
     )
     lifecycle_markers = (
         "приема заявок",
         "приёма заявок",
+        "подачи заявок",
+        "проведения аукциона",
         "предложений о цене",
         "ценовых предложений",
         "дата торгов",
@@ -97,6 +99,8 @@ def _timeline_entries(soup: BeautifulSoup) -> list[tuple[str, str]]:
             continue
         value = paragraphs[0].get_text(" ", strip=True)
         label = paragraphs[1].get_text(" ", strip=True).rstrip(":").casefold()
+        if len(paragraphs) == 2 and timeline_date.fullmatch(label):
+            value, label = label, value.rstrip(":").casefold()
         if (
             timeline_date.fullmatch(value)
             and any(marker in label for marker in lifecycle_markers)
@@ -126,6 +130,12 @@ def parse_detail_datetime(value: str | None) -> datetime | None:
         except ValueError:
             pass
 
+    timed = re.fullmatch(r"(\d{2}\.\d{2}\.\d{4})\s*,?\s*(?:в\s+)?(\d{1,2}:\d{2}:\d{2})(?:\s*\(МСК\))?", raw, re.I)
+    if timed:
+        try:
+            return datetime.strptime(" ".join(timed.groups()), "%d.%m.%Y %H:%M:%S")
+        except ValueError:
+            return None
     match = re.search(
         r"\d{2}\.\d{2}\.\d{4}"
         r"(?:\s*,?\s*[вВ]?\s*\d{1,2}:\d{2})?",

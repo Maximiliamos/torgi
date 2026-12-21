@@ -26,6 +26,8 @@ def pending(rows, now):
     groups: dict[str, list[tuple]] = {"torgi.gov.ru": [], "cdtrf.ru": []}
     cutoff = (now - timedelta(hours=12)).isoformat()
     for row in rows:
+        if row.source_system == "roseltorg.ru" and row.application_start_at is not None:
+            continue
         key = target(row)
         if not key:
             continue

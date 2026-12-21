@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 from bankrotai.business_time import to_moscow_datetime
 
-PRIMARY_HOSTS = frozenset({"arrested.lot-online.ru", "privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
+PRIMARY_HOSTS = frozenset({"land.lot-online.ru", "arrested.lot-online.ru", "privatization.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"})
 
 
 def rad_minimum_price_form(value: object) -> bool:

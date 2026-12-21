@@ -87,11 +87,13 @@ def parse_structured_lot_page(html, page_url, client_cls):
         application_start_at=date_evidence(
             "application_start_at",
             "начало приема заявок", "начало подачи заявок",
+            "дата и время начала приема заявок", "дата и время начала подачи заявок",
         ),
         application_deadline=date_evidence(
             "application_deadline",
             "конец приема заявок", "конец приёма заявок",
             "окончание приема заявок", "окончание подачи заявок", "конец подачи заявок",
+            "дата и время окончания приема заявок", "дата и время окончания подачи заявок",
         ),
         auction_at=None if is_public_offer(
             record.get("trade_form"), record.get("trade_type"), record.get("trade_type_title"),
@@ -100,6 +102,7 @@ def parse_structured_lot_page(html, page_url, client_cls):
             "начало приема ценовых предложений", "начало приёма ценовых предложений",
             "начало приема предложений о цене", "начало приёма предложений о цене",
             "дата проведения торгов", "дата торгов", "дата аукциона", "дата проведения аукциона",
+            "дата и время проведения торгов", "дата и время проведения аукциона",
         ),
         date_conflicts=conflicts,
         detail_identity_verified=True, detail_external_id=f"torgi-russia:{expected}",

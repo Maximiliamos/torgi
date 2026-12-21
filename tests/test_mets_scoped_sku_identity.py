@@ -91,6 +91,11 @@ def test_current_procedure_timeline_outside_primary_lot_supplies_dates():
     assert lot.application_deadline.isoformat() == "2026-11-20T11:00:00"
     assert lot.auction_at.isoformat() == "2026-11-21T12:00:00"
     assert lot.auction_type == "Открытый аукцион"
+    alternate = page.replace("Начало предоставления заявок на участие", "Дата и время начала подачи заявок")
+    alternate = alternate.replace("Окончание предоставления заявок на участие", "Дата и время окончания приема заявок")
+    parsed = parse_mets_lot(alternate, URL)
+    assert parsed.application_start_at == lot.application_start_at
+    assert parsed.application_deadline == lot.application_deadline
     public = page.replace('Дата и время проведения торгов', 'Посторонняя дата')
     assert parse_mets_lot(public, URL).auction_at is None
     # A separate procedure's timeline is not associated with our SKU.

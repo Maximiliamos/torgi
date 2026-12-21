@@ -34,6 +34,16 @@ def fetch(monkeypatch, html):
     return asyncio.run(connector.fetch_lot("roseltorg.ru:SALE-12-1"))
 
 
+def test_explicit_moscow_application_range(monkeypatch):
+    html = card().replace("Дата и время окончания приёма заявок", "Период приема заявок").replace(
+        "до 25.01.27 15:00", "с 12.12.2026 10:00 по 25.01.2027 15:00")
+    item = fetch(monkeypatch, html)
+    assert item.application_start_at.isoformat() == "2026-12-12T10:00:00"
+    assert item.application_deadline.isoformat() == "2027-01-25T15:00:00"
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("12.12.2026", "12.12.2027"))
+
+
 def test_individual_sale_is_scoped_and_publication_is_not_application_start(monkeypatch):
     item = fetch(monkeypatch, card())
     assert item.start_price == 28205000 and item.application_start_at is None

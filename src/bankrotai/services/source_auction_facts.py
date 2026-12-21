@@ -35,7 +35,7 @@ def auction_timing_kind(source) -> str:
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
-    linked = evidence(source).get("kind")
+    linked = evidence(source).get("kind") if source.source_system != "roseltorg.ru" else None
     if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
     external_id = getattr(source, "external_id", None)
@@ -156,6 +156,16 @@ def source_auction_date(source, field: str) -> datetime | None:
             return None
         if field == "auction_at" and auction_timing_kind(source) in GIS_NO_AUCTION_KINDS:
             return None
+        if field == "auction_at" and value is None and not raw.get("date_conflicts"):
+            from bankrotai.services.torgi_gov_normalization import torgi_gov_root_identity, torgi_gov_schedule
+            payload = raw.get("raw")
+            if (isinstance(payload, dict) and isinstance(payload.get("biddForm"), dict)
+                    and payload["biddForm"].get("code") == "EK" and external_id
+                    and torgi_gov_root_identity(payload) == external_id.removeprefix("torgi_gov:")):
+                clocks, _, conflicts = torgi_gov_schedule(payload, external_id=external_id)
+                end = to_moscow_datetime(getattr(source, "application_deadline", None))
+                if not conflicts and end and end == clocks["application_deadline"]:
+                    value = clocks[field]
     if field == "auction_at" and auction_timing_kind(source) == "notice":
         return None
     if (field == "auction_at" and source.source_system == "lot-online.ru"
