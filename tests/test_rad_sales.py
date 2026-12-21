@@ -73,3 +73,11 @@ def test_rad_auction_saves_independently_verified_partial_timetable(block, field
     observed = {field: value.isoformat() for field, value in dates.items() if not field.startswith("primary_")}
     assert observed == fields
     assert dates["primary_auction_identity_verified"] is True
+
+
+def test_rad_navigation_and_id_must_point_to_one_lot():
+    def page(url, label="Открыть в прежней версии"):
+        return BeautifulSoup(f'<a href="{url}">{label}</a><a href="{URL}">РАД-123</a>', "html.parser")
+    assert sales_reference(page(URL)) == (URL, "РАД-123")
+    assert sales_reference(page(URL.replace("393", "394"))) is None
+    assert sales_reference(page(URL, "РАД-456")) is None

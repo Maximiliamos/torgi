@@ -1044,3 +1044,19 @@ def test_synthetic_large_zero_cohort_advances_across_bounded_waves(monkeypatch):
                 "source_system": row["source_system"], "external_id": row["external_id"],
             }}
     assert attempted >= empty_ids
+
+
+def test_date_gaps_keep_their_lane_when_an_address_review_is_due(monkeypatch):
+    factory = sessions()
+    mapped(factory, count=8)
+    monkeypatch.setattr("bankrotai.services.map_auction_dates._review_priority", lambda *_: 1)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for row in rows[:4]:
+            row.application_start_at = row.application_deadline = row.auction_at = datetime(2027, 1, 1)
+        for row in rows[4:]:
+            row.application_start_at = row.application_deadline = row.auction_at = None
+        session.commit()
+        got = candidates(session, None, "bidexpert.ru", include_complete=True,
+                         prioritize_zero=True, prioritize_review=True)
+        assert got[:4] == [rows[i].id for i in (0, 4, 5, 6)]

@@ -15,6 +15,11 @@ _LINK = re.compile(
 def sales_reference(form):
     refs = {(a["href"], a.get_text(" ", strip=True)) for a in form.select("a[href]")
             if _LINK.fullmatch(a["href"])}
+    # The catalogue renders both a navigation link and the RAD code for
+    # the very same lot. Never ignore a second target or conflicting codes.
+    if len({url for url, _ in refs}) != 1:
+        return None
+    refs = {(url, text) for url, text in refs if text != "Открыть в прежней версии"}
     if len(refs) != 1:
         return None
     url, code = refs.pop()
