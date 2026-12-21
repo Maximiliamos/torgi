@@ -772,9 +772,10 @@ class HtmlEtpConnector(AuctionConnector):
             return filtered_get(self, self.profile.listing_url, page)
         if page <= 1 or self.profile.supports_get_pagination:
             page_url = _safe_provider_url(self.profile, _page_url(self.profile, page))
-            response = self._read_request(
-                "get", page_url, timeout=self.timeout, allow_redirects=False
-            )
+            response = self._read_request("get", page_url, timeout=self.timeout, allow_redirects=False)
+            if self.source_id == "etp-profit.ru":
+                from bankrotai.connectors.etp_sources.acceptance import verify_selected
+                verify_selected(response, "status_id", "3", "Идет прием заявок")
             self._last_response, self._last_page = response, page
             return response
 
