@@ -101,3 +101,31 @@ def test_cli_reads_only_the_requested_saved_file(tmp_path):
     receipt = json.loads(result.stdout)
     assert receipt["external_id"] == EXPECTED and receipt["source_requests"] == 0
     assert receipt["database_writes"] == 0 and file.read_bytes() == contents
+
+
+def test_mets_own_price_popup_is_only_application_start():
+    from bankrotai.connectors.registry.mets_public import parse_mets_lot
+
+    html = card(start=None, auction=None, sale_form="Аукцион на повышение «Своя цена»")
+    popup = """<script>async function timeBid(){
+      await aAlert("<div class='title'>Начало приема заявок:</div>" +
+      "<div class='value'>10.11.2026 14:00</div>");
+    }</script>"""
+    lot = parse_mets_lot(html + popup, "https://m-ets.ru/215028-134")
+    assert lot.application_start_at.isoformat() == "2026-11-10T14:00:00"
+    assert lot.auction_at is None
+    assert parse_mets_lot(html + popup * 2, "https://m-ets.ru/215028-134").application_start_at is None
+
+
+def test_mets_price_table_is_not_a_bidding_clock():
+    from bankrotai.connectors.registry.mets_public import parse_mets_lot
+
+    html = card(start=None, auction=None, deadline=None, sale_form="Аукцион «Своя цена»")
+    table = """<div class="lot-info-item price-table-item">
+        <div class="title">График снижения цены</div><table><tr class="price__tables">
+        <td>1</td><td><span class="longdate">01.11.2026 10:00</span></td>
+        <td><span class="longdate">05.11.2026 10:00</span></td><td>100 000</td>
+        </tr></table></div>"""
+    lot = parse_mets_lot(html.replace("</div>", table + "</div>", 1), "https://m-ets.ru/215028-134")
+    assert lot.raw_data["price_periods"][0]["end"] == "2026-11-05T10:00:00"
+    assert lot.auction_at is lot.application_deadline is lot.application_start_at is None

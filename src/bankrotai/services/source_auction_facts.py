@@ -29,6 +29,37 @@ def exact_timing_form_receipt(source, raw: dict) -> dict:
     return {}
 
 
+def _application_only(source, raw, original, receipt):
+    if source.source_system not in {"bidexpert.ru", GIS_SOURCE, "m-ets.ru"}:
+        return None
+    start = to_moscow_datetime(getattr(source, "application_start_at", None))
+    end = to_moscow_datetime(getattr(source, "application_deadline", None))
+    if (not start or not end or start >= end or getattr(source, "auction_at", None)
+            or raw.get("date_conflicts") or receipt.get("conflicting_date_fields")):
+        return None
+    form = receipt.get("observed_auction_type") or getattr(source, "auction_type", None)
+    if source.source_system == GIS_SOURCE:
+        from bankrotai.services.torgi_gov_normalization import torgi_gov_root_identity, torgi_gov_schedule
+        external_id = getattr(source, "external_id", None)
+        if (not external_id or torgi_gov_root_identity(original) != external_id.removeprefix("torgi_gov:")
+                or not isinstance(original.get("biddForm"), dict) or original["biddForm"].get("code") != "EK"):
+            return None
+        dates, _, conflicts = torgi_gov_schedule(original, external_id=external_id)
+        receipt = gis_timing_receipt(GIS_SOURCE, external_id, raw)
+        for field, expected in (("application_start_at", start), ("application_deadline", end)):
+            observed = to_moscow_datetime(receipt.get("fields", {}).get(field))
+            if (dates[field] or observed) != expected or (observed and observed != expected):
+                return None
+        if conflicts or dates["auction_at"] or receipt.get("conflicts") or receipt.get("fields", {}).get("auction_at"):
+            return None
+        form = original["biddForm"].get("name")
+    if form == "Электронный конкурс" and source.source_system in {"bidexpert.ru", GIS_SOURCE}:
+        return "competition"
+    if source.source_system == "m-ets.ru" and form in {"Аукцион на повышение «Своя цена»", "Аукцион «Своя цена»"}:
+        return "own_price"
+    return None
+
+
 def auction_timing_kind(source) -> str:
     if source is None:
         return "unknown"
@@ -39,6 +70,9 @@ def auction_timing_kind(source) -> str:
     if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
         return linked
     external_id = getattr(source, "external_id", None)
+    form_receipt = exact_timing_form_receipt(source, raw)
+    if kind := _application_only(source, raw, original, form_receipt):
+        return kind
     if source.source_system == GIS_SOURCE:
         official_kind = gis_timing_receipt(source.source_system, external_id, raw).get("kind")
         if official_kind in GIS_NO_AUCTION_KINDS or official_kind == "auction":
@@ -46,7 +80,7 @@ def auction_timing_kind(source) -> str:
         official_kind = gis_form_kind(original.get("biddForm"))
         if official_kind is not None:
             return official_kind
-    refreshed_type = exact_timing_form_receipt(source, raw).get("observed_auction_type")
+    refreshed_type = form_receipt.get("observed_auction_type")
     if source.source_system == "lot-online.ru" and (
         rad_minimum_price_form(refreshed_type)
         or (not refreshed_type and _scoped_identity(source, raw, 4)
@@ -211,6 +245,15 @@ def source_auction_date(source, field: str) -> datetime | None:
             # historical values in storage, but do not present them as facts.
             return None
     return to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
+
+
+def has_public_offer_period(source) -> bool:
+    """Some confirmed procedures only publish an application period."""
+    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice", "competition", "own_price"}:
+        return False
+    start = source_auction_date(source, "application_start_at")
+    deadline = source_auction_date(source, "application_deadline")
+    return start is not None and deadline is not None and start <= deadline
 
 
 def unverified_auction_fields(source) -> list[str]:

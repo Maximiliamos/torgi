@@ -33,6 +33,7 @@ from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import (
+    has_public_offer_period,
     AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
@@ -121,18 +122,13 @@ def published_map_lot_ids(session) -> list[int]:
         for f in payload.get("features", []) if f.get("kind") == "lot"})
 
 
-def has_public_offer_period(source) -> bool:
-    """Some confirmed procedures only publish an application period."""
-    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
-        return False
-    start = source_auction_date(source, "application_start_at")
-    deadline = source_auction_date(source, "application_deadline")
-    return start is not None and deadline is not None and start <= deadline
-
-
 def needs_date_refresh(source) -> bool:
     deadline = source_auction_date(source, "application_deadline")
     auction = source_auction_date(source, "auction_at")
+    # A Dutch auction has separate starts for successive application periods.
+    if (source.source_system == "cdtrf.ru" and auction and deadline and auction < deadline
+            and auction < to_moscow_datetime(datetime.now(timezone.utc))):
+        return True
     return (deadline is None or auction is None) and not has_public_offer_period(source)
 
 
@@ -583,7 +579,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "observed": {k: v.isoformat() for k, v in observed.items()},
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": not (auction_timing_kind(detail) in {
-            "public_offer", "minimum_price", "sealed_bids", "notice"} and "auction_at" not in observed),
+            "public_offer", "minimum_price", "sealed_bids", "notice", "competition", "own_price"} and "auction_at" not in observed),
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
@@ -646,6 +642,9 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     gis_receipt = gis_timing_receipt(row.source_system, row.external_id, detail_raw)
     if gis_receipt:
         raw[GIS_TIMING_KEY] = gis_receipt
+    if (row.source_system in {"cdtrf.ru", "m-ets.ru"} and detail_raw.get("price_periods")
+            and detail.auction_type in {"Публичный голландский аукцион", "Аукцион «Своя цена»"}):
+        raw["price_periods"] = detail_raw["price_periods"]
     raw["verified_source_fields"] = proofs
     outcome = "completed" if observed else "no_date_found"
     conflicts = _date_conflicts(detail)

@@ -91,10 +91,19 @@ export const formatMoscowDate = (value: string) => {
   }).format(new Date(explicitMoscow));
 };
 
+const applicationZone = (lot: Pick<MapLot, "auction_timing_kind"> & Partial<Pick<MapLot, "source">>) =>
+  lot.auction_timing_kind === "competition" && lot.source === "bidexpert.ru" ? "по BidExpert" : "МСК";
+
 export const auctionTimingText = (lot: Pick<MapLot, "auction_at" | "application_start_at" |
-  "application_deadline" | "result_at" | "auction_timing_kind" | "unverified_auction_fields">) => {
+  "application_deadline" | "result_at" | "auction_timing_kind" | "unverified_auction_fields"> & Partial<Pick<MapLot, "source">>) => {
   if (lot.auction_at) return `${formatMoscowDate(lot.auction_at)} МСК`;
   if (lot.unverified_auction_fields?.includes("auction_at")) return "Требует проверки на площадке";
+  if ((lot.auction_timing_kind === "competition" || lot.auction_timing_kind === "own_price") && lot.application_deadline) {
+    const form = lot.auction_timing_kind === "competition" ? "Электронный конкурс" : "Своя цена";
+    const zone = applicationZone(lot);
+    const ended = Date.parse(lot.application_deadline) <= Date.now();
+    return `${form} · ${ended ? "приём заявок завершён" : "заявки до"} ${formatMoscowDate(lot.application_deadline)} ${zone}`;
+  }
   if (lot.auction_timing_kind === "notice") return "Сообщение о предоставлении (реализации)";
   if (lot.auction_timing_kind === "minimum_price") return "Продажа по минимально допустимой цене";
   if (lot.auction_timing_kind === "sealed_bids") return "Закрытая подача ценовых предложений";
@@ -1030,12 +1039,12 @@ function LotPreview({
           <dd>{lot.cadastral_number || ""}</dd>
           {lot.application_start_at && <>
             <dt>Начало приёма заявок:</dt>
-            <dd>{formatMoscowDate(lot.application_start_at)} МСК</dd>
+            <dd>{formatMoscowDate(lot.application_start_at)} {applicationZone(lot)}</dd>
           </>}
           <dt>Подача заявок до:</dt>
           <dd>
             {lot.application_deadline
-              ? `${formatMoscowDate(lot.application_deadline)} МСК`
+              ? `${formatMoscowDate(lot.application_deadline)} ${applicationZone(lot)}`
               : lot.unverified_auction_fields?.includes("application_deadline")
                 ? "Требует проверки на площадке" : ""}
           </dd>

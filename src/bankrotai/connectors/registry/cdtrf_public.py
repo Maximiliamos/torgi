@@ -261,6 +261,7 @@ def parse_detail(html: str, url: str) -> dict:
         periods.append({
             "start": interval["startTime"], "end": interval["endTime"],
             "price_rub": p,
+            **({"auction_time": interval["auctionTime"]} if interval.get("auctionTime") else {}),
         })
     raw_cadastre = BeautifulSoup(
         " ".join(str(lot.get(k) or "") for k in ("name", "lotInfo", "description")),

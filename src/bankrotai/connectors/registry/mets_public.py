@@ -250,6 +250,30 @@ def _date_after_label(text: str, label: str) -> datetime | None:
         return None
 
 
+def _price_periods(procedure):
+    panels = procedure.select(".lot-info-item.price-table-item")
+    if len(panels) != 1 or panels[0].find_parent(class_="card-item"):
+        return []
+    title = panels[0].select_one(".title")
+    if not title or title.get_text(" ", strip=True) != "График снижения цены":
+        return []
+    periods: list[dict[str, str]] = []
+    for row in panels[0].select("tr.price__tables"):
+        cells = row.find_all("td", recursive=False)
+        dates = row.select("span.longdate")
+        if len(cells) < 4 or len(dates) != 2 or cells[0].get_text(strip=True) != str(len(periods) + 1):
+            return []
+        try:
+            start, end = [datetime.strptime(node.get_text(strip=True), "%d.%m.%Y %H:%M") for node in dates]
+        except ValueError:
+            return []
+        if start >= end or (periods and start.isoformat() < periods[-1]["end"]):
+            return []
+        periods.append({"start": start.isoformat(), "end": end.isoformat(),
+                        "price_text": cells[3].get_text(" ", strip=True)})
+    return periods
+
+
 def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     """Build one evidence-backed source lot; never infer terminal status."""
     canonical, trade, lot_number = _host_lot_url(url)
@@ -455,6 +479,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
     auction_at = summary_clock("Дата торгов", "Дата проведения торгов", "Дата и время проведения торгов")
     application_start = summary_clock("Начало приема заявок")
     auction_type = None
+    price_periods = []
     # Current HTML places the procedure timeline beside the primary lot,
     # outside .lot-container and inside a noindex disclosure block. Bind that
     # block to the exact SKU; recommendations and another procedure must never
@@ -494,6 +519,8 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             )
             forms = fields.get("форма проведения торгов и подачи предложений", set())
             auction_type = next(iter(forms)) if len(forms) == 1 else None
+            if auction_type == "Аукцион «Своя цена»":
+                price_periods = _price_periods(procedure)
             auction_candidates = [
                 auction_at,
                 *clocks("дата торгов", "дата проведения торгов",
@@ -522,6 +549,20 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
                 next(iter(observed_auction_dates))
                 if len(observed_auction_dates) == 1 else None
             )
+    if (matching_skus and not truncated_detail and len(sku_nodes) == 1
+            and auction_type in {"Аукцион на повышение «Своя цена»", "Аукцион «Своя цена»"}
+            and deadline and application_start is None):
+        # The start is displayed in a popup. Read only the fixed literal, never run scripts.
+        popups = re.findall(r"function\s+timeBid\s*\(\s*\)\s*\{([^{}]{1,1200})\}", html)
+        if len(popups) == 1:
+            match = re.search(
+                r"""<div class='title'>Начало приема заявок:</div>"\s*\+\s*"""
+                r""""<div class='value'>(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2})</div>""", popups[0],
+            )
+            if match:
+                value = _date_after_label("Начало приема заявок " + match[1], "Начало приема заявок")
+                if value and value <= deadline:
+                    application_start = value
     if application_start and deadline and application_start > deadline:
         application_start = deadline = None
     category = classify_category(title, (title + " " + description)[:3000] or text[:3000])
@@ -633,6 +674,7 @@ def parse_mets_lot(html: str, url: str) -> NormalizedLot:
             "trade_number": f"{trade}-МЭТС",
             "lot_number": int(lot_number),
             "status_evidence": status,
+            **({"price_periods": price_periods} if price_periods else {}),
             "period_deadline": period_deadline.isoformat() if period_deadline else None,
             "source_current_price_observed": current is not None,
             "source_initial_price_observed": initial is not None,
