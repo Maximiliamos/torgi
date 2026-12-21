@@ -159,6 +159,11 @@ def preserve_verification_metadata(incoming: Any, previous: Any) -> dict[str, An
     elif NAVIGATION_KEY not in result and NAVIGATION_KEY in previous:
         result[NAVIGATION_KEY] = deepcopy(previous[NAVIGATION_KEY])
     linked = previous.get("linked_timing_v1")
+    from bankrotai.services.direct_sale import KEY as method_key, vtb_url
+    method = previous.get(method_key)
+    if (isinstance(method, dict) and method.get("url") and method["url"] == vtb_url(result)
+            and result.get("detail_external_id", method.get("external_id")) == method.get("external_id")):
+        result.setdefault(method_key, deepcopy(method))
     # A thin catalogue refresh may drop the Roseltorg detail URL. Retain the
     # original GIS receipt only for the same individual publication. The
     # reader revalidates the URL, deadline, proof, and original expiry.

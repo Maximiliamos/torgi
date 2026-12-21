@@ -95,6 +95,7 @@ describe("direct Yandex tile transport", () => {
     expect(auctionTimingText({ ...lot, auction_timing_kind: "sealed_bids",
       result_at: "2027-01-18T10:00:00+03:00" })).toBe("Закрытая подача ценовых предложений");
     expect(auctionTimingText({ ...lot, auction_timing_kind: "minimum_price" })).toBe("Продажа по минимально допустимой цене");
+    expect(auctionTimingText({ ...lot, auction_timing_kind: "direct_sale" })).toBe("Прямая продажа");
     expect(auctionTimingText({ ...lot, auction_timing_kind: "auction" })).toBe("");
     expect(auctionTimingText({ ...lot, unverified_auction_fields: ["auction_at"] })).toBe("Требует проверки на площадке");
   });

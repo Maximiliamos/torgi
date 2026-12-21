@@ -33,6 +33,7 @@ from bankrotai.services.ingestion import NationwideIngestionService
 from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import (
+    has_public_offer_period,
     AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
@@ -121,16 +122,9 @@ def published_map_lot_ids(session) -> list[int]:
         for f in payload.get("features", []) if f.get("kind") == "lot"})
 
 
-def has_public_offer_period(source) -> bool:
-    """Some confirmed procedures only publish an application period."""
-    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
-        return False
-    start = source_auction_date(source, "application_start_at")
-    deadline = source_auction_date(source, "application_deadline")
-    return start is not None and deadline is not None and start <= deadline
-
-
 def needs_date_refresh(source) -> bool:
+    if auction_timing_kind(source) == "direct_sale":
+        return False
     deadline = source_auction_date(source, "application_deadline")
     auction = source_auction_date(source, "auction_at")
     return (deadline is None or auction is None) and not has_public_offer_period(source)
@@ -245,7 +239,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         if include_complete and stale_clock(item, current) is not None:
             overdue.add(row.id)
         core_missing = needs_date_refresh(item)
-        start_missing = source_auction_date(item, "application_start_at") is None
+        start_missing = (source_auction_date(item, "application_start_at") is None
+                         and auction_timing_kind(item) != "direct_sale")
         if (prioritize_review and source == "bidexpert.ru" and not row.start_price
                 and (not exact_receipt or not receipt.get("bidexpert_facts_checked")
                      or (receipt.get("initial_price_observed") is True
@@ -268,7 +263,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         if core_missing or start_missing or include_complete:
             # Oldest first, breaking ties in favour of missing core dates.
             rank = 0 if core_missing else (1 if start_missing else 2)
-            if source == "torgi-russia.ru" and (start_missing or not source_auction_date(item, "application_deadline")):
+            if source == "torgi-russia.ru" and (start_missing or (core_missing and not source_auction_date(item, "application_deadline"))):
                 rank = -1
             result.append((checked or datetime.min.replace(tzinfo=timezone.utc), rank, row.id))
     # Reserve part of each wave for incomplete schedules. Keep a second

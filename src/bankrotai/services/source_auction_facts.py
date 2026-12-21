@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import re
 
 from bankrotai.services.linked_timing import evidence
+from bankrotai.services.direct_sale import direct_sale
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.connectors.lot_online_dates import rad_minimum_price_form
 from bankrotai.services.source_verification_metadata import verification_value
@@ -47,6 +48,8 @@ def auction_timing_kind(source) -> str:
         if official_kind is not None:
             return official_kind
     refreshed_type = exact_timing_form_receipt(source, raw).get("observed_auction_type")
+    if direct_sale(source, raw, original, refreshed_type):
+        return "direct_sale"
     if source.source_system == "lot-online.ru" and (
         rad_minimum_price_form(refreshed_type)
         or (not refreshed_type and _scoped_identity(source, raw, 4)
@@ -211,6 +214,15 @@ def source_auction_date(source, field: str) -> datetime | None:
             # historical values in storage, but do not present them as facts.
             return None
     return to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
+
+
+def has_public_offer_period(source) -> bool:
+    """Some confirmed procedures only publish an application period."""
+    if auction_timing_kind(source) not in {"public_offer", "minimum_price", "sealed_bids", "notice"}:
+        return False
+    start = source_auction_date(source, "application_start_at")
+    deadline = source_auction_date(source, "application_deadline")
+    return start is not None and deadline is not None and start <= deadline
 
 
 def unverified_auction_fields(source) -> list[str]:
