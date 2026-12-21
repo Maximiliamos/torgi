@@ -41,7 +41,7 @@ from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.fedresurs_access import prior_checkpoint, ensure_automatic_access
 from bankrotai.services.ingestion_concurrency import run_bounded_sources, run_serialized_reconciliation
 from bankrotai.services.ingestion_quarantine import (
-    MAX_QUARANTINED_RECORDS_PER_PAGE, enforce_source_quarantine_limit,
+    enforce_detail_page_limit, enforce_source_quarantine_limit,
     merge_page_quarantine, partition_normalized_lots, quarantine_detail_error,
 )
 from bankrotai.services.ingestion_incremental import (
@@ -691,6 +691,7 @@ class NationwideIngestionService:
             provider_refused = asyncio.Event()
             torgi_russia_refusal: Exception | None = None
             from bankrotai.services.torgi_russia_access import TorgiRussiaAccessRefused
+            from bankrotai.connectors.etp_sources.roseltorg import RoseltorgUnpricedGoods
 
             async def enrich_if_needed(lot: Any) -> None:
                 nonlocal torgi_russia_refusal
@@ -719,6 +720,11 @@ class NationwideIngestionService:
                 if needs_detail:
                     try:
                         await refresh_detail_evidence(lot, connector, enrichment_limit, provider_refused)
+                    except RoseltorgUnpricedGoods:
+                        observe_rejection(result, lot.external_id)
+                        current_raw["detail_enrichment_status"] = "failed"
+                        lot.raw_data = current_raw
+                        return
                     except Exception as exc:
                         if isinstance(exc, TorgiRussiaAccessRefused):
                             provider_refused.set()
@@ -758,13 +764,7 @@ class NationwideIngestionService:
                     previous = existing_lot_online.get(lot.external_id)
                     previous_raw = previous.raw_data if previous and isinstance(previous.raw_data, dict) else {}
                     keep_verified_closure(lot, previous, previous_raw)
-            if result.quarantined_records - quarantine_before > MAX_QUARANTINED_RECORDS_PER_PAGE:
-                # A page may contain many sibling lots with the same invalid
-                # procedure-level data. Discard them all, keeping the source
-                # limit, without stopping a walk for a single bad procedure.
-                from bankrotai.services.ingestion_quarantine import isolated_procedure_errors
-                if not isolated_procedure_errors(result, prior_reasons):
-                    raise RuntimeError(f"{result.source_system} page has systemic malformed detail records")
+            enforce_detail_page_limit(result, quarantine_before, prior_reasons)
             enforce_source_quarantine_limit(result)
         # Detail enrichment can reveal that a catalogue's generic "real_estate"
         # label was wrong. Apply the same contract again before either writer.

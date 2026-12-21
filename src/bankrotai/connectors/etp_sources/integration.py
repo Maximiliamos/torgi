@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
+import time
 import re
 from bankrotai.connectors.etp_sources.pagination import page_evidence
 from typing import Any, cast
@@ -310,6 +312,28 @@ class EtpuConnector(AuctionConnector):
 class UtplConnector(HtmlEtpConnector):
     safe_for_reconciliation = False
     capabilities = DETAIL_CAPABILITIES
+
+    def __init__(self, *, session: requests.Session | None = None, timeout: float = 25.0) -> None:
+        super().__init__(session=session, timeout=timeout)
+        self._request_lock = threading.Lock()
+        self._next_request = 0.0
+        self._refusal: str | None = None
+
+    def _read_request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        # Page postbacks and concurrent detail reads share the same provider session.
+        with self._request_lock:
+            if self._refusal:
+                raise SourceAccessError(self._refusal)
+            remaining = self._next_request - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            try:
+                return super()._read_request(method, url, **kwargs)
+            except SourceAccessError as exc:
+                self._refusal = str(exc)
+                raise
+            finally:
+                self._next_request = time.monotonic() + 1.0
 
     def _request(self, page: int) -> requests.Response:
         from bankrotai.connectors.etp_sources.utpl_contract import (

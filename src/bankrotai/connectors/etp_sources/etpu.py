@@ -729,7 +729,7 @@ def _successful_search_form_data(form: Tag) -> dict[str, str]:
     return data
 
 def _status_select(form: Tag) -> Tag:
-    node = form.find("select", attrs={"name": STATUS_FILTER_FIELD})
+    node = form.find("select", attrs={"name": re.compile("^" + re.escape(STATUS_FILTER_FIELD) + "$", re.I)})
     if not isinstance(node, Tag):
         raise EtpuSchemaError("etpu.ru: official status filter disappeared")
     return node
@@ -775,7 +775,7 @@ def build_filter_request(
         raise EtpuSchemaError("etpu.ru: official search form is no longer POST")
     _verify_status_option(form, status_filter)
     data = _successful_search_form_data(form)
-    data[STATUS_FILTER_FIELD] = status_filter.value
+    data[str(_status_select(form)["name"])] = status_filter.value
     data[SEARCH_BUTTON_FIELD] = "Искать торги"
     action = urljoin(current_url or LISTING_URL, str(form.get("action") or ""))
     return EtpuPostbackRequest(action=_safe_url(action), data=data)

@@ -233,6 +233,9 @@ class AusibConnector(HtmlEtpConnector):
             raise SourceSchemaError("ausib.ru: request is outside the public GET contract")
         if self.profile.blocked_reason:
             raise SourceAccessError(self.profile.blocked_reason)
+        filtered = getattr(self, "acceptance_only", False) and parsed.path == "/etp/trade/list.html"
+        if filtered:
+            kwargs["params"] = {**(kwargs.get("params") or {}), "processStatus": "BID_SUBMISSION"}
         kwargs["allow_redirects"] = False
         response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
         location = response.headers.get("Location")
@@ -256,6 +259,9 @@ class AusibConnector(HtmlEtpConnector):
                     and {"noindex", "noarchive"} <= set(re.split(r"[,\s]+", str(robots.get("content")).lower()))
                     and not page.select_one('a[href*="/trade/view/purchase/general.html"]')):
                 raise SourceAccessError("ausib.ru: access limited by provider access interstitial (HTTP 200)")
+        if filtered:
+            from bankrotai.connectors.etp_sources.acceptance import verify_selected
+            verify_selected(response, "processStatus", "BID_SUBMISSION")
         return response
 
     async def _read(self, url, **kwargs):

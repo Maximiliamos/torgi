@@ -175,3 +175,10 @@ def isolated_procedure_errors(result: SourceSyncResult, previous: dict[str, int]
                 and all(key.startswith("roseltorg.ru:") and key.rpartition("-")[2].isdecimal() for key in ids)
                 and len({key.rpartition("-")[0] for key in ids}) == 1)
     return expected is not None and changed == {expected}
+
+
+def enforce_detail_page_limit(result: SourceSyncResult, before: int, previous: dict[str, int]) -> None:
+    """Sibling lots may share a bad procedure. The overall source limit still applies."""
+    if result.quarantined_records - before > MAX_QUARANTINED_RECORDS_PER_PAGE:
+        if not isolated_procedure_errors(result, previous):
+            raise RuntimeError(f"{result.source_system} page has systemic malformed detail records")

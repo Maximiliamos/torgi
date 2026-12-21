@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -147,12 +148,23 @@ def _probe_one(source_id: str) -> dict[str, Any]:
     from bankrotai.services.source_resilience import probe_source_endpoint
 
     reachability = probe_source_endpoint(source_id, timeout_seconds=5.0)
+    if (source_id == "ausib.ru" and not reachability.get("success")
+            and (reachability.get("classification") or {}).get("category") in {"read_timeout", "dns"}):
+        time.sleep(1)
+        reachability = probe_source_endpoint(source_id, timeout_seconds=10.0)
     if not bool(reachability.get("success")):
         return reachability
     if source_id == "m-ets.ru":
         return _probe_mets()
     if source_id == "cdtrf.ru":
-        return _probe_cdtrf()
+        try:
+            return _probe_cdtrf()
+        except requests.ConnectionError as exc:
+            from bankrotai.services.source_resilience import classify_source_error
+            if classify_source_error(exc).category != "dns":
+                raise
+            time.sleep(1)
+            return _probe_cdtrf()
     if source_id == "nistp.ru":
         return _probe_nistp()
     return reachability
