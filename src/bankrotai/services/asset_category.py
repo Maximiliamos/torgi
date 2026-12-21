@@ -15,6 +15,11 @@ _PROPERTY_NOUN = re.compile(
     r"участ(?:ок|ка|ку|ком|ке|ки|ков|ками|ках)|гараж\w*|коттедж\w*|комнат\w*|"
     r"машино[- ]?мест\w*|жилой\s+дом|дом\s+жилой)\b", re.IGNORECASE,
 )
+# A cooperative's name can contain a vehicle noun before the actual garage.
+_GSK_GARAGE = re.compile(
+    r"^\s*гск\s+(?:«[^»\n]{1,80}»|\"[^\"\n]{1,80}\"|[\w-]+)(?:\s*№?\s*\d+)?(?:\s*[,;:–—-]\s*|\s+)"
+    r"(?:гараж(?:и|а)?|гаражн\w*\s+бокс\w*)\b", re.IGNORECASE,
+)
 _EQUIPMENT = re.compile(
     r"^\s*(?:комплект\s+)?(?:оборудовани(?:е|я|ю|ем|и)|станок|станки|"
     r"экскаватор\w*|погрузчик\w*|трактор\w*|бульдозер\w*|оргтехник\w*|мебель)\b",
@@ -87,6 +92,8 @@ def explicit_nonproperty_category(title: str) -> str | None:
     property_noun = _PROPERTY_NOUN.search(title)
     if industrial_line and (property_noun is None or industrial_line.start() < property_noun.start()):
         return "equipment"
+    if _GSK_GARAGE.match(title):
+        return None
     vehicle = _VEHICLE.search(title) or _BRAND.search(title)
     if vehicle and (property_noun is None or vehicle.start() < property_noun.start()):
         return "car"

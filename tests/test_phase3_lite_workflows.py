@@ -126,10 +126,10 @@ def test_phase3_workflows_schedule_health_and_restore_drills_with_deduplicated_a
     assert "python -c 'import json,sys; print(len(json.load(sys.stdin).get(\"Contents\", [])))'" in s3_gc
 
 
-def test_backup_policy_uses_c_storage_three_verified_generations_and_safe_migration() -> None:
+def test_backup_policy_uses_c_storage_three_verified_generations_and_safe_cleanup() -> None:
     backup_script = BACKUP.read_text(encoding="utf-8")
     workflow = BACKUP_WORKFLOW.read_text(encoding="utf-8")
-    migration = (ROOT / "scripts" / "migrate-backups-to-d.ps1").read_text(encoding="utf-8")
+    assert not (ROOT / "scripts" / "migrate-backups-to-d.ps1").exists()
 
     assert "Destination = 'C:\\BankrotAI\\storage\\dr-backups'" in backup_script
     assert "RetainCount = 3" in backup_script
@@ -137,10 +137,10 @@ def test_backup_policy_uses_c_storage_three_verified_generations_and_safe_migrat
     assert "Retention skipped because the new backup has not passed isolated restore verification." in backup_script
     assert "restoreStatus -ne 'passed'" in backup_script
     assert "Remove legacy backup roots after verifying the storage copy" in workflow
-    assert "-RetainCount 3" in migration
-    assert "D: backup SHA-256 mismatch" in migration
+    assert "latest storage backup is not restore-verified" in workflow
+    assert "latest storage backup checksum mismatch" in workflow
     assert "docker volume prune" not in workflow
-    assert "docker volume prune" not in migration
+    assert "docker volume prune" not in backup_script
 
 
 def test_backup_retention_counts_only_restore_verified_pairs() -> None:
