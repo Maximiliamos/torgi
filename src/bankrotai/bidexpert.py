@@ -256,7 +256,8 @@ class BidExpertClient:
             # A local lot number in the subject can precede the site's card ID.
             # Require both an independently embedded URL and the fetched URL.
             pages = soup.select('input[name="page"]')
-            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,4}", numbers[0])
+            if (len(numbers) != 2 or not re.fullmatch(r"[1-9]\d{0,5}", numbers[0])
+                    or (len(numbers[0]) == 6 and len(lot_id) <= 6)
                     or not re.search(rf",\s*лот\s*№\s*{lot_id}\s*$", page_title, re.I)
                     or len(pages) != 1 or pages[0].get("type") != "hidden"
                     or pages[0].get("value") != endpoint
@@ -315,7 +316,10 @@ class BidExpertClient:
         price = _positive_amount(price_text)
         price_state = "positive" if price else (
             "zero" if re.fullmatch(r"0+(?:[,.]0{1,2})?\s*(?:₽|руб[.]?)?", price_text or "", re.I)
-            else "invalid" if price_text else "absent_or_conflicting"
+            else "invalid" if price_text else "absent_or_conflicting" if any(
+                node.get_text(" ", strip=True).casefold().rstrip(":") == "начальная цена"
+                for node in card.select(".bid-card-content-item > .title")
+            ) else "absent"
         )
         source_status = self._detail_field(card, "Статус") or ""
         schedules = (

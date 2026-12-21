@@ -385,3 +385,20 @@ def test_extension_preserves_explicit_manual_and_other_source_limits():
         service = MapAuctionDateRefresh(sessions(), **options)
         result = SimpleNamespace(source_system=source, items_failed=0)
         assert list(_wave(service, range(1200), result)) == list(range(expected))
+
+
+def test_verified_fractional_interest_does_not_return_as_whole_property():
+    lot = exact(title="1/5 доля в праве общей долевой собственности на жилое помещение")
+    factory = sessions()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    assert wave(factory, lot)["bidexpert_card_facts"]["source_sale_eligibility"] == 1
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    with factory() as db:
+        source = db.scalar(select(SourceLot))
+        assert source.raw_data["source_sale_eligibility"] is False
+        assert source.raw_data["source_sale_eligibility_evidence"]["reason"] == "bidexpert_exact_share"
+        assert not source.is_archived

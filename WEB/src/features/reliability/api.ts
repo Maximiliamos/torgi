@@ -172,7 +172,7 @@ export const fetchReliabilitySources = () =>
   requestJson<ReliabilitySourcesResponse>("/api/reliability/sources");
 
 export type SaleCounts = Record<"active" | "start_missing" | "end_missing" | "auction_missing" |
-  "unknown_no_clock" | "offer" | "geo_missing" | "input_missing" | "inverted" | "price_missing" |
+  "unknown_no_clock" | "offer" | "geo_missing" | "input_missing" | "inverted" | "price_missing" | "notice_zero" | "price_unchecked" |
   "address_missing" | "date_conflict" | "date_unobserved" | "cadastre_missing" | "geo_no_match" | "geo_validation" | "geo_network" | "geo_terminal" | "geo_pending", number>;
 export type SalesSnapshot = {
   as_of: string | null;

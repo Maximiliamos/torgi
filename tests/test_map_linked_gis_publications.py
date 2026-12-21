@@ -186,3 +186,44 @@ def test_date_worker_saves_navigation_without_grouping_receipt_and_exact_detail_
     apply_dates(session, source_id=row.id, detail=_bid(anchor_in_card=False),
                 fetched_at=checked + timedelta(seconds=1))
     assert build_map_lot_detail(session, mirror.id)["gis_torgi_url"] is None
+
+
+@pytest.mark.parametrize("transaction,deadline,expected", [
+    ("sale", "07:00", True), ("lease", "07:00", False), ("sale", "07:01", False),
+])
+def test_bidexpert_zero_only_uses_exact_matching_official_sale(session, transaction, deadline, expected):
+    from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
+
+    detail = replace(_bid(deadline=deadline), auction_status="active")
+    detail.raw_data["initial_price_state"] = "zero"
+    mirror = persist_lot(session, detail, isolate_source=True)
+    gis = _gis()
+    gis.raw_data["raw"]["typeTransaction"] = transaction
+    _persist(session, gis)
+    session.flush()
+    row = session.query(SourceLot).filter_by(processed_lot_id=mirror.id).one()
+    changes = apply_bidexpert_card_facts(session, source_id=row.id, detail=detail,
+                                         fetched_at=datetime.now(timezone.utc), run_id="review")
+    assert ("start_price" in changes) == expected
+    if expected:
+        assert row.start_price == mirror.start_price == Decimal("800605")
+        assert row.raw_data["verified_source_fields"]["start_price"]["official_field"] == "priceMin"
+
+
+def test_verified_detail_clock_for_price_only_cannot_mask_another_official_lot(session):
+    from bankrotai.services.bidexpert_gis_evidence import _gis_schedule
+
+    peer = _persist(session, _gis())
+    row = session.query(SourceLot).filter_by(processed_lot_id=peer.id).one()
+    raw = row.raw_data
+    del raw["raw"]["auctionStartDate"]
+    shared = dict(source_system=row.source_system, external_id=row.external_id, source_url=row.source_url,
+                  sha256="f" * 64, checked_at_utc="2026-12-20T08:00:00+00:00")
+    raw["map_auction_dates_refresh"] = dict(shared, status="completed", source_lot_id=row.id,
+        processed_lot_id=peer.id, detail_url=row.source_url, observed_fields=["auction_at"])
+    proof = dict(shared, evidence_kind="parsed_exact_source_dates", value=row.auction_at.isoformat())
+    raw["verified_source_fields"] = {"auction_at": proof}
+    assert _gis_schedule(row) is None
+    assert _gis_schedule(row, for_price=True)["auction_at"] == row.auction_at
+    proof["external_id"] = "torgi_gov:22000149210000004629_2"
+    assert _gis_schedule(row, for_price=True) is None

@@ -133,3 +133,67 @@ def test_deferred_check_is_not_a_provider_failure():
     assert _source_status(state, paused=True) == "paused"
     state.last_error = "Invalid lot status"
     assert _source_status(state) == "failed"
+
+
+def test_previous_run_not_presented_as_live_failure():
+    from datetime import timedelta
+
+    with sessions()() as session:
+        now = utc_now()
+        session.add(LotSyncRun(id="old", trigger_type="manual_full", status="failed",
+                               created_at=now - timedelta(hours=4)))
+        session.flush()
+        session.add(LotSyncSourceRun(sync_run_id="old", source_system="bidexpert.ru",
+                                     status="failed", items_seen=900))
+        session.add(LotSyncRun(id="new", trigger_type="scheduled_incr", status="running",
+                               created_at=now, checkpoint_json={"preflight": {
+                                   "required_sources": ["bidexpert.ru", "m-ets.ru"],
+                                   "failed_sources": ["m-ets.ru"]}}))
+        session.flush()
+        rows = {r["source"]: r for r in sales_quality(session)["items"]}
+        assert rows["bidexpert.ru"]["status"] == "queued"
+        assert rows["bidexpert.ru"]["seen"] is None
+        assert rows["bidexpert.ru"]["run_at"] == now
+        assert rows["m-ets.ru"]["status"] == "preflight_failed"
+
+
+def test_sales_snapshot_survives_restart_and_failed_refresh(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import bankrotai.services.sales_quality as sales
+
+    data = {"as_of": utc_now().isoformat(), "completed": sales.time.time(),
+            "counts": sales.count_sales([])}
+    data["counts"]["bidexpert.ru"]["active"] = 432
+    cache = SimpleNamespace(get=lambda key: json.dumps(data))
+    monkeypatch.setattr(sales, "_store", lambda: (cache, "test"))
+    for name in ("_snapshot", "_refreshing", "_failed", "_next_refresh"):
+        monkeypatch.setattr(sales, name, None)
+    monkeypatch.setattr(sales, "SessionLocal", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    sales._refresh()
+    assert sales._snapshot == data and not sales._failed
+    data["completed"] -= 600
+    sales._refresh()
+    assert sales._failed and sales._snapshot["counts"]["bidexpert.ru"]["active"] == 432
+    assert sales._snapshot["as_of"] == data["as_of"]
+    del data["counts"]["bidexpert.ru"]
+    assert sales._cached_snapshot(cache, "test") is None
+
+
+def test_bidexpert_notice_zero_remains_in_total_but_is_not_an_unchecked_price():
+    with sessions()() as session:
+        persist_lot(session, make_lot("bidexpert:123", "bidexpert.ru"))
+        session.flush()
+        source = session.scalar(select(SourceLot))
+        session.scalar(select(ProcessedLot)).start_price = None
+        source.start_price = None
+        source.auction_type = "Сообщение о предоставлении (реализации)"
+        receipt = {"source_system": source.source_system, "external_id": source.external_id,
+                   "outcome": "completed", "initial_price_state": "zero"}
+        for verified in (False, True):
+            source.raw_data = {"map_auction_dates_refresh": {**receipt, "bidexpert_facts_checked": verified}}
+            session.flush()
+            counts = next(i["counts"] for i in sales_quality(session)["items"] if i["source"] == "bidexpert.ru")
+            assert counts["price_missing"] == 1
+            assert counts["notice_zero"] == int(verified)
+            assert counts["price_unchecked"] == int(not verified)

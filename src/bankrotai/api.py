@@ -132,11 +132,11 @@ from bankrotai.auth import (
     verify_session_token,
 )
 from bankrotai import __version__
-
+from bankrotai.services.sales_quality import sales_lifespan
 logger = get_logger(__name__)
 settings = get_settings()
 
-app = FastAPI(title="BankrotAI API")
+app = FastAPI(title="BankrotAI API", lifespan=sales_lifespan)
 _rate_limit_hits: dict[str, list[float]] = {}
 _map_response_cache: dict[tuple, tuple[float, bytes, str]] = {}
 _map_statistics_cache: dict[tuple, tuple[float, dict]] = {}
