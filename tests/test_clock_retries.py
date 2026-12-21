@@ -92,3 +92,16 @@ def test_complete_rad_table_requires_contiguous_offsets(monkeypatch):
                                   session=SimpleNamespace(post=post))
     assert parse(last)["application_deadline"] == datetime(2027, 1, 18, 14)
     assert "application_deadline" not in parse(last.replace('ri="1"', 'ri="0"'))
+
+
+def test_open_competition_reads_bidding_start_only():
+    form = "Открытый конкурс с открытой формой представления предложений о цене"
+    html = card(auction=None, sale_form=form)
+    item = '<div class="lot-info-item"><div class="title">{}</div><div class="value">23.11.2026 {}</div></div>'
+    result = item.format("Дата и время подведения результатов торгов", "12:00")
+    bid = item.format("Начало подачи предложений о цене имущества", "11:00")
+    def read(extra):
+        return parse_mets_lot(html.replace('info-type_3">', 'info-type_3">' + extra), "https://m-ets.ru/215028-134")
+    assert read(result + bid).auction_at == datetime(2026, 11, 23, 11)
+    assert read(result).auction_at is None
+    assert read(bid + bid.replace("11:00", "12:00")).auction_at is None

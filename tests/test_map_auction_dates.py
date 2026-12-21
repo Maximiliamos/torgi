@@ -950,8 +950,6 @@ def test_exact_bidexpert_minimum_price_form_suppresses_legacy_auction_clock():
 
 
 def test_zero_date_lane_does_not_starve_partial_or_closure_checks():
-    from bankrotai.services.map_auction_dates import MAX_AGE
-
     factory = sessions()
     mapped(factory, count=9)
     now = datetime.now(timezone.utc)
@@ -964,7 +962,7 @@ def test_zero_date_lane_does_not_starve_partial_or_closure_checks():
             row.application_deadline = datetime(2026, 12, 30, 12)
             row.auction_at = datetime(2026, 12, 31, 12)
         rows[4].raw_data = {RECEIPT: {
-            "version": 1, "checked_at_utc": (now - MAX_AGE / 2).isoformat(),
+            "version": 1, "checked_at_utc": (now - timedelta(minutes=30)).isoformat(),
             "source_system": rows[4].source_system, "external_id": rows[4].external_id,
         }}
         session.commit()
@@ -972,6 +970,9 @@ def test_zero_date_lane_does_not_starve_partial_or_closure_checks():
         assert got[:4] == [rows[i].id for i in (5, 6, 0, 7)]
         assert set(got) == {row.id for idx, row in enumerate(rows) if idx != 4}
         assert len(got) == len(set(got)) == 8
+        # Legacy receipts without outcome throttle immediate repeats only.
+        assert rows[4].id in candidates(session, None, "bidexpert.ru", now=now + timedelta(minutes=30),
+                                        include_complete=True, prioritize_zero=True)
 
 
 def test_individual_unavailable_cards_do_not_stop_the_source_or_archive_rows():

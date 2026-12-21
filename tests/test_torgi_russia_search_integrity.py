@@ -446,6 +446,11 @@ def test_exact_property_region_conflict_is_quarantined_without_shallow_write(mon
     lot, = TorgiRussiaClient.parse_search_payload({"data": [row]})
     connector = TorgiRussiaConnector()
     monkeypatch.setattr(connector.client, "fetch_lot_page", lambda _: (html_with_detail_lot(row), lot.lot_url))
+    row["stages"] = {"begin_bid_time": "2026-10-19 10:00:00", "end_bid_time": "2026-11-24 10:00:00"}
+    schedule = asyncio.run(connector.enrich_schedule(lot))
+    assert schedule.application_deadline.isoformat() == "2026-11-24T10:00:00"
+    assert not schedule.address and not schedule.cadastral_number and not schedule.description
+    assert not schedule.raw_data["cadastral_numbers"] and not schedule.raw_data["address"]
     with pytest.raises(ValueError, match="torgi_russia_exact_property_region_conflict") as caught:
         asyncio.run(connector.enrich_lot(lot))
     result = SourceSyncResult(source_system="torgi-russia.ru")
