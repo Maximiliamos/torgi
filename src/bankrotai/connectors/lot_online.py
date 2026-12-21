@@ -268,6 +268,9 @@ class LotOnlineClient:
                 or final_id is not None and final_id != expected):
             raise LotOnlineClientError("ЛОТ-ОНЛАЙН: requested detail identity mismatch")
         document = BeautifulSoup(content, "lxml")
+        from bankrotai.connectors.lot_online_dates import embedded_timeline, primary_lot_url, rad_no_separate_auction
+        from bankrotai.connectors.rad_sales import sales_reference
+        rendered = embedded_timeline(document)
         for element in document(["script", "style", "noscript"]):
             element.decompose()
         visible_text = self._detail_text(document)
@@ -386,6 +389,15 @@ class LotOnlineClient:
             for parsed in (clocks(value),)
             for time in (parsed if len(parsed) <= 1 else catalogue_interval_clocks(value)[:1])
         }
+        primary_url = primary_lot_url(soup)
+        if rendered and primary_url and rendered[0] == primary_url.split("lotId=")[-1]:
+            timeline = rendered[1]
+            if interval := timeline.get("прием заявок"):
+                starts.add(interval[0])
+                deadlines.add(interval[1])
+            if interval := timeline.get("время проведения"):
+                auctions.add(interval[0])
+
         def date_field(values: set[datetime], fallback: datetime | None) -> datetime | None:
             return merge_date(unique_clock(values), fallback) if len(values) <= 1 else None
 
@@ -406,9 +418,6 @@ class LotOnlineClient:
         # Prefer the lot's own description and product title, both scoped to
         # the exact opened asset, before any generic labelled fallback.
         title_text = self._detail_text(title_node)
-        from bankrotai.connectors.lot_online_dates import primary_lot_url, rad_no_separate_auction
-        from bankrotai.connectors.rad_sales import sales_reference
-        primary_url = primary_lot_url(soup)
         address = self._compact_property_address(
             extract_address(description)
             or extract_address(title_text)

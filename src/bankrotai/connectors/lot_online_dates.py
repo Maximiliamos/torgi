@@ -134,6 +134,36 @@ def primary_lot_url(own_product_form) -> str | None:
     return next(iter(links)) if len(links) == 1 else None
 
 
+def embedded_timeline(document):
+    """The rendered catalogue embeds another portal outside the product form."""
+    roots = document.select("#lotAjax")
+    if len(roots) != 1:
+        return None
+    root = roots[0]
+    ids = {identity for script in root.select("script:not([src])")
+           for identity in re.findall(r"(?m)^\s*options\.lot_id\s*=\s*(\d+)\s*;", script.get_text())}
+    blocks = root.select("#lot_activity_block")
+    if len(ids) != 1 or len(blocks) != 1:
+        return None
+    result = {}
+    for group in blocks[0].select(".auction_request.dates"):
+        label = group.select_one(".ty-control-group__label")
+        item = group.select_one(".ty-control-group__item")
+        if not label or not item:
+            continue
+        key = label.get_text(" ", strip=True).casefold().replace("ё", "е")
+        if key not in {"прием заявок", "время проведения"}:
+            continue
+        text = item.get_text(" ", strip=True)
+        if key in result or not re.search(r"\((?:MCK|МСК|MSK)\)\s*-?\s*$", text, re.I):
+            return None
+        dates = catalogue_interval_clocks(text)
+        if not dates or dates[0] >= dates[1]:
+            return None
+        result[key] = dates
+    return next(iter(ids)), result
+
+
 def parse_primary_dates(content: bytes, url: str) -> dict:
     checked = checked_primary_url(url)
     if checked is None:

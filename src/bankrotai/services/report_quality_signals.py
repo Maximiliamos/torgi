@@ -21,7 +21,7 @@ _NON_ADDRESS = re.compile(
     r"собственник\s*:|контактный\s+телефон\s*:)",
     re.I,
 )
-_NO_SEPARATE_AUCTION = frozenset({"public_offer", "minimum_price", "sealed_bids", "notice"})
+_NO_SEPARATE_AUCTION = frozenset({"public_offer", "minimum_price", "sealed_bids", "notice", "competition", "own_price"})
 _GIS_NATIVE = re.compile(r"[0-9]{20}_[1-9][0-9]{0,5}")
 
 

@@ -104,6 +104,20 @@ def _official_moscow_time(raw: object):
 
 
 
+def round_auction_time(detail, now):
+    """Use only the selected lot's Dutch auction schedule, including its last historical round."""
+    explicit = _official_moscow_time(detail.get("auction_start"))
+    if explicit or detail.get("trade_type") != "Публичный голландский аукцион":
+        return explicit
+    rounds: list[datetime] = []
+    for period in detail.get("price_periods") or []:
+        start, end, clock = (_official_moscow_time(period.get(k)) for k in ("start", "end", "auction_time"))
+        if not start or not end or not clock or not start <= end <= clock or (rounds and start <= rounds[-1]):
+            return None
+        rounds.append(clock)
+    return next((clock for clock in rounds if clock >= now), rounds[-1] if rounds else None)
+
+
 def fetch_verified_cdtrf_lot(trade_id: str, lot_id: str,
                              *, session: requests.Session | None = None) -> NormalizedLot:
     if not ID.fullmatch(trade_id) or not ID.fullmatch(lot_id):
@@ -190,7 +204,7 @@ def fetch_verified_cdtrf_lot(trade_id: str, lot_id: str,
         procedure_number=trade_id, platform_name="ЦДТ",
         application_start_at=_official_moscow_time(detail.get("application_start")),
         application_deadline=_official_moscow_time(detail.get("application_end")),
-        auction_at=_official_moscow_time(detail.get("auction_start")),
+        auction_at=round_auction_time(detail, datetime.now(ZoneInfo("Europe/Moscow"))),
         auction_timezone="Europe/Moscow",
         auction_type=detail.get("trade_type") or None,
         efresb_message_number=str(detail["efrsb_message_id"]) if detail.get("efrsb_message_id") else None,
