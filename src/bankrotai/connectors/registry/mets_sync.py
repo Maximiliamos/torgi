@@ -440,7 +440,8 @@ class MetsSourceCrawler:
                     return None, "property_evidence_missing"
             except requests.RequestException as exc:
                 raise MetsCatalogueScanError(
-                    "M-ETS detail network failure; no source reconciliation"
+                    "M-ETS detail network failure; no source reconciliation; "
+                    f"error={type(exc).__name__}; http={getattr(exc.response, 'status_code', None)}"
                 ) from exc
             except MetsEvidenceError as exc:
                 message = str(exc).casefold()

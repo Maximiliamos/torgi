@@ -586,6 +586,12 @@ class ZakazRfReadonlyClient:
         return response
 
     def _read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        if getattr(self, "acceptance_only", False) and url.split("?")[0].rstrip("/") == CATALOGUE_URL.rstrip("/"):
+            from bankrotai.connectors.etp_sources.acceptance import asp_catalogue
+            return asp_catalogue(self, method, url, kwargs)
+        return self._plain_read(method, url, **kwargs)
+
+    def _plain_read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         response = request_with_retries(
             self.session,
             method,

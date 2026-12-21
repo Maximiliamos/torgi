@@ -95,6 +95,8 @@ def _error_text(error: BaseException | str | None) -> str:
 
 
 def _http_status(message: str) -> int | None:
+    # urllib3 prints port=443 even when DNS failed before an HTTP exchange.
+    message = re.sub(r"\bport\s*=\s*\d+\b", "", message, flags=re.I)
     match = re.search(r"(?<!\d)([45]\d{2})(?!\d)", message)
     return int(match.group(1)) if match else None
 
@@ -186,6 +188,8 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         marker in message
         for marker in (
             "name or service not known",
+            "nameresolutionerror",
+            "no address associated with hostname",
             "temporary failure in name resolution",
             "nodename nor servname",
             "getaddrinfo",

@@ -344,6 +344,17 @@ def classify_property(value: str) -> str | None:
             return preferred
     return None
 
+def lot_cadastres(value: str) -> list[str]:
+    # The page also lists other assets. Only consume the numbered lot's fields.
+    parts = re.split(r"Информация\s+о\s+лоте\s+№\s*\d+", value, flags=re.I)
+    if len(parts) != 2:
+        return []
+    body = re.search(r"Сведения об имуществе должника[^:]{0,150}:\s*(.*?)\s+Классификатор ЕФРСБ",
+                     parts[1], re.I)
+    fields = [parse_title(value) or "", body[1] if body else ""]
+    return sorted({cad for field in fields for cad in _CADASTRAL_RE.findall(field)})
+
+
 def parse_property_fields(value: str) -> EtpuPropertyFields:
     section = lot_section(value)
     cadastral = _CADASTRAL_RE.search(section)
@@ -450,6 +461,7 @@ def parse_detail(html: str | bytes, *, detail_url: str, external_id: str | None 
             "detail_initial_price_verified": prices[0] is not None,
             "detail_current_price_verified": prices[1] is not None,
             "price_contract": "etpu_labelled_rub_fields",
+            "lot_cadastres": lot_cadastres(text_value),
             "source_status_text": source_status,
             "trade_id": procedure_id,
             "lot_id": external_id.rsplit("-", 1)[-1],
@@ -717,7 +729,7 @@ def _successful_search_form_data(form: Tag) -> dict[str, str]:
     return data
 
 def _status_select(form: Tag) -> Tag:
-    node = form.find("select", attrs={"name": STATUS_FILTER_FIELD})
+    node = form.find("select", attrs={"name": re.compile("^" + re.escape(STATUS_FILTER_FIELD) + "$", re.I)})
     if not isinstance(node, Tag):
         raise EtpuSchemaError("etpu.ru: official status filter disappeared")
     return node
@@ -763,7 +775,7 @@ def build_filter_request(
         raise EtpuSchemaError("etpu.ru: official search form is no longer POST")
     _verify_status_option(form, status_filter)
     data = _successful_search_form_data(form)
-    data[STATUS_FILTER_FIELD] = status_filter.value
+    data[str(_status_select(form)["name"])] = status_filter.value
     data[SEARCH_BUTTON_FIELD] = "Искать торги"
     action = urljoin(current_url or LISTING_URL, str(form.get("action") or ""))
     return EtpuPostbackRequest(action=_safe_url(action), data=data)

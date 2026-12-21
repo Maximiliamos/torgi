@@ -467,9 +467,9 @@ def parse_listing_html(profile: EtpSourceProfile, html: str | bytes, *, page: in
         current_price = _current_money(context)
         if current_price is None:
             current_price = table_current
-        # RUSSIA OnLine repeats historic amounts in lot descriptions even
-        # after a new sale round. Only compare named columns to exact detail.
         if profile.source_id == "rus-on.ru":
+            # The description can quote a previous sale's initial amount.
+            # Only compare named price columns with the individual detail.
             price, current_price = table_initial, table_current
         # Sistematorg's table lists *trades*, not individual property lots.
         # A row with several distinct lot links is equally unsafe: row-level
@@ -724,9 +724,13 @@ class HtmlEtpConnector(AuctionConnector):
         return response
 
     def _read_request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
-        response = request_with_retries(
-            self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs
-        )
+        from bankrotai.connectors.etp_sources.acceptance import asp_catalogue
+        if getattr(self, "acceptance_only", False) and url.split("?")[0].rstrip("/") == self.profile.listing_url.rstrip("/"):
+            return asp_catalogue(self, method, url, kwargs)
+        return self._plain_read(method, url, **kwargs)
+
+    def _plain_read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        response = request_with_retries(self.session, method, url, delays=self.RETRY_DELAYS_SECONDS, **kwargs)
         return self._check_response(response)
 
     def _request(self, page: int) -> requests.Response:
@@ -763,6 +767,9 @@ class HtmlEtpConnector(AuctionConnector):
         supports_form = bool(self.profile.form_page_field or self.profile.postback_pagination)
         if page > 1 and not self.profile.supports_get_pagination and not supports_form:
             raise SourceAccessError(f"{self.source_id}: pagination requires a provider-specific browser/form contract")
+        if self.source_id == "rus-on.ru" and getattr(self, "acceptance_only", False):
+            from bankrotai.connectors.etp_sources.acceptance import filtered_get
+            return filtered_get(self, self.profile.listing_url, page)
         if page <= 1 or self.profile.supports_get_pagination:
             page_url = _safe_provider_url(self.profile, _page_url(self.profile, page))
             response = self._read_request(
