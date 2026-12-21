@@ -47,7 +47,7 @@ def listed(lot):
                    start_price=None, detail_level="search", raw_data={"source_category": "realty"})
 
 
-def wave(factory, lot, *, scheduled=True):
+def wave(factory, lot, *, scheduled=True, refresh_card_facts=False):
     class Detail:
         capabilities = frozenset({"detail"})
         async def fetch_lot(self, external):
@@ -56,7 +56,8 @@ def wave(factory, lot, *, scheduled=True):
 
     from bankrotai.services.map_auction_dates import date_refresh_specs
     service = MapAuctionDateRefresh(factory, connector_factory=lambda _: Detail(), interval=0,
-                                    include_unmapped=True, refresh_closures=True, scheduled=scheduled)
+                                    include_unmapped=True, refresh_closures=True, scheduled=scheduled,
+                                    refresh_card_facts=refresh_card_facts)
     service._access_error = lambda *_: None
     run = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
     result = asyncio.run(service.run(run, date_refresh_specs(factory, include_unmapped=True)))
@@ -87,6 +88,8 @@ def test_scheduled_exact_card_facts_survive_sparse_catalogue_and_are_visible_to_
         persist_lot(db, listed(lot))
         db.commit()
     assert wave(manual, lot, scheduled=False)["bidexpert_card_facts"] == {}
+    with manual() as db:
+        assert db.scalar(select(SourceLot)).raw_data["map_auction_dates_refresh"]["bidexpert_facts_checked"] is False
     result = wave(factory, lot)
     assert result["bidexpert_card_facts"] == {"start_price": 1, "bidexpert_gallery_v1": 1}
     with factory() as db:
@@ -402,3 +405,17 @@ def test_verified_fractional_interest_does_not_return_as_whole_property():
         assert source.raw_data["source_sale_eligibility"] is False
         assert source.raw_data["source_sale_eligibility_evidence"]["reason"] == "bidexpert_exact_share"
         assert not source.is_archived
+
+
+def test_dispatch_continuation_applies_verified_price_without_scheduled_budget():
+    factory = sessions()
+    lot = exact()
+    with factory() as db:
+        persist_lot(db, listed(lot))
+        db.commit()
+    result = wave(factory, lot, scheduled=False, refresh_card_facts=True)
+    assert result["bidexpert_card_facts"]["start_price"] == 1
+    with factory() as db:
+        source = db.scalar(select(SourceLot))
+        assert source.start_price == db.scalar(select(ProcessedLot)).start_price == lot.start_price
+        assert source.raw_data["map_auction_dates_refresh"]["bidexpert_facts_checked"] is True

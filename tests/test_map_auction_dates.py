@@ -1076,6 +1076,12 @@ def test_bidexpert_missing_price_and_dates_gets_one_early_review(monkeypatch):
         for row in rows[1:]:
             row.application_start_at = row.application_deadline = row.auction_at = None
         rows[-1].start_price = rows[-2].start_price = None
+        # A legacy date-only wave saw a price but never applied card facts.
+        rows[-1].raw_data = {RECEIPT: {
+            "version": 1, "checked_at_utc": (now - timedelta(hours=13)).isoformat(),
+            "source_system": rows[-1].source_system, "external_id": rows[-1].external_id,
+            "bidexpert_facts_checked": True, "initial_price_observed": True,
+        }}
         rows[-2].raw_data = {RECEIPT: {
             "version": 1, "checked_at_utc": now.isoformat(),
             "source_system": rows[-2].source_system, "external_id": rows[-2].external_id,

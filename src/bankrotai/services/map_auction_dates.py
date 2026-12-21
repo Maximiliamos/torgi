@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import func, select, text
 
+from bankrotai.services.auction_review_queue import interleave_reviews
 from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
@@ -209,22 +210,6 @@ def _review_priority(item, now, latest_catalogue) -> int | None:
     return None
 
 
-def _interleave_reviews(ordinary: list[int], priority: list[tuple[datetime, int, int]]) -> list[int]:
-    """Reserve every fourth slot for suspicious cards without starving ordinary gaps."""
-    if not priority:
-        return ordinary
-    reviews = deque(entry[-1] for entry in sorted(priority))
-    special = set(reviews)
-    regular = deque(row_id for row_id in ordinary if row_id not in special)
-    result: list[int] = []
-    while reviews or regular:
-        if reviews:
-            result.append(reviews.popleft())
-        for _ in range(min(3, len(regular))):
-            result.append(regular.popleft())
-    return result
-
-
 def candidates(session, published_ids: list[int] | None, source: str, *, now=None,
                include_complete=False, prioritize_zero=False, prioritize_review=False) -> list[int]:
     if published_ids == []:
@@ -262,7 +247,9 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         core_missing = needs_date_refresh(item)
         start_missing = source_auction_date(item, "application_start_at") is None
         if (prioritize_review and source == "bidexpert.ru" and not row.start_price
-                and not (exact_receipt and receipt.get("bidexpert_facts_checked"))):
+                and (not exact_receipt or not receipt.get("bidexpert_facts_checked")
+                     or (receipt.get("initial_price_observed") is True
+                         and not receipt.get("bidexpert_facts_attempted_v1")))):
             # One verified card read can repair both price and schedule.
             rank = -3 if core_missing or start_missing else -2
             priority.append((datetime.min.replace(tzinfo=timezone.utc), rank, row.id))
@@ -309,17 +296,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                     scheduled.append(lane.popleft())
             if closures:
                 scheduled.append(closures.popleft())
-        return _interleave_reviews(scheduled, priority)
+        return interleave_reviews(scheduled, priority)
     if not include_complete or not complete:
-        return _interleave_reviews([entry[2] for entry in ordered], priority)
+        return interleave_reviews([entry[2] for entry in ordered], priority)
     if not gaps:
-        return _interleave_reviews([entry[2] for entry in complete], priority)
+        return interleave_reviews([entry[2] for entry in complete], priority)
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
         if i < len(complete):
             output.append(complete[i][2])
-    return _interleave_reviews(output, priority)
+    return interleave_reviews(output, priority)
 
 
 def catalogue_on_hold(session) -> bool:
@@ -552,7 +539,8 @@ async def fetch_dates(
     return lot
 
 
-def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: datetime, run_id: str | None = None) -> dict:
+def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: datetime, run_id: str | None = None,
+                check_card_facts: bool = False) -> dict:
     row = session.scalar(select(SourceLot).where(SourceLot.id == source_id).with_for_update())
     if row is None or (row.source_system, row.external_id) != (detail.source_system, detail.external_id):
         raise ValueError("Auction date target identity changed")
@@ -666,7 +654,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "property_fields_observed": [field for field, present in (
             ("address", property_address), ("cadastral_number", bool(property_numbers)),
         ) if present],
-        **({"bidexpert_facts_checked": True, "gallery_observed": bool(detail.raw_data.get("bidexpert_gallery_v1")),
+        **({"bidexpert_facts_checked": check_card_facts, "bidexpert_facts_attempted_v1": check_card_facts,
+            "gallery_observed": bool(detail.raw_data.get("bidexpert_gallery_v1")),
             "initial_price_state": detail.raw_data.get("initial_price_state"),
             "initial_price_observed": detail.start_price is not None}
            if row.source_system == "bidexpert.ru" and (detail.raw_data or {}).get("source") == "bidexpert_detail_html" else {}),
@@ -698,7 +687,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
 
     def __init__(self, session_factory, *, limit_per_source=None, interval=1.0, max_seconds=1200,
                  include_unmapped=False, refresh_closures=False, refresh_geo_inputs=False,
-                 exact_torgi_russia_ids=None, scheduled=False, **kwargs):
+                 exact_torgi_russia_ids=None, scheduled=False, refresh_card_facts=False, **kwargs):
+        self.refresh_card_facts = scheduled or refresh_card_facts
         self.scheduled = scheduled
         super().__init__(session_factory, **kwargs)
         self.adaptive_budget = scheduled and limit_per_source is None
@@ -850,8 +840,11 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 geo_updated = 0
                 geo_fields: dict[str, int] = {}
                 with self.session_factory() as session:
-                    changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
-                    if self.scheduled and self.refresh_closures and row.source_system == "bidexpert.ru":
+                    check_facts = bool(self.refresh_card_facts and self.refresh_closures
+                                       and row.source_system == "bidexpert.ru")
+                    changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at,
+                                          run_id=run_id, check_card_facts=check_facts)
+                    if check_facts:
                         from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
                         card_facts = apply_bidexpert_card_facts(
                             session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
