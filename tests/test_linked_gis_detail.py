@@ -15,6 +15,40 @@ from test_gis_batch_persistence import make_lot, sessions
 from test_linked_timing import card, URL, END, NOW
 
 
+@pytest.mark.parametrize("stage", ["FAILED", "DETERMINING_WINNER", "SUCCEED"])
+def test_historical_window_requires_exact_asset_and_consistent_clocks(stage):
+    from datetime import timedelta
+    from bankrotai.services.linked_gis_detail import publication
+    from bankrotai.services.linked_timing import linked_observation, evidence, target
+
+    row = card()
+    row.raw_data.update(gis_torgi_url=URL, trade_form=None)
+    row.cadastral_number = "43:09:310103:227"
+    row.start_price = 196100
+    identity = "torgi_gov:24000004800000000048_1"
+    other = make_lot(identity)
+    other.lot_url = URL
+    other.start_price = 196100.0
+    other.cadastral_number = row.cadastral_number
+    other.application_start_at = END - timedelta(days=10)
+    other.application_deadline = END
+    other.auction_at = END + timedelta(days=1)
+    clocks = {k: getattr(other, k).isoformat() for k in ("application_start_at", "application_deadline", "auction_at")}
+    other.raw_data = {"source": "torgi_gov_detail_json", "raw": {"lotStatus": stage},
+                      "gis_exact_timing_v1": dict(source_system="torgi.gov.ru", external_id=identity,
+                                                  kind="auction", conflicts=[], fields=clocks)}
+    original = publication(other, NOW)
+    assert not original.is_active
+    assert save(row, target(row), original, NOW)
+    assert source_auction_date(row, "application_start_at") == other.application_start_at
+    assert not row.is_archived and row.auction_at is None
+    for field, value in (("start_price", 196101), ("cadastral_number", "43:09:310103:228"),
+                         ("auction_at", END + timedelta(days=3))):
+        wrong = SimpleNamespace(**{**vars(row), field: value})
+        assert not linked_observation(wrong, original, NOW)
+        assert not evidence(wrong)
+
+
 @pytest.mark.parametrize("case", ["dns", "timeout", "paused", "persistent"])
 def test_retry_only_resolution_failure_once(monkeypatch, case):
     import socket
