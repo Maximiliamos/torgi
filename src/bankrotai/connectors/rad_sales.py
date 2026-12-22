@@ -12,6 +12,23 @@ _LINK = re.compile(
 )
 
 
+def title_deadline(document, subject, price):
+    """Only for the verified catalogue product, never a related lot."""
+    titles = document.select("head > title")
+    if len(titles) != 1 or not subject or not price or price <= 0:
+        return None
+    title = " ".join(titles[0].get_text().split())
+    match = re.fullmatch(
+        re.escape(" ".join(subject.split())) + r" \| Начальная цена (\d{1,3}(?: \d{3})*|\d+) руб\. "
+        r"\| Дата окончания при[её]ма заявок: (\d{2}-\d{2}-\d{4} в \d{2}:\d{2})", title)
+    if not match or len(match[1]) > 21 or int(match[1].replace(" ", "")) != price:
+        return None
+    try:
+        return datetime.strptime(match[2], "%d-%m-%Y в %H:%M")
+    except ValueError:
+        return None
+
+
 def sales_reference(form):
     refs = {(a["href"], a.get_text(" ", strip=True)) for a in form.select("a[href]")
             if _LINK.fullmatch(a["href"])}

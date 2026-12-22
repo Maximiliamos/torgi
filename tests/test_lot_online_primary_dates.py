@@ -10,6 +10,18 @@ from bankrotai.connectors.lot_online_dates import checked_primary_url, parse_pri
 URL='https://privatization.lot-online.ru/lot/details.html?lotId=200716003'
 
 
+def test_catalogue_title_deadline_requires_same_product_and_price():
+    from bankrotai.connectors.rad_sales import title_deadline
+    title = "<title>Земельный участок | Начальная цена 254 112 руб. | Дата окончания приёма заявок: 21-12-2026 в 11:00</title>"
+    def read(html, price=254112):
+        return title_deadline(BeautifulSoup(html, "lxml"), "Земельный участок", price)
+    assert read(title) == datetime(2026, 12, 21, 11)
+    assert read(title, 254111) is None
+    assert read(title.replace("участок", "пай")) is None
+    assert read(title + title) is None
+    assert read(title.replace("21-12", "31-02")) is None
+
+
 def page(id='200716003'):
     return f'''<input id="l_id" value="{id}"><table>
       <tr><th>Прием заявок идет</th><td><strong id="app_receipt_elapsed"></strong></td><td>31/07/2026 17:00 (MCK)</td></tr>

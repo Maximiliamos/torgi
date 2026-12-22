@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
 from bankrotai.business_time import to_moscow_datetime
@@ -12,6 +13,18 @@ KEY = "linked_timing_v1"
 GIS_PROOF = "native_gis_timing_proof"
 _GIS_FIELDS = ("application_start_at", "application_deadline", "auction_at")
 _GIS_EVIDENCE_KINDS = frozenset({"exact_gis_receipt", "exact_gis_raw_reparse"})
+
+
+def _offer_window_matches(row, price):
+    """Roseltorg exposes a procedure time even when GIS has only a bid window."""
+    receipt = row.raw_data.get("map_auction_dates_refresh") or {}
+    local = getattr(row, "start_price", None)
+    procedure = to_moscow_datetime(row.auction_at)
+    end = to_moscow_datetime(row.application_deadline)
+    return bool(isinstance(local, (int, float, Decimal)) and local > 0 and str(local) == price
+                and procedure and end and procedure >= end
+                and receipt.get("observed_auction_type") == "Продажа посредством публичного предложения"
+                and "auction_at" in (receipt.get("observed_fields") or []))
 
 
 def target(row):
@@ -99,6 +112,8 @@ def evidence(row):
     if row.source_system == "roseltorg.ru" and (
         not item.get("application_start_at") or not item.get("application_deadline")
         or to_moscow_datetime(row.application_deadline) != to_moscow_datetime(item["application_deadline"])
+        or (row.auction_at and not item.get("auction_at") and (
+            item.get("kind") != "public_offer" or not _offer_window_matches(row, item.get("offer_price"))))
     ):
         return {}
     if item.get("kind") == "sealed_bids" and (
@@ -202,7 +217,12 @@ def linked_observation(row, official, now):
                     or getattr(official, "is_active", False) is not True
                     or not observed or row.application_start_at is not None):
                 return None
-            if row.auction_at and (kind != "auction" or clock != to_moscow_datetime(row.auction_at)):
+            if row.auction_at and kind == "public_offer" and clock is None:
+                # Both exact forms, lot identity, price and deadline must agree.
+                if (getattr(official, "auction_at", None) is not None
+                        or not _offer_window_matches(row, str(getattr(official, "start_price", None)))):
+                    return None
+            elif row.auction_at and (kind != "auction" or clock != to_moscow_datetime(row.auction_at)):
                 return None
         gis_proof = {"version": 1, "external_id": identity, "kind": kind, "provenance": provenance,
                      "fields": {field: clock.isoformat() for field, clock in clocks.items()}}
@@ -233,6 +253,8 @@ def linked_observation(row, official, now):
             item[field] = value.isoformat()
     if gis_proof:
         item[GIS_PROOF] = gis_proof
+        if row.source_system == "roseltorg.ru" and row.auction_at and kind == "public_offer":
+            item["offer_price"] = str(official.start_price)
     effective_start = start or to_moscow_datetime(row.application_start_at)
     effective_end = end or to_moscow_datetime(row.application_deadline)
     if effective_start and effective_end and effective_start > effective_end:
