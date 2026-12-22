@@ -648,10 +648,11 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     conflicts = _date_conflicts(detail)
     not_applicable = {"auction_at"} if not evidence["auction_at_applicable"] and "auction_at" not in conflicts else set()
     property_address, property_numbers = _properties_observed(detail)
+    from bankrotai.services.roseltorg_dates import schedule_receipt
     raw[RECEIPT] = {
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
         "status": outcome, "outcome": outcome, "outcome_version": 1, "gap_checked": True,
-        **({"start_day_proof": detail_raw["start_day_proof"]} if detail_raw.get("start_day_proof") else {}),
+        **schedule_receipt(row, detail_raw),
         "sales_deferred": detail_raw.get("sales_deferred") is True,
         "observed_fields": sorted(observed), "sha256": digest,
         "unobserved_date_fields": sorted(set(AUCTION_DATE_FIELDS) - set(observed) - not_applicable - set(conflicts)),

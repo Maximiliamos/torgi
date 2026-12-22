@@ -46,22 +46,41 @@ def enrich(lot, session, timeout):
     url = lot.raw_data.get("schedule_attachment")
     if lot.application_start_at or not url or not LINK.fullmatch(url):
         return lot
-    try:
-        with session.get(url, timeout=timeout, allow_redirects=False, stream=True) as response:
-            if response.status_code != 200:
-                return lot
-            buf = bytearray()
-            for chunk in response.iter_content(65536):
-                buf.extend(chunk)
-                if len(buf) > MAX_BYTES:
+    raw = lot.raw_data
+    raw.pop("start_day_proof", None)
+    for attempt in range(2):
+        try:
+            with session.get(url, timeout=timeout, allow_redirects=False, stream=True) as response:
+                if response.status_code != 200:
+                    raw["schedule_status"] = f"http_{response.status_code}"
                     return lot
+                buf = bytearray()
+                for chunk in response.iter_content(65536):
+                    buf.extend(chunk)
+                    if len(buf) > MAX_BYTES:
+                        raw["schedule_status"] = "oversize"
+                        return lot
+            break
+        except requests.exceptions.SSLError:
+            raw["schedule_status"] = "tls_error"
+            return lot
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+            if attempt:
+                raw["schedule_status"] = "transport_error"
+                return lot
+        except (requests.RequestException, OSError):
+            raw["schedule_status"] = "request_error"
+            return lot
+    raw["schedule_status"] = "unreadable"
+    try:
         if not buf.startswith((b"PK", b"%PDF", b"\xd0\xcf\x11\xe0")):
             return lot
         text, _ = read_attachment(bytes(buf))
         start = document_start(text, lot.application_deadline)
-    except (OSError, ValueError, KeyError, requests.RequestException, subprocess.SubprocessError,
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError,
             zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
         return lot
+    raw["schedule_status"] = "verified" if start else "no_matching_dates"
     if isinstance(start, datetime):
         lot.application_start_at = start
     elif start:
@@ -84,3 +103,19 @@ def confirmed_day(row):
     except ValueError:
         return None
     return day.isoformat() if day <= row.application_deadline.date() else None
+
+
+def schedule_receipt(row, detail):
+    if row.source_system != "roseltorg.ru":
+        return {}
+    status = detail.get("schedule_status")
+    result = {"schedule_status": status} if status else {}
+    proof = detail.get("start_day_proof")
+    if status == "transport_error" and confirmed_day(row):
+        raw = row.raw_data
+        old = (raw.get("map_auction_dates_refresh") or {}).get("start_day_proof") or raw.get("start_day_proof")
+        if old["url"] == detail.get("schedule_attachment"):
+            proof = old
+    if proof:
+        result["start_day_proof"] = proof
+    return result
