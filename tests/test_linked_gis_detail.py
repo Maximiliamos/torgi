@@ -15,6 +15,38 @@ from test_gis_batch_persistence import make_lot, sessions
 from test_linked_timing import card, URL, END, NOW
 
 
+@pytest.mark.parametrize("case", ["dns", "timeout", "paused", "persistent"])
+def test_retry_only_resolution_failure_once(monkeypatch, case):
+    import socket
+    import requests
+    from bankrotai.services.linked_gis_detail import _read_detail
+
+    calls = []
+
+    def fetch(identity):
+        calls.append(identity)
+        if case == "timeout":
+            raise requests.Timeout()
+        if len(calls) == 1 or case == "persistent":
+            raise requests.ConnectionError() from socket.gaierror()
+        return "ok"
+
+    async def sleep(delay):
+        assert delay == 3
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    worker = SimpleNamespace(session_factory=sessions(), interval=1, _raise_if_stalled=lambda run: None,
+                             _await_with_lease_heartbeat=lambda run, task: task)
+    read = _read_detail(worker, "run", SimpleNamespace(fetch_lot_detail=fetch), "id", "roseltorg.ru",
+                        lambda db, source: case == "paused", time.monotonic() + 60)
+    if case == "dns":
+        assert asyncio.run(read) == "ok"
+    else:
+        with pytest.raises(requests.RequestException):
+            asyncio.run(read)
+    assert calls == ["id"] * (2 if case in {"dns", "persistent"} else 1)
+
+
 @pytest.mark.parametrize("case", ["valid", "paused", "other", "closed", "conflict"])
 def test_missing_official_read_is_exact_and_never_ingests_new_lots(monkeypatch, case):
     factory = sessions()

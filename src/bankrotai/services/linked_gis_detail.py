@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timezone
 import logging
+import socket
 import time
 from types import SimpleNamespace
 
@@ -26,9 +27,40 @@ def publication(lot, now):
     return SimpleNamespace(
         source_system=GIS, external_id=lot.external_id, lot_url=lot.lot_url,
         is_active=True, is_archived=False, auction_type=lot.auction_type,
+        start_price=getattr(lot, "start_price", None),
         application_start_at=lot.application_start_at, application_deadline=lot.application_deadline,
         auction_at=lot.auction_at, raw_data={**raw, "ingestion_observed_at": now.isoformat()},
     )
+
+
+def _dns_failure(exc):
+    """Requests wraps urllib3's resolution error in a connection failure."""
+    seen = set()
+    while isinstance(exc, BaseException) and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, socket.gaierror):
+            return True
+        exc = getattr(exc, "reason", None) or exc.__cause__ or exc.__context__
+    return False
+
+
+async def _read_detail(worker, run_id, client, identity, source, access_error, stop):
+    async def read():
+        return await worker._await_with_lease_heartbeat(
+            run_id, asyncio.to_thread(client.fetch_lot_detail, identity))
+
+    try:
+        return await read()
+    except requests.ConnectionError as exc:
+        delay = max(3, worker.interval)
+        if exc.response is not None or not _dns_failure(exc) or time.monotonic() + delay >= stop:
+            raise
+        await asyncio.sleep(delay)
+        worker._raise_if_stalled(run_id)
+        with worker.session_factory() as db:
+            if time.monotonic() >= stop or access_error(db, GIS) or access_error(db, source):
+                raise
+    return await read()
 
 
 async def refresh_missing(worker, run_id, entries, access_error, save):
@@ -57,8 +89,7 @@ async def refresh_missing(worker, run_id, entries, access_error, save):
                 if fetched:
                     await asyncio.sleep(max(2, worker.interval))
                 try:
-                    detail = await worker._await_with_lease_heartbeat(
-                        run_id, asyncio.to_thread(client.fetch_lot_detail, identity))
+                    detail = await _read_detail(worker, run_id, client, identity, row.source_system, access_error, stop)
                     fetched[identity] = publication(detail, datetime.now(timezone.utc))
                 except requests.RequestException as exc:
                     if exc.response is None or exc.response.status_code not in {404, 410}:

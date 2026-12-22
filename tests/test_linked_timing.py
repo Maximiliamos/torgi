@@ -50,6 +50,17 @@ def test_roseltorg_offer_window_requires_matching_price_form_and_end():
     assert save(row, target(row), official, NOW)
     assert source_auction_date(row, "application_start_at") == start
     assert "auction_at" not in evidence(row)
+    from bankrotai.services.linked_gis_detail import publication
+
+    official.raw_data.update(source="torgi_gov_detail_json", raw={"lotStatus": "APPLICATIONS_SUBMISSION"})
+    official.start_price = 250000.0
+    remote = publication(official, NOW)
+    item = linked_observation(row, remote, NOW)
+    assert item and item["offer_price"] == "250000.0"
+    assert evidence(SimpleNamespace(**{**vars(row), "raw_data": {**row.raw_data, KEY: item}}))
+    for bad in (None, 0, 250000.01, 250000.001):
+        remote.start_price = bad
+        assert not linked_observation(row, remote, NOW)
     official.auction_at = END + timedelta(hours=2)
     assert linked_observation(row, official, NOW) is None
     official.auction_at = None
