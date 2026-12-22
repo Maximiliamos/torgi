@@ -68,7 +68,7 @@ def auction_timing_kind(source) -> str:
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     linked = evidence(source).get("kind") if source.source_system != "roseltorg.ru" else None
-    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
+    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice", "competition"}:
         return linked
     external_id = getattr(source, "external_id", None)
     form_receipt = exact_timing_form_receipt(source, raw)

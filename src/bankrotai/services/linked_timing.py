@@ -112,6 +112,11 @@ def evidence(row):
             return {}
         if "schedule_status" in proof and not _same_asset(row, proof.get("cadastre"), proof.get("price")):
             return {}
+        if item.get("kind") == "competition" and (
+            proof.get("form_code") != "EK" or row.auction_at or set(clocks) != set(_GIS_FIELDS[:2])
+            or any(not getattr(row, field, None) for field in _GIS_FIELDS[:2])
+        ):
+            return {}
     try:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(item["checked"])
     except (ValueError, KeyError, TypeError):
@@ -225,6 +230,12 @@ def linked_observation(row, official, now):
             return None
         clocks, kind, provenance = native
         start, end, clock = (clocks.get(field) for field in _GIS_FIELDS)
+        if (row.source_system == "torgi-russia.ru" and not row.auction_at and not clock
+                and start and end and start == to_moscow_datetime(row.application_start_at)
+                and end == to_moscow_datetime(row.application_deadline)):
+            from bankrotai.services.source_auction_facts import auction_timing_kind
+            if auction_timing_kind(official) == "competition":
+                kind = "competition"
         if row.source_system == "roseltorg.ru":
             if (not start or not end or end != to_moscow_datetime(row.application_deadline)
                     or getattr(official, "is_active", False) is not True
@@ -239,6 +250,8 @@ def linked_observation(row, official, now):
                 return None
         gis_proof = {"version": 1, "external_id": identity, "kind": kind, "provenance": provenance,
                      "fields": {field: clock.isoformat() for field, clock in clocks.items()}}
+        if kind == "competition":
+            gis_proof["form_code"] = "EK"
         if status := getattr(official, "schedule_status", None):
             # A later stage can confirm a historical bid window. It cannot
             # establish the aggregator's lifecycle or override its clocks.
