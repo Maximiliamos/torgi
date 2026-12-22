@@ -21,7 +21,9 @@ def _offer_window_matches(row, price):
     local = getattr(row, "start_price", None)
     procedure = to_moscow_datetime(row.auction_at)
     end = to_moscow_datetime(row.application_deadline)
-    return bool(isinstance(local, (int, float, Decimal)) and local > 0 and str(local) == price
+    if not isinstance(price, str) or not re.fullmatch(r"[0-9]{1,15}(?:\.[0-9]{1,2})?", price):
+        return False
+    return bool(isinstance(local, (int, float, Decimal)) and local > 0 and Decimal(str(local)) == Decimal(price)
                 and procedure and end and procedure >= end
                 and receipt.get("observed_auction_type") == "Продажа посредством публичного предложения"
                 and "auction_at" in (receipt.get("observed_fields") or []))
