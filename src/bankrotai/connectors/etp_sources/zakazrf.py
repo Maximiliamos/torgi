@@ -17,7 +17,7 @@ from bankrotai.connectors.transient_http import request_with_retries
 from bankrotai.domain import NormalizedLot
 from bankrotai.connectors.etp_sources.fogsoft_catalogue import (
     Site, ZAKAZRF, UTENDER, grid_rows, page_state, page_request, search_request,
-    acceptance_selected, table_grid,
+    acceptance_selected, table_grid, parse_clock,
 )
 
 
@@ -131,7 +131,17 @@ def parse_lot_number(value: str) -> str | None:
     return match.group(1) if match else None
 
 
-def parse_title(value: str) -> str | None:
+def parse_title(value: str, *, site: Site = ZAKAZRF) -> str | None:
+    if site == UTENDER:
+        # Long native lot descriptions can be part of the title; stop at
+        # the explicit price/status/date label, not at an arbitrary cutoff.
+        match = re.search(
+            r"\bнаименование\s*:\s*(.{4,8192}?)"
+            r"(?=\s+(?:(?:текущая|начальная)\s+цена(?:\s*,\s*руб\.)?|"
+            r"дата\s+(?:начала|окончания|проведения|подведения)[^:]{0,80}|статус)\s*:)",
+            _lot_section(value), re.IGNORECASE,
+        )
+        return clean(match.group(1)) if match else None
     match = re.search(
         r"\bнаименование\s*:\s*(.{4,1200}?)"
         r"(?=\s+(?:(?:дата\s+(?:начала|окончания|проведения|подведения)"
@@ -140,6 +150,19 @@ def parse_title(value: str) -> str | None:
         re.IGNORECASE,
     )
     return clean(match.group(1)) if match else None
+
+
+def _utender_asset_composition(value: str) -> str | None:
+    # Preserve the exact structured lot composition, without procedure prose
+    # or the long public site chrome in the truncated description.
+    section = _lot_section(value)
+    matches = list(re.finditer(
+        r"сведения\s+об\s+имуществе\s+должника,\s*его\s+составе,\s*характеристиках,"
+        r"\s*описание,\s*порядок\s+ознакомления\s*:\s*(.{1,4096}?)"
+        r"(?=\s+(?:категория\s+лота|классификатор\s+ефрсб)\s*:)",
+        section, re.I,
+    ))
+    return clean(matches[0].group(1)) if len(matches) == 1 else None
 
 
 def _labelled_money(value: str, label: str) -> float | None:
@@ -422,6 +445,38 @@ def _utender_procedure_schedule(value: str, external_id: str) -> dict[str, str] 
     return result
 
 
+
+def _utender_offer_application_start(html: str | bytes, first: datetime, last: datetime) -> datetime | None:
+    """Verify the actual application start cell, not merely a period boundary."""
+    expected = ("дата начала интервала", "дата начала приема заявок на интервале",
+                "дата окончания приема заявок на интервале", "дата окончания интервала")
+    matched: list[datetime] = []
+    for table in parse_soup(html).select("table"):
+        rows = [row for row in table.find_all("tr") if row.find_parent("table") is table]
+        for index, row in enumerate(rows):
+            headers = [clean(cell.get_text(" ", strip=True)).casefold().replace("ё", "е")
+                       for cell in row.find_all(["th", "td"], recursive=False)]
+            if any(headers.count(label) != 1 for label in expected):
+                continue
+            column = [headers.index(label) for label in expected]
+            dates: list[tuple[datetime, datetime, datetime, datetime]] = []
+            for item in rows[index + 1:]:
+                cells = item.find_all(["td", "th"], recursive=False)
+                if len(cells) != len(headers):
+                    break
+                values = [parse_clock(clean(cells[position].get_text(" ", strip=True))) for position in column]
+                a, b, c, d = values
+                if a is None or b is None or c is None or d is None or not a <= b <= c <= d:
+                    break
+                if dates and a < dates[-1][3]:
+                    break
+                dates.append((a, b, c, d))
+            else:
+                if dates and dates[0][0] == first and dates[-1][3] == last and dates[-1][2] == last:
+                    matched.append(dates[0][1])
+    return matched[0] if len(matched) == 1 else None
+
+
 def _corroborate_utender_start(lot: NormalizedLot, detail: NormalizedLot) -> None:
     if (lot.source_system != UTENDER.source or detail.source_system != UTENDER.source
             or lot.external_id != detail.external_id or lot.application_deadline is None
@@ -468,7 +523,7 @@ def parse_detail(
             f"zakazrf.ru: detail identity mismatch: expected {external_id}, got {observed_id}"
         )
 
-    title = parse_title(text_value) or "Лот"
+    title = parse_title(text_value, site=site) or "Лот"
     classifier = parse_classifier(text_value)
     fields = parse_property_fields(title)
     start_price = parse_initial_price(text_value)
@@ -484,6 +539,16 @@ def parse_detail(
     if start and deadline and start > deadline:
         start = None
     procedure_schedule = _utender_procedure_schedule(text_value, external_id) if site == UTENDER else None
+    if procedure_schedule and procedure_schedule["kind"] == "public-offers":
+        app_start = _utender_offer_application_start(
+            html, datetime.fromisoformat(procedure_schedule["start"]), datetime.fromisoformat(procedure_schedule["end"]),
+        )
+        if app_start is None:
+            procedure_schedule = None
+        else:
+            procedure_schedule["first_interval"] = procedure_schedule["start"]
+            procedure_schedule["start"] = app_start.isoformat()
+    composition = _utender_asset_composition(text_value) if site == UTENDER else None
 
     return NormalizedLot(
         external_id=external_id,
@@ -516,6 +581,7 @@ def parse_detail(
             "detail_current_price_verified": current_price is not None,
             "detail_status_verified": status_text is not None,
             **({"utender_procedure_schedule": procedure_schedule} if procedure_schedule else {}),
+            **({"utender_asset_composition": composition} if composition else {}),
         },
         platform_name=site.name,
         platform_code=site.code,
@@ -734,7 +800,7 @@ class ZakazRfReadonlyClient:
             raise ZakazRfSchemaError("Detail response identity mismatch")
         if self.site != ZAKAZRF:
             text = clean(parse_soup(response.content).get_text(" ", strip=True))
-            if not re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", text, re.I) or not parse_lot_number(text) or not parse_title(text):
+            if not re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", text, re.I) or not parse_lot_number(text) or not parse_title(text, site=self.site):
                 raise ZakazRfSchemaError("Unverified detail card")
         return parse_detail(response.content, detail_url=detail_url, external_id=external_id, site=self.site)
 
@@ -793,7 +859,7 @@ class ZakazRfConnector(AuctionConnector):
             raise ZakazRfSchemaError(f"{self.source_id}: contradictory application interval")
         merged = apply_detail(lot, detail, version=self.detail_enrichment_version)
         for key in ("structured_property_classifier", "structured_property_classifier_verified", "lot_number",
-                    "utender_procedure_schedule", "utender_procedure_schedule_verified"):
+                    "utender_procedure_schedule", "utender_procedure_schedule_verified", "utender_asset_composition"):
             if key in detail.raw_data:
                 merged.raw_data[key] = detail.raw_data[key]
         return merged
