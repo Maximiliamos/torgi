@@ -370,7 +370,7 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small>{source.readiness_stage && <small className="rel-readiness" title={source.readiness_reason || undefined}>{source.readiness_stage_ru || "Стадия не подтверждена"}</small>}</span>
                 <span><span className={"rel-pill rel-pill--" + tone}><Dot tone={tone} />{statusLabel(source.overall_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.freshness_status === "fresh" ? "ok" : source.freshness_status === "stale" || source.freshness_status === "failed" ? "bad" : "warn")}>{statusLabel(source.freshness_status)}</span></span>
-                <span><span className={"rel-pill rel-pill--" + (source.coverage_status === "fresh" || source.acceptance_catalogue_fresh ? "ok" : "warn")}>{source.acceptance_catalogue_fresh ? (source.canonical_id === "torgi-russia.ru" ? "Недвижимость: обход пройден" : "Приём заявок: пройден") : statusLabel(source.coverage_status)}</span></span>
+                <span><span className={"rel-pill rel-pill--" + (source.coverage_status === "fresh" || source.acceptance_catalogue_fresh ? "ok" : "warn")}>{source.acceptance_catalogue_fresh ? (source.canonical_id === "torgi-russia.ru" ? "Недвижимость: обход пройден" : source.canonical_id === "alfalot.ru" ? "Каталог продаж: пройден" : "Приём заявок: пройден") : statusLabel(source.coverage_status)}</span></span>
                 <span className="rel-mono">{n(source.items_seen)}</span>
                 <span title={moscow(source.last_attempt_at)}>{age(source.last_attempt_at)}</span>
                 <span className="rel-mono">+{n(source.last_items_inserted)} / Δ{n(source.last_items_updated)}</span>
@@ -381,8 +381,8 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
                 <div><b>Последняя успешная загрузка</b><span>{moscow(source.last_success_at)}</span></div>
                 <div><b>Последняя успешная проверка доступа</b><span>{moscow(source.last_probe_success_at)}</span></div>
                 <div><b>Последний полный снимок</b><span>{moscow(source.last_full_snapshot_at || source.last_complete_success_at)}</span></div>
-                {source.acceptance_catalogue_at && <div><b>Полный каталог приёма заявок (без архивирования)</b><span>{moscow(source.acceptance_catalogue_at)}</span></div>}
-                <div><b>Последняя попытка</b><span>{source.snapshot_completeness_status === "acceptance_complete" && source.canonical_id === "torgi-russia.ru" ? "Недвижимость: обход пройден" : statusLabel(source.snapshot_completeness_status || source.last_attempt_status)}</span></div>
+                {source.acceptance_catalogue_at && <div><b>{source.canonical_id === "alfalot.ru" ? "Полный каталог продаж GD (без архивирования)" : "Полный каталог приёма заявок (без архивирования)"}</b><span>{moscow(source.acceptance_catalogue_at)}</span></div>}
+                <div><b>Последняя попытка</b><span>{source.snapshot_completeness_status === "acceptance_complete" && source.canonical_id === "torgi-russia.ru" ? "Недвижимость: обход пройден" : source.snapshot_completeness_status === "acceptance_complete" && source.canonical_id === "alfalot.ru" ? "Каталог продаж: пройден" : statusLabel(source.snapshot_completeness_status || source.last_attempt_status)}</span></div>
                 <div><b>Повтор</b><span>{source.retry_overdue ? "Просрочен: " : ""}{moscow(source.next_retry_at)}</span></div>
                 <div><b>Соединение</b><span>{statusLabel(source.circuit_state)}</span></div>
                 <div><b>Добавлено / обновлено / архивировано</b><span>{n(source.last_items_inserted)} / {n(source.last_items_updated)} / {n(source.last_items_archived)}</span></div>
