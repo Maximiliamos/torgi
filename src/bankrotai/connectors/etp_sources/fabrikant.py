@@ -68,6 +68,7 @@ class FabrikantDetailFields:
     application_start_at: datetime | None
     application_deadline: datetime | None
     auction_at: datetime | None
+    auction_type: str | None
 
 
 def _clean(value: str) -> str:
@@ -547,8 +548,23 @@ def parse_detail_fields(html: str | bytes) -> FabrikantDetailFields:
 
     start = _parse_date_after(text, r"дата\s+и\s+время\s+начала\s+при[её]ма\s+заявок")
     deadline = _parse_date_after(text, r"дата\s+и\s+время\s+окончания\s+при[её]ма\s+заявок")
+    auction_label = r"дата\s+и\s+время\s+начала\s+аукциона"
+    auction_at = _parse_date_after(text, auction_label)
+    stage_start, stage_end = _stage_window(text)
     if start is None and deadline is None:
-        start, deadline = _stage_window(text)
+        start, deadline = stage_start, stage_end
+    # The source's public-offer template labels its price-reduction stages.
+    # A missing auction clock alone, generic intake stages, or an incomplete
+    # stage table does not prove that a separate auction is inapplicable.
+    reduction_stage = any(
+        _clean(str(value)).casefold() == "этап понижения"
+        for value in soup.stripped_strings
+    )
+    public_offer = (
+        reduction_stage and stage_start is not None and stage_end is not None
+        and start == stage_start and deadline == stage_end
+        and not re.search(auction_label, text, re.I)
+    )
     return FabrikantDetailFields(
         title=title[:500] if title else None,
         source_status_text=status_text,
@@ -562,9 +578,8 @@ def parse_detail_fields(html: str | bytes) -> FabrikantDetailFields:
         area=area,
         application_start_at=start,
         application_deadline=deadline,
-        auction_at=_parse_date_after(
-            text, r"дата\s+и\s+время\s+начала\s+аукциона"
-        ),
+        auction_at=auction_at,
+        auction_type="Публичное предложение" if public_offer else None,
     )
 
 
@@ -627,6 +642,7 @@ def parse_detail_lot(
         application_start_at=fields.application_start_at,
         auction_timezone="Europe/Moscow" if any((fields.application_start_at, fields.application_deadline, fields.auction_at)) else None,
         auction_at=fields.auction_at,
+        auction_type=fields.auction_type,
     )
 
 
