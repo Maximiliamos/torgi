@@ -726,6 +726,10 @@ class SistematorgConnector(AuctionConnector):
                 "page": page,
                 "items_on_page": len(lots),
                 "catalogue_rejects": dict(parsed.rejects),
+                # Rejects count malformed procedure rows, not their unknowable lots.
+                "quarantined_records": sum(parsed.rejects.values()),
+                "quarantine_reasons": {f"sistematorg_{reason}": count for reason, count in parsed.rejects.items()},
+                "raw_ids": [item.external_id for procedure in parsed.procedures for item in procedure.lots],
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,
