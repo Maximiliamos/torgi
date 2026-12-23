@@ -74,9 +74,11 @@ def test_paused_beat_journals_one_terminal_receipt_without_touching_active_lease
     try:
         first = task.run("incremental")
         second = task.run("incremental")
+        monkeypatch.setattr(tasks, "get_app_setting", lambda key, default: "false")
+        replay_after_hold = task.run("incremental")
     finally:
         task.pop_request()
-    assert first == second
+    assert first == second == replay_after_hold
     assert first["status"] == "skipped"
     assert first["reason"] == pause_key
     with factory() as session:
