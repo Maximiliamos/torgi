@@ -133,7 +133,10 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         return SourceFailureClassification("source_circuit_cooldown", False, False, raw[:1000], status)
     if "provider retry delay" in message or "retry cooldown" in message:
         return SourceFailureClassification("retry_cooldown", False, False, raw[:1000], status)
-    if "source paused" in message or "manual pause" in message or "manual_pause" in message:
+    if any(marker in message for marker in (
+        "source paused", "manual pause", "manual_pause",
+        "catalogue paused; scheduled date refresh deferred",
+    )):
         return SourceFailureClassification("manual_pause", False, False, raw[:1000], status)
     if status == 451:
         return SourceFailureClassification("access_limited", False, False, raw[:1000], status)
