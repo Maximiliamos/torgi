@@ -15,6 +15,10 @@ class CataloguePageSignatures:
         self._scopes.clear()
         self._identities.clear()
 
+    def unique_count(self, scope: Hashable) -> int:
+        """Count independently observed identities within the selected scope."""
+        return len(self._identities.get(scope, {}))
+
     def observe(
         self, scope: Hashable, page: int, signature: Hashable | None,
         identities: Iterable[Hashable] = (),
