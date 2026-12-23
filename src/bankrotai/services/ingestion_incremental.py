@@ -287,9 +287,23 @@ def update_eta(result: Any) -> None:
 
 
 def checkpoint_payload(result: Any) -> dict[str, Any]:
+    catalogue_walk_complete = bool((getattr(result, "full_walk_requested", False)
+        or (getattr(result, "source_scope", None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru", "utender.ru"}))
+        and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records
+        and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id)
+    # This proves the configured property catalogue, never an archival inventory.
+    source_scope = result.source_scope
+    if (result.source_system == "torgi-russia.ru" and result.full_walk_requested
+            and catalogue_walk_complete and result.phase == "complete"
+            and result.resume_cursor is None and result.connector_checkpoint is None and not result.error):
+        from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
+        region_count = len(PUBLIC_REGION_FILTER_IDS)
+        if (result.progress_current == result.progress_total == region_count
+                and result.pages_scanned >= region_count):
+            source_scope = "torgi_russia_property_regions_v1"
     return {
         "category_pages": result.category_pages,
-        "source_scope": result.source_scope,
+        "source_scope": source_scope,
         "regions_completed": result.regions_completed,
         "regions_total": result.regions_total,
         "overlapping_procedures_skipped": result.overlapping_procedures_skipped,
@@ -312,8 +326,7 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
         "review_pending": getattr(result, "review_pending", 0),
         "full_walk_requested": getattr(result, "full_walk_requested", False),
-        "catalogue_walk_complete": bool((getattr(result, "full_walk_requested", False) or (getattr(result,"source_scope",None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru","utender.ru"}))
-            and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
+        "catalogue_walk_complete": catalogue_walk_complete,
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
         "detail_attempts": result.detail_attempts,
