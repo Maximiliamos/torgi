@@ -204,6 +204,7 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
     # Persist only bounded machine-readable rejection categories, never raw
     # provider HTML/text or private lot metadata into the health checkpoint.
     rejection_codes = metadata.get("rejection_codes")
+    valid_rejections: dict[str, int] = {}
     if isinstance(rejection_codes, dict):
         for reason, count in rejection_codes.items():
             if (
@@ -212,9 +213,24 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
                 and all(c.isalnum() or c == "_" for c in reason)
                 and type(count) is int and count >= 0
             ):
+                valid_rejections[reason] = count
                 result.detail_rejection_reasons[reason] = (
                     result.detail_rejection_reasons.get(reason, 0) + count
                 )
+    if (result.source_system == "cdtrf.ru"
+            and metadata.get("requested_category_group") == "cdtrf_property_nonreconciling"):
+        # CDTRF's crawler returns accepted lots only. Its rejected detail
+        # candidates never reach record_page, so the review ledger must include
+        # unproven omissions here. Exact non-property claims and unsupported
+        # property rights are explicit exclusions; all other rejection codes
+        # (including generic property_not_eligible) do not prove eligibility.
+        reported = max(0, int(metadata.get("details_rejected") or 0))
+        explicit = sum(valid_rejections.get(reason, 0) for reason in (
+            "non_property_claim", "unsupported_property_right"))
+        unresolved = sum(valid_rejections.values()) - explicit
+        # A missing or inconsistent rejection breakdown cannot certify a walk.
+        result.review_pending += max(unresolved, reported - explicit,
+                                     int(reported != sum(valid_rejections.values())))
     result.retry_count += int(metadata.get("retry_count") or 0)
     result.resume_cursor = next_cursor
     checkpoint = metadata.get("resume_checkpoint")
