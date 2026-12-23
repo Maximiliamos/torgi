@@ -80,7 +80,8 @@ async def probe_catalogue(source: str) -> tuple[list[ConnectorPage], dict]:
             elif exclusion_reason(detail):
                 counts["rejected_nonproperty"] += 1
             else:
-                raise RuntimeError("Detail category remains unresolved")
+                raise RuntimeError(f"Detail category remains unresolved: {detail.external_id}, "
+                                   f"structured_classifier={detail.raw_data.get('structured_property_classifier')!r}")
             details.append(detail)
         counts["observed"] += len(details)
         pages.append(ConnectorPage(items=details, next_cursor=page.next_cursor, metadata=deepcopy(page.metadata)))
