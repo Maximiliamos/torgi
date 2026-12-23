@@ -117,7 +117,7 @@ def operational_quality_report(session: Session, *, stale_days: int = 7, problem
         for row in session.execute(problem_query)
     ]
     current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)))
-    last_run = session.scalar(select(LotSyncRun).order_by(LotSyncRun.started_at.desc()).limit(1))
+    last_run = session.scalar(select(LotSyncRun).where(LotSyncRun.trigger_type != "scheduled_pause").order_by(LotSyncRun.started_at.desc()).limit(1))
     source_without_processed = session.scalar(
         select(func.count()).select_from(SourceLot).where(SourceLot.processed_lot_id.is_(None))
     ) or 0
