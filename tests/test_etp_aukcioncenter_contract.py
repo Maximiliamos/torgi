@@ -637,3 +637,21 @@ def test_native_terminal_contract_rejects_wrong_response_page_and_short_page():
     assert not has_verified_terminal_pager(
         _fixture("listing_mixed.html"), page=6, response_url=catalogue_url(6),
     )
+
+
+def test_native_terminal_contract_rejects_duplicate_link_or_pager():
+    from html import escape
+    from bankrotai.connectors.etp_sources.aukcioncenter import has_verified_terminal_pager
+
+    html = _native_active_last_page()
+    duplicate_link = html.replace(
+        "<strong>6</strong>",
+        f'<a href="{escape(catalogue_url(5))}">5</a> | <strong>6</strong>',
+    )
+    marker = '<tr><td colspan="5">Страницы:'
+    pager = marker + html.split(marker, 1)[1].split("</tr>", 1)[0] + "</tr>"
+    duplicate_pager = html.replace(pager, pager + pager)
+    for malformed in (duplicate_link, duplicate_pager):
+        assert not has_verified_terminal_pager(
+            malformed, page=6, response_url=catalogue_url(6),
+        )
