@@ -36,6 +36,22 @@ def exclusion_reason(lot):
         category = classify_property(raw.get("structured_property_classifier"))
         if category in {"receivables", "vehicle", "equipment", "lease"} and category == lot.category:
             return "explicit_fogsoft_classifier_" + category
+        if (lot.source_system == "utender.ru" and (lot.category or "").casefold() == "other"
+                and str(raw.get("structured_property_classifier") or "").strip().casefold() == "прочее"):
+            # "Прочее" alone does NOT prove exclusion. Require a clearly
+            # named primary movable object and no competing property evidence.
+            title = primary_object_title(lot.title or "").casefold().replace("ё", "е")
+            movable = re.match(
+                r"\s*(?:огнестрельное\s+оружие\b|"
+                r"пшеница\s+(?:озимая|яровая)\b(?=.*\bтонн\w*\b)|"
+                r"дисковый\s+агрегат\b)", title,
+            )
+            property_title = re.search(
+                r"\b(?:земельн\w*|недвижим\w*|здани\w*|помещени\w*|квартир\w*|"
+                r"жилой\s+дом|кадастров\w*|сооружени\w*)\b", title,
+            )
+            if movable and not property_title and not is_sale_real_estate_lot(lot):
+                return "explicit_utender_misc_primary_movable"
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     for value in (raw.get("typeTransaction"), original.get("typeTransaction")):
