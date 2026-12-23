@@ -239,3 +239,24 @@ def test_verified_utender_movable_classifiers_are_explicit_exclusions(classifier
     lot.raw_data["structured_property_classifier_verified"] = False
     assert exclusion_reason(lot) is None
 
+
+@pytest.mark.parametrize("title,expected", [
+    ("Огнестрельное оружие", "explicit_utender_misc_primary_movable"),
+    ("Пшеница озимая, класс 5, количество 1000 тонн", "explicit_utender_misc_primary_movable"),
+    ("Дисковый агрегат", "explicit_utender_misc_primary_movable"),
+    ("Имущество", None),
+    ("Пшеница озимая 1000 тонн и земельный участок", None),
+])
+def test_utender_misc_classifier_needs_specific_movable_title_without_property(title, expected):
+    from bankrotai.connectors.etp_sources.zakazrf import parse_detail
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+
+    html = f"""<html><body>Информация о лоте №1 Номер: 1
+    Наименование: {title} Статус: Приём заявок Начальная цена, руб.: 500 000,00
+    Классификатор ЕФРСБ: Прочее Обеспечение заявки</body></html>"""
+    lot = parse_detail(html, detail_url=UTENDER.detail("utender.ru:auctions-768588"), site=UTENDER)
+    assert lot.category == "other"
+    assert exclusion_reason(lot) == expected
+    lot.raw_data["structured_property_classifier_verified"] = False
+    assert exclusion_reason(lot) is None
+
