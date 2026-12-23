@@ -563,3 +563,77 @@ def test_detail_initial_sale_price_of_property_is_scoped_to_the_individual_lot()
         assert lot.start_price == price
         assert lot.raw_data["detail_start_price_verified"] is True
         assert lot.current_price is None
+
+
+def _native_active_last_page() -> str:
+    """Sanitized 24 Dec native page-6 form/table shape (no provider records)."""
+    from html import escape
+
+    links = " | ".join(
+        f'<a href="{escape(catalogue_url(number))}">{number}</a>'
+        for number in range(1, 6)
+    )
+    pager = f'<tr><td colspan="5">Страницы: [ {links} | <strong>6</strong> ]</td></tr>'
+    body = _fixture("listing_mixed.html").replace("<table>", '<table class="data">', 1)
+    body = body.replace("</table>", pager + "</table>", 1)
+    return (
+        '<table><tr><td id="page" class="corner-box-style3">'
+        '<form action="/etp/trade/list.html" method="get" id="form">'
+        '<select name="processStatus"><option value="BID_SUBMISSION" selected="selected">'
+        'Идёт приём заявок</option></select></form>' + body + "</td></tr></table>"
+    )
+
+
+def test_native_active_terminal_pager_reaches_ingestion_entry_point(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.integration import AukcionCenterConnector
+
+    connector = AukcionCenterConnector()
+    calls = []
+
+    def request(method, url, **kwargs):
+        assert method == "get" and kwargs["allow_redirects"] is False
+        calls.append(url)
+        return SimpleNamespace(content=_native_active_last_page().encode("cp1251"), url=url)
+
+    monkeypatch.setattr(connector, "_read_request", request)
+    result = asyncio.run(connector.search({}, cursor="6"))
+    assert calls == [catalogue_url(6)]
+    assert result.items
+    assert result.next_cursor is None
+    assert result.metadata["catalogue_pagination"] == "terminal"
+    assert result.metadata["complete_source_inventory"] is False
+    assert result.metadata["safe_for_archival"] is False
+    assert result.metadata["reconcile_missing"] is False
+
+
+@pytest.mark.parametrize("old,new", [
+    ("<strong>6</strong>", "<strong>5</strong>"),
+    ("<strong>6</strong>", "6"),
+    ("value=\"BID_SUBMISSION\" selected=", "value=\"any\" selected="),
+    ("processStatus=BID_SUBMISSION", "processStatus=any"),
+    ("aukcioncenter.ru/etp/trade/list.html", "unrelated.invalid/etp/trade/list.html"),
+    ("page=5\">5</a>", "page=7\">7</a>"),
+    ('class="data"', 'class="other-table"'),
+    ("Страницы:", "Другие страницы:"),
+])
+def test_native_terminal_contract_fails_closed_for_partial_or_wrong_navigation(old, new):
+    from bankrotai.connectors.etp_sources.aukcioncenter import has_verified_terminal_pager
+
+    html = _native_active_last_page()
+    assert old in html
+    assert not has_verified_terminal_pager(
+        html.replace(old, new, 1), page=6, response_url=catalogue_url(6),
+    )
+
+
+def test_native_terminal_contract_rejects_wrong_response_page_and_short_page():
+    from bankrotai.connectors.etp_sources.aukcioncenter import has_verified_terminal_pager
+
+    assert not has_verified_terminal_pager(
+        _native_active_last_page(), page=6, response_url=catalogue_url(5),
+    )
+    assert not has_verified_terminal_pager(
+        _fixture("listing_mixed.html"), page=6, response_url=catalogue_url(6),
+    )
