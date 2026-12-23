@@ -22,6 +22,7 @@ class UtplLotSchemaError(ValueError):
 class UtplDetailFields(TypedDict):
     lot_number: str
     procedure_number: str | None
+    auction_type: str | None
     title: str
     category: str
     classifier: str | None
@@ -233,18 +234,21 @@ def parse_utpl_detail_fields(html: str | bytes) -> UtplDetailFields:
         lot_text,
         re.I,
     )
-    procedure_match = re.search(
-        r"Информация\s+(?:об\s+аукционе|о\s+конкурсе|о\s+публичном\s+предложении)"
-        r"\s*№\s*(\d+)\b",
-        full_text,
-        re.I,
-    )
+    procedure_matches = list(re.finditer(
+        r"Информация\s+(об\s+аукционе|о\s+конкурсе|о\s+публичном\s+предложении)"
+        r"\s*№\s*(\d+)\b", full_text[:sections[0].start()], re.I,
+    ))
+    procedure_match = procedure_matches[0] if len(procedure_matches) == 1 else None
     from bankrotai.connectors.etp_sources.public_offer_period import application_period
-    period = application_period(soup) if re.search(r"Информация о публичном предложении", full_text, re.I) else None
+    form = {"об аукционе": "Аукцион", "о конкурсе": "Конкурс",
+            "о публичном предложении": "Публичное предложение"}.get(
+                _text(procedure_match.group(1)).casefold() if procedure_match else "", None)
+    period = application_period(soup) if form == "Публичное предложение" else None
 
     return {
         "lot_number": number,
-        "procedure_number": procedure_match.group(1) if procedure_match else None,
+        "procedure_number": procedure_match.group(2) if procedure_match else None,
+        "auction_type": form,
         "title": title,
         "category": category,
         "classifier": classifier or None,
@@ -262,7 +266,7 @@ def parse_utpl_detail_fields(html: str | bytes) -> UtplDetailFields:
         "application_deadline": period[1] if period else _datetime_after(
             section, r"Дата окончания представления заявок на участие"
         ),
-        "auction_at": _datetime_after(section, r"Дата проведения"),
+        "auction_at": None if form == "Публичное предложение" else _datetime_after(section, r"Дата проведения"),
     }
 
 
@@ -492,7 +496,11 @@ def parse_utpl_detail(
 ) -> UtplParsedDetail:
     """Complete source-specific detail contract with verified per-lot identity."""
     canonical = verify_detail_identity(detail_url, external_id)
+    sale_type, _, _ = canonical_detail_identity(detail_url)
     fields = parse_utpl_detail_fields(html)
+    expected_form = {"auctions": "Аукцион", "contests": "Конкурс", "public-offers": "Публичное предложение"}[sale_type]
+    if fields["auction_type"] is not None and fields["auction_type"] != expected_form:
+        raise UtplLotSchemaError("UTPL procedure form contradicts individual lot route")
     return {
         "external_id": canonical,
         **fields,
