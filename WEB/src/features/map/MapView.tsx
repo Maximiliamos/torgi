@@ -1420,11 +1420,18 @@ export function MapView({
     setDetailLoading(true);
     setDetailError("");
     let cancelled = false;
-    Promise.all([
-      fetchMapLotDetail(selectedLotId),
-      Promise.allSettled(selectedPublicationIds.filter(id => id !== selectedLotId).map(id => fetchMapLotDetail(id))),
-    ])
-      .then(([primary, copies]) => publicationSources(primary, copies.flatMap(item => item.status === "fulfilled" ? [item.value] : [])))
+    // Load the primary card first. Related publications are useful context,
+    // but must not create an unbounded burst that exhausts the API read limit.
+    fetchMapLotDetail(selectedLotId)
+      .then(async primary => {
+        const ids = selectedPublicationIds.filter(id => id !== selectedLotId);
+        const copies: Array<Awaited<ReturnType<typeof fetchMapLotDetail>>> = [];
+        for (let offset = 0; offset < ids.length; offset += 2) {
+          const batch = await Promise.allSettled(ids.slice(offset, offset + 2).map(id => fetchMapLotDetail(id)));
+          copies.push(...batch.flatMap(item => item.status === "fulfilled" ? [item.value] : []));
+        }
+        return publicationSources(primary, copies);
+      })
       .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
       .catch((err) => {
         if (!cancelled)
