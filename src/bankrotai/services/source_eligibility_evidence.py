@@ -44,14 +44,26 @@ def exclusion_reason(lot):
             movable = re.match(
                 r"\s*(?:огнестрельное\s+оружие\b|"
                 r"пшеница\s+(?:озимая|яровая)\b(?=.*\bтонн\w*\b)|"
-                r"дисковый\s+агрегат\b)", title,
+                r"дисковый\s+агрегат\b|"
+                r"вагон[-‑– ]дом\b(?=.*\bна\s+санях\b)|"
+                r"установка\s+утилизации\b(?=.*\bзав(?:\.|одск)))", title,
             )
             property_title = re.search(
                 r"\b(?:земельн\w*|недвижим\w*|здани\w*|помещени\w*|квартир\w*|"
                 r"жилой\s+дом|кадастров\w*|сооружени\w*)\b", title,
             )
-            if movable and not property_title and not is_sale_real_estate_lot(lot):
-                return "explicit_utender_misc_primary_movable"
+            composition = raw.get("utender_asset_composition")
+            parts = [part.strip().casefold() for part in composition.split(";")] if isinstance(composition, str) else []
+            # All items in this explicit composition must be recognised
+            # consumable paint materials, with quantities. No broad inference
+            # from company addresses, 'имущество', or generic 'Прочее'.
+            paint = len(parts) >= 2 and all(re.fullmatch(
+                r"(?:разбавитель\s+\d+|(?:хемпадур|хемпатан)\s+\d+\s+(?:основа|отвердитель)(?:\s+vestas)?)"
+                r"\s*\(\d+\s*(?:шт\.?|литр\w*)\)", part,
+            ) for part in parts)
+            if (movable or paint) and not property_title and not is_sale_real_estate_lot(lot):
+                return ("explicit_utender_misc_movable_composition" if paint and not movable
+                        else "explicit_utender_misc_primary_movable")
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     for value in (raw.get("typeTransaction"), original.get("typeTransaction")):
