@@ -165,3 +165,17 @@ def test_conflicting_card_deadline_is_not_silently_adopted(monkeypatch):
 def test_procedure_header_is_not_a_lot_schedule():
     from bankrotai.connectors.etp_sources.zakazrf import parse_dates
     assert parse_dates("Дата окончания представления заявок: 20.01.2027 14:00 Дата проведения: 25.01.2027 14:00") == (None,None)
+def test_home_worker_launch_provides_exact_release_for_guarded_fogsoft_apply():
+    from pathlib import Path
+
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/home-secondary-deploy.yml").read_text(
+        encoding="utf-8"
+    )
+    worker_launch = workflow.split("$workerSpecs = @(", 1)[1].split(
+        'if ($LASTEXITCODE -ne 0) { throw "Could not start', 1
+    )[0]
+    worker_launch = worker_launch.rsplit("docker run --detach", 1)[1]
+    assert '--env-file (Join-Path $env:CONFIG_ROOT \'home-ingestion-worker.env\')' in worker_launch
+    assert '--env "BANKROTAI_DEPLOY_SHA=${env:GITHUB_SHA}"' in worker_launch
+    assert '"${env:IMAGE_NAME}:${env:GITHUB_SHA}" @workerArgs' in worker_launch
+

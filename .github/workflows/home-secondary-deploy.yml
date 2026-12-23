@@ -936,6 +936,7 @@ jobs:
               --name $spec.Name `
               --network $env:DOCKER_NETWORK `
               --env-file (Join-Path $env:CONFIG_ROOT 'home-ingestion-worker.env') `
+              --env "BANKROTAI_DEPLOY_SHA=${env:GITHUB_SHA}" `
               --mount "type=bind,source=$env:CONFIG_ROOT\tbankrot-auth,target=/run/tbankrot-auth,readonly" `
               --no-healthcheck `
               --read-only `
