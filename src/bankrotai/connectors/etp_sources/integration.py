@@ -474,6 +474,7 @@ class UtplConnector(HtmlEtpConnector):
         from bankrotai.connectors.etp_sources.utpl_contract import (
             UtplLotSchemaError,
             parse_utpl_detail,
+            verify_detail_identity,
         )
 
         match = re.fullmatch(
@@ -493,6 +494,7 @@ class UtplConnector(HtmlEtpConnector):
             allow_redirects=False,
         )
         try:
+            verify_detail_identity(response.url or detail_url, external_id)
             fields = parse_utpl_detail(
                 detail_url,
                 response.content,
@@ -523,6 +525,8 @@ class UtplConnector(HtmlEtpConnector):
                 "utpl_classifier": fields["classifier"],
                 "utpl_property_kinds": list(fields["property_kinds"]),
                 "structured_classifier_verified": fields["structured_classifier_verified"],
+                "detail_identity_verified": True,
+                "detail_external_id": external_id,
                 "property_classification_verified": fields["property_classification_verified"],
                 "safe_for_archival": False,
                 "reconcile_missing": False,
@@ -533,6 +537,7 @@ class UtplConnector(HtmlEtpConnector):
             application_start_at=fields["application_start"],
             application_deadline=fields["application_deadline"],
             auction_at=fields["auction_at"],
+            auction_type=fields["auction_type"],
         )
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
