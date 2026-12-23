@@ -652,14 +652,14 @@ def _source_error_category(error: str | None) -> str | None:
 
 
 _FOGSOFT_SOURCES = {"zakazrf.ru", "utender.ru"}
-_FOGSOFT_CATALOGUE_TRIGGERS = {"scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
+_SELECTED_CATALOGUE_TRIGGERS = {"scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
                               "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
                               "manual_fogsoft", "manual_etp_campaign"}
 
 
 def _acceptance_catalogue(session: Session, source: str, latest, now: datetime):
     """Green means the latest *selected* catalogue was exhausted, not a full inventory."""
-    if source not in _FOGSOFT_SOURCES:
+    if source not in _FOGSOFT_SOURCES | {"torgi-russia.ru"}:
         return None, False, False
     manual_configured = source == "utender.ru" and bool(session.scalar(
         select(LotSyncSourceRun.id).join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
@@ -667,12 +667,23 @@ def _acceptance_catalogue(session: Session, source: str, latest, now: datetime):
     ))
     run = session.scalar(select(LotSyncSourceRun)
         .join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
-        .where(LotSyncSourceRun.source_system == source, LotSyncRun.trigger_type.in_(_FOGSOFT_CATALOGUE_TRIGGERS))
+        .where(LotSyncSourceRun.source_system == source, LotSyncRun.trigger_type.in_(_SELECTED_CATALOGUE_TRIGGERS))
         .order_by(LotSyncRun.created_at.desc(), LotSyncSourceRun.id.desc()).limit(1))
     checkpoint = run.checkpoint_json or {} if run else {}
+    scope = "fogsoft_acceptance_v1"
+    if source == "torgi-russia.ru":
+        from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
+        region_count = len(PUBLIC_REGION_FILTER_IDS)
+        scope = "torgi_russia_property_regions_v1"
+        if (run is None or checkpoint.get("full_walk_requested") is not True
+                or checkpoint.get("progress_current") != region_count
+                or checkpoint.get("progress_total") != region_count
+                or run.pages_scanned < region_count
+                or checkpoint.get("connector_checkpoint") is not None):
+            return None, False, manual_configured
     if (run is None or run.status != "success" or run.finished_at is None or run.pages_scanned < 1
             or run.items_failed or run.error_message
-            or checkpoint.get("source_scope") != "fogsoft_acceptance_v1"
+            or checkpoint.get("source_scope") != scope
             or checkpoint.get("catalogue_walk_complete") is not True
             or checkpoint.get("catalogue_end_reached") is not True
             or checkpoint.get("phase") != "complete"
