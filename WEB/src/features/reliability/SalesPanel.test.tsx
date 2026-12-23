@@ -78,3 +78,13 @@ it("marks stale counts separately from the latest catalogue run", () => {
   fireEvent.click(screen.getByRole("button", { name: "Загрузка", pressed: false }));
   expect(screen.getByText("Ручной полный")).toBeTruthy();
 });
+
+
+it("marks a proven acceptance catalogue without claiming full reconciliation", () => {
+  const data = snapshot();
+  Object.assign(data.items[0], {source: "zakazrf.ru", status: "success", complete: false, catalogue_scanned: true, acceptance_catalogue_complete: true, errors: 0});
+  Object.assign(data.items[1], {source: "utender.ru", status: "partial", complete: false, catalogue_scanned: false});
+  render(<SalesPanel snapshot={data} sources={[]}/>);
+  expect(screen.getByText("Приём заявок: пройден")).toHaveClass("sales-catalogue-ok");
+  expect(screen.getByText("Не подтверждена")).toBeTruthy();
+});

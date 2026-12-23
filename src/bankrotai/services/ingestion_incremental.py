@@ -188,6 +188,8 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
                     setattr(result, key, value)
         if metadata.get("source_scope") in {"all_provider_regions", "nationwide_uncapped"}:
             result.source_scope = metadata["source_scope"]
+    if result.source_system in {"zakazrf.ru", "utender.ru"} and metadata.get("source_scope") == "fogsoft_acceptance_v1":
+        result.source_scope = "fogsoft_acceptance_v1"
     result.detail_attempts += int(metadata.get("detail_attempts") or 0)
     result.detail_skipped_unchanged += int(metadata.get("detail_skipped_unchanged") or 0)
     result.catalogue_observations += max(0, int(metadata.get("catalogue_lots") or 0))
@@ -310,7 +312,7 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
         "review_pending": getattr(result, "review_pending", 0),
         "full_walk_requested": getattr(result, "full_walk_requested", False),
-        "catalogue_walk_complete": bool(getattr(result, "full_walk_requested", False)
+        "catalogue_walk_complete": bool((getattr(result, "full_walk_requested", False) or (getattr(result,"source_scope",None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru","utender.ru"}))
             and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,

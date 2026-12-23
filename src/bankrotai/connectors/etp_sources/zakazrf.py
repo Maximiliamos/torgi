@@ -15,6 +15,10 @@ from bankrotai.connectors.base import AuctionConnector, ConnectorHealth, Connect
 from bankrotai.connectors.etp_sources.source_specific import apply_detail
 from bankrotai.connectors.transient_http import request_with_retries
 from bankrotai.domain import NormalizedLot
+from bankrotai.connectors.etp_sources.fogsoft_catalogue import (
+    Site, ZAKAZRF, UTENDER, grid_rows, page_state, page_request, search_request,
+    acceptance_selected, table_grid,
+)
 
 
 SOURCE_ID = "zakazrf.ru"
@@ -283,15 +287,15 @@ def parse_address(title: str | None) -> str | None:
 def _datetime_after(value: str, label: str) -> datetime | None:
     match = re.search(
         label
-        + r"[^\d]{0,60}"
-        + r"(\d{2}\.\d{2}\.\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)",
+        + r"(?:\s+на участие)?\s*:?\s*"
+        + r"(\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?)",
         value,
         re.IGNORECASE,
     )
     if not match:
         return None
     raw = match.group(1)
-    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y"):
+    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M"):
         try:
             return datetime.strptime(raw, fmt)
         except ValueError:
@@ -300,6 +304,8 @@ def _datetime_after(value: str, label: str) -> datetime | None:
 
 
 def parse_dates(value: str) -> tuple[datetime | None, datetime | None]:
+    if not re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", value, re.I):
+        return None, None
     section = _lot_section(value)
     deadline = _datetime_after(
         section,
@@ -376,11 +382,12 @@ def parse_detail(
     external_id: str | None = None,
     complete_source_inventory: bool = False,
     safe_for_archival: bool = False,
+    site: Site = ZAKAZRF,
 ) -> NormalizedLot:
     text_value = clean(parse_soup(html).get_text(" ", strip=True))
     if len(text_value) < 80:
         raise ZakazRfSchemaError("zakazrf.ru: detail page has insufficient content")
-    observed_id = external_id_from_detail_url(detail_url)
+    observed_id = external_id_from_detail_url(detail_url) if site == ZAKAZRF else site.identity(detail_url)
     if external_id is None:
         external_id = observed_id
     elif observed_id != external_id:
@@ -395,17 +402,19 @@ def parse_detail(
     current_price = parse_current_price(text_value)
     status_text = parse_status_text(text_value)
     deadline, auction_at = parse_dates(text_value)
+    if (site == UTENDER and ":public-offers-" in external_id) or (deadline and auction_at and auction_at < deadline):
+        auction_at = None
     start = _datetime_after(
         _lot_section(text_value),
         r"(?:начало|дата начала)\s+(?:приема|приёма|представления)\s+заявок(?:\s+на участие)?\s*:",
-    )
+    ) if re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", text_value, re.I) else None
     if start and deadline and start > deadline:
         start = None
 
     return NormalizedLot(
         external_id=external_id,
-        source="zakazrf",
-        source_system=SOURCE_ID,
+        source=site.code,
+        source_system=site.source,
         title=title[:500],
         description=text_value[:5000],
         category=classify_property(classifier) or "other",
@@ -433,8 +442,9 @@ def parse_detail(
             "detail_current_price_verified": current_price is not None,
             "detail_status_verified": status_text is not None,
         },
-        platform_name=PLATFORM_NAME,
-        platform_code=PLATFORM_CODE,
+        platform_name=site.name,
+        platform_code=site.code,
+        auction_type="Публичное предложение" if ":public-offers-" in external_id else "Аукцион" if ":auctions-" in external_id else "Конкурс",
         application_start_at=start,
         application_deadline=deadline,
         auction_at=auction_at,
@@ -442,58 +452,47 @@ def parse_detail(
     )
 
 
-def parse_catalogue_page(html: str | bytes, *, page: int = 1) -> list[NormalizedLot]:
-    """Parse lot-level links but defer property classification to individual detail."""
+def parse_catalogue_page(html: str | bytes, *, page: int = 1, site: Site = ZAKAZRF,
+                         acceptance_only: bool = False) -> list[NormalizedLot]:
+    """The two date cells belong to the exact lot, not the whole procedure."""
     soup = parse_soup(html)
-    lots: list[NormalizedLot] = []
-    seen: set[str] = set()
-    for anchor in soup.select("a[href]"):
-        href = urljoin(CATALOGUE_URL, str(anchor.get("href") or "").strip())
-        try:
-            external_id = external_id_from_detail_url(href)
-        except (ZakazRfAccessError, ZakazRfSchemaError):
-            continue
-        if external_id in seen:
-            continue
-        title = clean(anchor.get_text(" ", strip=True)) or clean(
-            str(anchor.get("title") or "")
+    rows = grid_rows(soup, site)
+    candidates: list[tuple[str, str, str, datetime | None, datetime | None, str | None, str]]
+    if acceptance_only and (rows is None or not acceptance_selected(soup)):
+        raise ZakazRfSchemaError(f"{site.source}: unproven acceptance catalogue grid")
+    if rows is not None:
+        candidates = [(r.identity, r.href, r.title, r.deadline, r.clock, r.kind, "active") for r in rows]
+    else:
+        candidates = []
+        seen: set[str] = set()
+        for anchor in soup.select("a[href]"):
+            try:
+                href = site.url(str(anchor.get("href") or "").strip())
+                identity = site.identity(href)
+            except ValueError:
+                continue
+            title = clean(anchor.get_text(" ", strip=True)) or clean(str(anchor.get("title") or ""))
+            if len(title) < 4 or identity in seen:
+                continue
+            seen.add(identity)
+            candidates.append((identity, href, title, None, None, None, "unknown"))
+    return [
+        NormalizedLot(
+            external_id=identity, source=site.code, source_system=site.source,
+            title=title[:500], description=title[:5000], category="other",
+            region_slug=None, region_name=None, address=None, cadastral_number=None,
+            vin=None, area=None, start_price=None, current_price=None,
+            auction_status=status, application_deadline=deadline, auction_at=clock,
+            auction_type=kind, lot_url=href, source_url=href, detail_level="list",
+            raw_data={
+                "listing_page": page, "individual_lot_identity_verified": True,
+                "classification_requires_detail": True, "complete_source_inventory": False,
+                "safe_for_archival": False, "reconcile_missing": False,
+            },
+            platform_name=site.name, platform_code=site.code,
         )
-        if len(title) < 4:
-            continue
-        seen.add(external_id)
-        lots.append(
-            NormalizedLot(
-                external_id=external_id,
-                source="zakazrf",
-                source_system=SOURCE_ID,
-                title=title[:500],
-                description=title[:5000],
-                category="other",
-                region_slug=None,
-                region_name=None,
-                address=None,
-                cadastral_number=None,
-                vin=None,
-                area=None,
-                start_price=None,
-                current_price=None,
-                auction_status="unknown",
-                lot_url=href,
-                source_url=href,
-                detail_level="list",
-                raw_data={
-                    "listing_page": page,
-                    "individual_lot_identity_verified": True,
-                    "classification_requires_detail": True,
-                    "complete_source_inventory": False,
-                    "safe_for_archival": False,
-                    "reconcile_missing": False,
-                },
-                platform_name=PLATFORM_NAME,
-                platform_code=PLATFORM_CODE,
-            )
-        )
-    return lots
+        for identity, href, title, deadline, clock, kind, status in candidates
+    ]
 
 
 def _is_postback_link(node: Tag) -> bool:
@@ -562,6 +561,8 @@ class ZakazRfReadonlyClient:
     """Read-only ZakazRF client used by source-specific audits and future wiring."""
 
     RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0)
+    site = ZAKAZRF
+    acceptance_only = False
 
     def __init__(
         self, *, session: requests.Session | None = None, timeout: float = 25.0
@@ -586,16 +587,13 @@ class ZakazRfReadonlyClient:
         return response
 
     def _read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
-        if getattr(self, "acceptance_only", False) and url.split("?")[0].rstrip("/") == CATALOGUE_URL.rstrip("/"):
-            from bankrotai.connectors.etp_sources.acceptance import asp_catalogue
-            return asp_catalogue(self, method, url, kwargs)
         return self._plain_read(method, url, **kwargs)
 
     def _plain_read(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         response = request_with_retries(
             self.session,
             method,
-            _safe_url(url),
+            self.site.url(url),
             delays=self.RETRY_DELAYS_SECONDS,
             **kwargs,
         )
@@ -604,65 +602,66 @@ class ZakazRfReadonlyClient:
     def request_page(self, page: int) -> requests.Response:
         if page < 1:
             raise ValueError("page must be >= 1")
+        catalogue = self.site.catalogue
         if page == 1:
-            response = self._read(
-                "get",
-                CATALOGUE_URL,
-                timeout=self.timeout,
-                allow_redirects=False,
-            )
-            verify_catalogue_url(response.url or CATALOGUE_URL)
+            response = self._read("get", catalogue, timeout=self.timeout, allow_redirects=False)
+            self.site.catalogue_url(response.url or catalogue)
+            if self.acceptance_only:
+                soup = parse_soup(response.content)
+                action, data = search_request(soup, self.site, response.url or catalogue)
+                response = self._read("post", action, data=data, timeout=self.timeout, allow_redirects=False)
+                self.site.catalogue_url(response.url or action)
+                if not acceptance_selected(parse_soup(response.content)):
+                    raise ZakazRfSchemaError("Catalogue did not retain acceptance filter")
             self._last_response, self._last_page = response, 1
             return response
 
         previous = self._last_response if self._last_page == page - 1 else None
-        previous = previous or self._read(
-            "get",
-            CATALOGUE_URL,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
-        verify_catalogue_url(previous.url or CATALOGUE_URL)
-        action, data = build_next_request(
-            previous.content,
-            current_url=previous.url or CATALOGUE_URL,
-            target_page=page,
-        )
-        response = self._read(
-            "post",
-            action,
-            data=data,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
-        verify_catalogue_url(response.url or action)
+        if previous is None and self.acceptance_only:
+            previous = self.request_page(1)
+            for earlier in range(2, page):
+                previous = self.request_page(earlier)
+        previous = previous or self._read("get", catalogue, timeout=self.timeout, allow_redirects=False)
+        old_url = self.site.catalogue_url(previous.url or catalogue)
+        if self.acceptance_only:
+            soup = parse_soup(previous.content)
+            grid = table_grid(soup, self.site)
+            link = find_postback_page_link(grid, page) if grid else None
+            if link is None:
+                raise ZakazRfSchemaError("Catalogue page postback target missing")
+            action, data = page_request(soup, self.site, old_url, link)
+        else:
+            action, data = build_next_request(previous.content, current_url=old_url, target_page=page)
+        response = self._read("post", action, data=data, timeout=self.timeout, allow_redirects=False)
+        self.site.catalogue_url(response.url or action)
+        if self.acceptance_only and not acceptance_selected(parse_soup(response.content)):
+            raise ZakazRfSchemaError("Catalogue did not retain acceptance filter")
         self._last_response, self._last_page = response, page
         return response
 
     def search_page(self, page: int) -> CataloguePage:
         response = self.request_page(page)
-        items = parse_catalogue_page(response.content, page=page)
-        next_page = page + 1 if has_next_page(response.content, page) else None
-        return CataloguePage(
-            items=items,
-            next_page=next_page,
-            response_url=response.url or CATALOGUE_URL,
-            pagination=page_evidence(SOURCE_ID, response.content, page, str(next_page) if next_page else None, None, len(items)),
-        )
+        items = parse_catalogue_page(response.content, page=page, site=self.site, acceptance_only=self.acceptance_only)
+        soup = parse_soup(response.content)
+        if self.acceptance_only:
+            pagination = page_state(soup, self.site, page, len(items))
+            next_page = page + 1 if pagination == "more" else None
+        else:
+            next_page = page + 1 if has_next_page(response.content, page) else None
+            pagination = page_evidence(self.site.source, response.content, page, str(next_page) if next_page else None, None, len(items))
+        return CataloguePage(items, next_page, response.url or self.site.catalogue, pagination)
 
     def fetch_lot(self, external_id: str) -> NormalizedLot:
-        detail_url = detail_url_for_external_id(external_id)
-        response = self._read(
-            "get",
-            detail_url,
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
-        return parse_detail(
-            response.content,
-            detail_url=detail_url,
-            external_id=external_id,
-        )
+        detail_url = self.site.detail(external_id)
+        response = self._read("get", detail_url, timeout=self.timeout, allow_redirects=False)
+        observed = response.url or detail_url
+        if self.site.identity(observed) != external_id:
+            raise ZakazRfSchemaError("Detail response identity mismatch")
+        if self.site != ZAKAZRF:
+            text = clean(parse_soup(response.content).get_text(" ", strip=True))
+            if not re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", text, re.I) or not parse_lot_number(text) or not parse_title(text):
+                raise ZakazRfSchemaError("Unverified detail card")
+        return parse_detail(response.content, detail_url=detail_url, external_id=external_id, site=self.site)
 
 
 
@@ -670,7 +669,8 @@ class ZakazRfConnector(AuctionConnector):
     """Drop-in connector whose source behaviour is fully owned by this module."""
 
     source_id = SOURCE_ID
-    detail_enrichment_version = 2
+    detail_enrichment_version = 3
+    client_type = ZakazRfReadonlyClient
     capabilities = frozenset(
         {"search", "fetch_lot", "healthcheck", "detail_enrichment"}
     )
@@ -679,7 +679,7 @@ class ZakazRfConnector(AuctionConnector):
     def __init__(
         self, *, session: requests.Session | None = None, timeout: float = 25.0
     ) -> None:
-        self.client = ZakazRfReadonlyClient(session=session, timeout=timeout)
+        self.client = self.client_type(session=session, timeout=timeout)
 
     async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
         page = max(1, int(cursor or 1))
@@ -688,15 +688,17 @@ class ZakazRfConnector(AuctionConnector):
             items=result.items,
             next_cursor=str(result.next_page) if result.next_page is not None else None,
             metadata={
-                "source": SOURCE_ID,
+                "source": self.source_id,
                 "page": page,
                 "items_on_page": len(result.items),
+                "catalogue_lots": len(result.items),
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,
                 "maturity": "pilot",
                 "response_url": result.response_url,
                 "catalogue_pagination": getattr(result, "pagination", "unknown"),
+                "source_scope": "fogsoft_acceptance_v1" if self.client.acceptance_only and result.pagination in {"more", "terminal"} else None,
             },
         )
 
@@ -705,6 +707,13 @@ class ZakazRfConnector(AuctionConnector):
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
         detail = await self.fetch_lot(lot.external_id)
+        for field in ("application_deadline", "auction_at"):
+            listed, confirmed = getattr(lot, field), getattr(detail, field)
+            if listed is not None and confirmed is not None and listed != confirmed:
+                raise ZakazRfSchemaError(f"{self.source_id}: conflicting exact catalogue and detail dates: {field}")
+        end = detail.application_deadline or lot.application_deadline
+        if detail.application_start_at and end and detail.application_start_at > end:
+            raise ZakazRfSchemaError(f"{self.source_id}: contradictory application interval")
         merged = apply_detail(lot, detail, version=self.detail_enrichment_version)
         for key in ("structured_property_classifier", "structured_property_classifier_verified", "lot_number"):
             if key in detail.raw_data:
@@ -723,9 +732,20 @@ class ZakazRfConnector(AuctionConnector):
             status,
             f"matched {len(result.items)} public lot links",
             {
-                "source": SOURCE_ID,
+                "source": self.source_id,
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,
             },
         )
+
+
+class UtenderReadonlyClient(ZakazRfReadonlyClient):
+    site = UTENDER
+    acceptance_only = True
+
+
+class UtenderConnector(ZakazRfConnector):
+    """Native public uTender connector; pilot until trusted live proof."""
+    source_id = UTENDER.source
+    client_type = UtenderReadonlyClient

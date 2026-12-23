@@ -22,3 +22,5 @@
 .sales-switch button{cursor:pointer;background:white;border:1px solid var(--rel-line);color:var(--rel-ink);padding:8px 12px;border-radius:8px;font:inherit;font-size:13px;font-weight:600}
 .sales-switch button:hover{border-color:var(--rel-blue)}
 .sales-switch button[aria-pressed=true]{color:white;background:#2257b8;border-color:#2257b8}
+
+.sales-catalogue-ok { color: #15803d; font-weight: 600; }

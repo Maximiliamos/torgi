@@ -143,7 +143,7 @@ def test_registry_uses_new_parsers_except_for_mature_source_specific_connectors(
             assert isinstance(connector_registry.create(source_id), connector_cls)
 
 
-@pytest.mark.parametrize("source_id", ["rts-tender.ru", "utender.ru", "electro-torgi.ru"])
+@pytest.mark.parametrize("source_id", ["rts-tender.ru", "electro-torgi.ru"])
 def test_unproven_sources_fail_explicitly(source_id: str) -> None:
     connector = SOURCE_CONNECTOR_TYPES[source_id]()
     with pytest.raises(SourceAccessError):
@@ -515,7 +515,7 @@ def test_fetch_lot_reconstructs_shared_engine_detail_url() -> None:
     Публичная карточка содержит достаточное описание лота для проверки.
     </body></html>
     """.encode()
-    session = FakeSession(FakeResponse(200, body))
+    session = FakeSession(FakeResponse(200, body, "https://bankrot.zakazrf.ru/public/public-offers/lots/view/18790/"))
     connector = SOURCE_CONNECTOR_TYPES["zakazrf.ru"](session=session)
     lot = asyncio.run(connector.fetch_lot("zakazrf.ru:public-offers-18790"))
     assert session.requested_urls == [
