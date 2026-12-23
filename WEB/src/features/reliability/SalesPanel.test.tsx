@@ -96,7 +96,7 @@ it("shows a skipped scheduled attempt without replacing the real catalogue or so
   data.scheduled_pause_at = "2026-12-13T06:00:00";
   data.scheduled_pause_reason = "catalogue_discovery_paused";
   render(<SalesPanel snapshot={data} sources={[]}/>);
-  expect(screen.getByText(/Последняя пропущенная плановая попытка:.*Поиск новых лотов на паузе/)).toBeTruthy();
+  expect(screen.getByText(/Последняя пропущенная плановая попытка:.*из-за паузы поиска новых лотов/)).toBeTruthy();
   expect(screen.getByText(/Последний запуск каталога/)).toBeTruthy();
   expect(screen.getByText("В работе · 2")).toBeTruthy();
 });
