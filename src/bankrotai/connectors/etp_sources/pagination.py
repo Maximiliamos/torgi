@@ -137,9 +137,9 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
                     or links[-1].find_next_sibling("span") != nav.select("span")[-1]):
                 return "unknown"
         return "terminal"
-    if source in {"nistp.ru", "sistematorg.com"} and soup.select("[onclick*=pagenum_send]"):
+    if source in {"nistp.ru", "sistematorg.com", "rus-on.ru"} and soup.select("[onclick*=pagenum_send]"):
         controls = soup.select("ul.pagination")
-        if not controls or page <= 1:
+        if not controls or page <= 1 or (source == "rus-on.ru" and len(controls) != 2):
             return "unknown"
         for link in soup.select("[onclick*=pagenum_send]"):
             match = re.fullmatch(r"\s*pagenum_send\((\d+)\);?\s*", link["onclick"])
@@ -154,6 +154,10 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             if any(t in {">>", "»", ">", "…", "...", "Далее"} for t in nav.stripped_strings):
                 return "unknown"
         return "terminal"
+    if source == "rus-on.ru":
+        # The observed selected catalogue has two explicit numbered postback
+        # pagers. No pager or a partial pager is not a last-page observation.
+        return "unknown"
     if source == "vertrades.ru" and page > 1 and soup.select(".pagination-work"):
         for nav in soup.select(".pagination-work"):
             current_link = nav.select_one("a.pagination_link.last.active")
