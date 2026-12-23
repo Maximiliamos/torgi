@@ -266,7 +266,7 @@ def parse_utpl_detail_fields(html: str | bytes) -> UtplDetailFields:
         "application_deadline": period[1] if period else _datetime_after(
             section, r"Дата окончания представления заявок на участие"
         ),
-        "auction_at": None if form == "Публичное предложение" else _datetime_after(section, r"Дата проведения"),
+        "auction_at": _datetime_after(section, r"Дата проведения"),
     }
 
 
