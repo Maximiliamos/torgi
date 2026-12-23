@@ -177,14 +177,22 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
         status = _status("торги " + raw_status)
         if raw_status.casefold() == "в стадии проведения":
             status = "active"
-        schedule = _schedule(table) if public_offer else None
+        external_id = f"ausib.ru:{trade}:{number}"
+        try:
+            schedule = _schedule(table) if public_offer else None
+        except SourceSchemaError as exc:
+            # Exact numbered table and procedure identity were verified above.
+            # Keep the failure fatal, but allow a later bounded native-card
+            # investigation without rewalking the entire live catalogue.
+            raise SourceSchemaError(
+                f"{exc}; exact_lot={external_id}; loader_page={page}; evidence_sha256={evidence}"
+            ) from exc
         active = None
         if schedule:
             from bankrotai.services.price_schedule import active_schedule_period
             now = observed_at or datetime.now(timezone.utc)
             now = now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now
             active = active_schedule_period(schedule, now=now)
-        external_id = f"ausib.ru:{trade}:{number}"
         cadastres = list(dict.fromkeys(_CAD.findall(own_text)))
         # Inspection instructions may point to a different office or city.
         # Only the subject and labelled property description supply addresses.
