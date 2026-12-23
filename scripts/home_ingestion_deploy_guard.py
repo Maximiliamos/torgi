@@ -94,7 +94,7 @@ def wait_for_idle(
         raise ValueError(f"Wait bound must be 0..{MAX_WAIT_SECONDS} seconds")
     deadline = monotonic() + wait_seconds
     initial_id = None
-    observed_at = None
+    initial_created_at = None
     while True:
         with session_factory() as session:
             active = list(session.scalars(select(LotSyncRun).where(LotSyncRun.status.in_(("queued", "running")))))
@@ -103,7 +103,7 @@ def wait_for_idle(
             if initial_id is not None:
                 # A different new run, even one that became terminal between polls,
                 # is not the original authorized wait window. Journal-only skips are not runs.
-                newer = session.scalar(select(LotSyncRun.id).where(LotSyncRun.created_at >= observed_at,
+                newer = session.scalar(select(LotSyncRun.id).where(LotSyncRun.created_at >= initial_created_at,
                     LotSyncRun.id != initial_id, LotSyncRun.trigger_type != "scheduled_pause").limit(1))
                 if newer is not None:
                     raise GuardBlocked("A different durable run appeared; do not wait for another job")
@@ -123,7 +123,7 @@ def wait_for_idle(
                 raise GuardBlocked("Different or multiple durable runs; refuse worker replacement")
             if initial_id is None:
                 initial_id = active[0].id
-                observed_at = _naive_utc(now())
+                initial_created_at = active[0].created_at
                 emit(f"Waiting for original durable run {initial_id}, at most {wait_seconds}s")
             _waitable(session, active[0], now())
         remaining = deadline - monotonic()
