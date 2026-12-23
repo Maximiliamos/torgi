@@ -264,7 +264,8 @@ def classify_property(classifier: str | None) -> str | None:
         return "receivables"
     if any(
         token in lowered
-        for token in ("оборудован", "машины и оборудование", "станк")
+        for token in ("оборудован", "машины и оборудование", "станк", "специализированная техника",
+                      "оружие спортивное, охотничье и военная техника двойного применения")
     ):
         return "equipment"
     if "аренд" in lowered or "право пользования" in lowered:
@@ -375,6 +376,78 @@ def parse_public_offer_schedule(html: str | bytes) -> list[dict[str, Any]] | Non
     return schedule or None
 
 
+def _utender_procedure_schedule(value: str, external_id: str) -> dict[str, str] | None:
+    """Capture a single native procedure header, not a neighbouring lot clock.
+
+    The candidate is never applied by a standalone detail fetch. It needs the
+    independently verified lot's catalogue deadline (and auction clock).
+    """
+    lots = list(re.finditer(r"информация\s+о\s+лоте\s*№?\s*(\d+)", value, re.I))
+    headers = list(re.finditer(
+        r"информация\s+(об\s+аукционе|о\s+конкурсе|о\s+публичном\s+предложении)\s*№\s*(\d+)",
+        value, re.I,
+    ))
+    if len(lots) != 1 or len(headers) != 1 or headers[0].end() >= lots[0].start():
+        return None
+    lot_number = parse_lot_number(value)
+    if lot_number is None or int(lot_number) != int(lots[0].group(1)):
+        return None
+    heading, number = headers[0].groups()
+    kind = {"об аукционе": "auctions", "о конкурсе": "contests",
+            "о публичном предложении": "public-offers"}[clean(heading).casefold()]
+    if f":{kind}-" not in external_id:
+        return None
+    header = value[headers[0].end():lots[0].start()]
+
+    def unique_date(label: str) -> datetime | None:
+        if len(re.findall(label, header, re.I)) != 1:
+            return None
+        return _datetime_after(header, label)
+
+    if kind == "public-offers":
+        start = unique_date(r"дата\s+начала\s+первого\s+интервала\s*:")
+        end = unique_date(r"дата\s+окончания\s+последнего\s+интервала\s*:")
+        auction = None
+    else:
+        start = unique_date(r"дата\s+начала\s+представления\s+заявок\s+на\s+участие\s*:")
+        end = unique_date(r"дата\s+окончания\s+представления\s+заявок\s+на\s+участие\s*:")
+        auction = unique_date(r"дата\s+проведения\s*:")
+        if auction is None or end is None or auction < end:
+            return None
+    if start is None or end is None or start > end:
+        return None
+    result = {"procedure_number": number, "kind": kind, "start": start.isoformat(), "end": end.isoformat()}
+    if auction is not None:
+        result["auction"] = auction.isoformat()
+    return result
+
+
+def _corroborate_utender_start(lot: NormalizedLot, detail: NormalizedLot) -> None:
+    if (lot.source_system != UTENDER.source or detail.source_system != UTENDER.source
+            or lot.external_id != detail.external_id or lot.application_deadline is None
+            or detail.application_start_at is not None
+            or not lot.raw_data.get("individual_lot_identity_verified")
+            or not detail.raw_data.get("detail_identity_verified")
+            or not detail.raw_data.get("detail_status_verified") or detail.auction_status != "active"):
+        return
+    candidate = detail.raw_data.get("utender_procedure_schedule")
+    if not isinstance(candidate, dict) or candidate.get("end") != lot.application_deadline.isoformat():
+        return
+    if candidate.get("kind") == "public-offers":
+        if ":public-offers-" not in lot.external_id or lot.auction_at is not None:
+            return
+    elif lot.auction_at is None or candidate.get("auction") != lot.auction_at.isoformat():
+        return
+    try:
+        start = datetime.fromisoformat(candidate["start"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if start > lot.application_deadline:
+        return
+    detail.application_start_at = start
+    detail.raw_data["utender_procedure_schedule_verified"] = True
+
+
 def parse_detail(
     html: str | bytes,
     *,
@@ -410,6 +483,7 @@ def parse_detail(
     ) if re.search(r"информация\s+о\s+лоте\s*№?\s*\d+", text_value, re.I) else None
     if start and deadline and start > deadline:
         start = None
+    procedure_schedule = _utender_procedure_schedule(text_value, external_id) if site == UTENDER else None
 
     return NormalizedLot(
         external_id=external_id,
@@ -441,6 +515,7 @@ def parse_detail(
             "detail_start_price_verified": start_price is not None,
             "detail_current_price_verified": current_price is not None,
             "detail_status_verified": status_text is not None,
+            **({"utender_procedure_schedule": procedure_schedule} if procedure_schedule else {}),
         },
         platform_name=site.name,
         platform_code=site.code,
@@ -711,11 +786,14 @@ class ZakazRfConnector(AuctionConnector):
             listed, confirmed = getattr(lot, field), getattr(detail, field)
             if listed is not None and confirmed is not None and listed != confirmed:
                 raise ZakazRfSchemaError(f"{self.source_id}: conflicting exact catalogue and detail dates: {field}")
+        if self.source_id == UTENDER.source:
+            _corroborate_utender_start(lot, detail)
         end = detail.application_deadline or lot.application_deadline
         if detail.application_start_at and end and detail.application_start_at > end:
             raise ZakazRfSchemaError(f"{self.source_id}: contradictory application interval")
         merged = apply_detail(lot, detail, version=self.detail_enrichment_version)
-        for key in ("structured_property_classifier", "structured_property_classifier_verified", "lot_number"):
+        for key in ("structured_property_classifier", "structured_property_classifier_verified", "lot_number",
+                    "utender_procedure_schedule", "utender_procedure_schedule_verified"):
             if key in detail.raw_data:
                 merged.raw_data[key] = detail.raw_data[key]
         return merged
@@ -749,3 +827,4 @@ class UtenderConnector(ZakazRfConnector):
     """Native public uTender connector; pilot until trusted live proof."""
     source_id = UTENDER.source
     client_type = UtenderReadonlyClient
+    detail_enrichment_version = 4
