@@ -172,6 +172,35 @@ def test_profit_terminal_requires_disabled_next():
            '<li class="page-item disabled"><a>»</a></li></ul>')
     assert page_evidence("etp-profit.ru", nav, 4, None, None, 15) == "terminal"
     assert page_evidence("etp-profit.ru", nav.replace("disabled", ""), 4, None, None, 15) == "unknown"
+    previous = '<li class="page-item"><a href="?page=3">3</a></li>'
+    with_previous = nav.replace('<li class="page-item active', previous + '<li class="page-item active')
+    assert page_evidence("etp-profit.ru", with_previous, 4, None, None, 15) == "terminal"
+    truncated = with_previous.replace('<li class="page-item disabled"><a>»</a></li>', '')
+    assert page_evidence("etp-profit.ru", truncated, 4, None, None, 15) == "unknown"
+
+
+def test_profit_registered_connector_keeps_truncated_pager_unproven(monkeypatch):
+    c = connector_registry.create("etp-profit.ru")
+    html = ('<select name="status_id"><option selected value="3">Идёт приём заявок</option></select>'
+            '<a href="/oaof/24154/lots/42387">Нежилое помещение</a>'
+            '<ul class="pagination"><li class="page-item"><a href="?page=3">3</a></li>'
+            '<li class="page-item active"><a>4</a></li></ul>')
+    monkeypatch.setattr(c, "_read_request", lambda *a, **k: SimpleNamespace(
+        content=html.encode(), url="https://etp-profit.ru/lots?status_id=3&page=4"))
+    page = asyncio.run(c.search({}, "4"))
+    assert len(page.items) == 1 and page.next_cursor is None
+    assert page.metadata["catalogue_pagination"] == "unknown"
+
+
+def test_profit_no_links_is_not_a_terminal_page_even_with_selected_filter(monkeypatch):
+    c = connector_registry.create("etp-profit.ru")
+    html = ('<select name="status_id"><option selected value="3">Идёт приём заявок</option></select>'
+            '<ul class="pagination"><li class="page-item active"><a>1134</a></li>'
+            '<li class="page-item disabled"><a>»</a></li></ul>')
+    monkeypatch.setattr(c, "_read_request", lambda *a, **k: SimpleNamespace(
+        content=html.encode(), url="https://etp-profit.ru/lots?status_id=3&page=1134"))
+    with pytest.raises(SourceSchemaError, match="no lot links matched the verified listing schema"):
+        asyncio.run(c.search({}, "1134"))
 
 
 @pytest.mark.parametrize("value", ["BID_SUBMISSION", "any"])
