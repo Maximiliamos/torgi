@@ -966,7 +966,7 @@ def get_operations_progress(actor: AuthenticatedUser = Depends(require_user)):
     from bankrotai.services.geo_backfill import geocoding_progress
 
     with read_session_scope() as session:
-        sync_run = session.scalar(select(LotSyncRun).order_by(LotSyncRun.created_at.desc()).limit(1))
+        sync_run = session.scalar(select(LotSyncRun).where(LotSyncRun.trigger_type != "scheduled_pause").order_by(LotSyncRun.created_at.desc()).limit(1))
         sources: list[dict[str, Any]] = []
         source_rows: list[LotSyncSourceRun] = []
         if sync_run is not None:
