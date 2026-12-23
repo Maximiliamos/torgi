@@ -179,3 +179,132 @@ def test_home_worker_launch_provides_exact_release_for_guarded_fogsoft_apply():
     assert '--env "BANKROTAI_DEPLOY_SHA=${env:GITHUB_SHA}"' in worker_launch
     assert '"${env:IMAGE_NAME}:${env:GITHUB_SHA}" @workerArgs' in worker_launch
 
+
+@pytest.mark.parametrize("public_offer", [False, True])
+@pytest.mark.parametrize("matching_end", [True, False])
+def test_utender_start_from_verified_native_procedure_requires_exact_catalogue_dates(monkeypatch, public_offer, matching_end):
+    from bankrotai.connectors.etp_sources.zakazrf import UtenderConnector, parse_detail
+
+    listed = parse_catalogue_page(fixture(UTENDER, public_offer=public_offer), site=UTENDER, acceptance_only=True)[0]
+    end = "20.01.2027 14:00" if matching_end else "21.01.2027 14:00"
+    application_end = "20.01.2027 13:59" if matching_end else "21.01.2027 13:59"
+    if public_offer:
+        header = f"""Информация о публичном предложении №0065256
+        Дата начала первого интервала: 22.12.2026 17:00
+        Дата окончания последнего интервала: {end}"""
+    else:
+        header = f"""Информация об аукционе №0065272 Дата проведения: 25.01.2027 14:00
+        Дата начала представления заявок на участие: 22.12.2026 18:00
+        Дата окончания представления заявок на участие: {end}"""
+    interval_table = (f"""<table><tr><th>Дата начала интервала</th>
+    <th>Дата начала приема заявок на интервале</th><th>Дата окончания приема заявок на интервале</th>
+    <th>Дата окончания интервала</th></tr><tr><td>22.12.2026 17:00</td><td>22.12.2026 18:00</td>
+    <td>{application_end}</td><td>{end}</td></tr></table>""" if public_offer else "")
+    html = f"""<html><body>{header}
+    Информация о лоте №1 Номер: 1 Наименование: Земельный участок
+    Статус: Приём заявок Начальная цена, руб.: 1000,00
+    Классификатор ЕФРСБ: Земельные участки Обеспечение заявки {interval_table}
+    </body></html>"""
+    detail = parse_detail(html, detail_url=listed.lot_url, external_id=listed.external_id, site=UTENDER)
+    assert detail.application_start_at is None  # a procedure header alone never proves lot dates
+    assert detail.application_deadline is None
+    assert detail.auction_at is None
+    connector = UtenderConnector()
+
+    async def read(external_id):
+        assert external_id == listed.external_id
+        return detail
+
+    monkeypatch.setattr(connector, "fetch_lot", read)
+    merged = asyncio.run(connector.enrich_lot(listed))
+    assert merged.application_start_at == (datetime(2026, 12, 22, 18) if matching_end else None)
+    assert merged.application_deadline == (datetime(2027, 1, 20, 13, 59) if public_offer and matching_end else datetime(2027, 1, 20, 14))
+    assert merged.auction_at == (None if public_offer else datetime(2027, 1, 25, 14))
+    assert merged.raw_data.get("utender_procedure_schedule_verified", False) is matching_end
+
+
+@pytest.mark.parametrize("classifier", [
+    "Специализированная техника",
+    "Оружие спортивное, охотничье и военная техника двойного применения",
+])
+def test_verified_utender_movable_classifiers_are_explicit_exclusions(classifier):
+    from bankrotai.connectors.etp_sources.zakazrf import parse_detail
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+    from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+
+    html = f"""<html><body>Информация о лоте №1 Номер: 1
+    Наименование: Объект продажи
+    Статус: Приём заявок Начальная цена, руб.: 500 000,00
+    Классификатор ЕФРСБ: {classifier} Обеспечение заявки</body></html>"""
+    lot = parse_detail(html, detail_url=UTENDER.detail("utender.ru:auctions-768771"), site=UTENDER)
+    assert lot.category == "equipment"
+    assert lot.raw_data["structured_property_classifier_verified"] is True
+    assert not is_sale_real_estate_lot(lot)
+    assert exclusion_reason(lot) == "explicit_fogsoft_classifier_equipment"
+    lot.raw_data["structured_property_classifier_verified"] = False
+    assert exclusion_reason(lot) is None
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Огнестрельное оружие", "explicit_utender_misc_primary_movable"),
+    ("Пшеница озимая, класс 5, количество 1000 тонн", "explicit_utender_misc_primary_movable"),
+    ("Дисковый агрегат", "explicit_utender_misc_primary_movable"),
+    ("Вагон-дом жилой на санях", "explicit_utender_misc_primary_movable"),
+    ("Установка утилизации УПНШ, зав. номер 123", "explicit_utender_misc_primary_movable"),
+    ("Вагон-дом", None),
+    ("Имущество", None),
+    ("Пшеница озимая 1000 тонн и земельный участок", None),
+])
+def test_utender_misc_classifier_needs_specific_movable_title_without_property(title, expected):
+    from bankrotai.connectors.etp_sources.zakazrf import parse_detail
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+
+    html = f"""<html><body>Информация о лоте №1 Номер: 1
+    Наименование: {title} Статус: Приём заявок Начальная цена, руб.: 500 000,00
+    Классификатор ЕФРСБ: Прочее Обеспечение заявки</body></html>"""
+    lot = parse_detail(html, detail_url=UTENDER.detail("utender.ru:auctions-768588"), site=UTENDER)
+    assert lot.category == "other"
+    assert exclusion_reason(lot) == expected
+    lot.raw_data["structured_property_classifier_verified"] = False
+    assert exclusion_reason(lot) is None
+
+
+def test_utender_long_native_title_keeps_identity_and_classifier():
+    from bankrotai.connectors.etp_sources.zakazrf import parse_detail
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+
+    long_title = "Лот № 1. Право требования " + "описание судебного решения " * 56
+    html = f"""<html><body>Информация о лоте №1 Номер: 1
+    Наименование: {long_title} Текущая цена, руб.: 500 000,00 Статус: Приём заявок
+    Классификатор ЕФРСБ: Права требования на краткосрочные долговые обязательства
+    (дебиторская задолженность) Обеспечение заявки</body></html>"""
+    client = UtenderReadonlyClient(session=FakeSession([
+        FakeResponse(html.encode(), UTENDER.detail("utender.ru:public-offers-768053"))
+    ]))
+    lot = client.fetch_lot("utender.ru:public-offers-768053")
+    assert len(lot.title) == 500
+    assert lot.title.startswith("Лот № 1. Право требования")
+    assert lot.category == "receivables"
+    assert lot.raw_data["lot_number"] == "1"
+    assert exclusion_reason(lot) is not None
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_utender_generic_title_requires_complete_explicit_movable_composition(mixed):
+    from bankrotai.connectors.etp_sources.zakazrf import parse_detail
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+
+    composition = "Разбавитель 08080000000020 (4 шт.); Хемпадур 4774 основа Vestas (118 шт.); Хемпатан 5561 основа Vestas (525 литров)"
+    if mixed:
+        composition += "; Земельный участок"
+    html = f"""<html><body>Информация о лоте №1 Номер: 1
+    Наименование: Имущество ООО Статус: Приём заявок Начальная цена, руб.: 500 000,00
+    Сведения об имуществе должника, его составе, характеристиках, описание, порядок ознакомления:
+    {composition} Категория лота: Не определена Классификатор ЕФРСБ: Прочее
+    Всего подано заявок на участие: 0</body></html>"""
+    lot = parse_detail(html, detail_url=UTENDER.detail("utender.ru:public-offers-768089"), site=UTENDER)
+    assert lot.raw_data["utender_asset_composition"] == composition
+    assert exclusion_reason(lot) == (None if mixed else "explicit_utender_misc_movable_composition")
+    lot.raw_data["structured_property_classifier_verified"] = False
+    assert exclusion_reason(lot) is None
+
