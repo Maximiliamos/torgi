@@ -98,6 +98,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <button className="rel-action" type="button" disabled={!rows.length || !ready} onClick={() => download(rows)}><Download size={15}/>Скачать CSV</button>
     </div>
     <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Последний запуск каталога {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
+    {snapshot.scheduled_pause_at && <p>Последняя пропущенная плановая попытка: {moscowTimestamp(snapshot.scheduled_pause_at)} · {snapshot.scheduled_pause_reason === "catalogue_discovery_paused" ? "Поиск новых лотов на паузе" : "Обход каталогов на паузе"}</p>}
     {snapshot.as_of && Date.now() - timestampEpoch(snapshot.as_of) > 600_000 &&
       <p className="rel-textWarn" role="status">Срез продаж устарел. С момента расчёта прошло более 10 минут.</p>}
     <p>Для каждой площадки показан её последний запуск каталога. Проверки отдельных карточек сюда не входят.</p>
