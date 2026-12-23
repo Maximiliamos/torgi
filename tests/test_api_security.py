@@ -39,6 +39,18 @@ def test_production_protects_get_requests(monkeypatch) -> None:
     assert client.get("/", headers={"X-API-Key": api_key}).status_code == 200
 
 
+def test_rate_limited_api_request_returns_json_and_retry_after(monkeypatch) -> None:
+    api_key = "a-secure-api-key-with-24-characters"
+    _configure_production(monkeypatch, api_key)
+    monkeypatch.setattr(api, "_consume_rate_limit", lambda _client_id: False)
+
+    response = client.get("/", headers={"X-API-Key": api_key})
+
+    assert response.status_code == 429
+    assert response.json() == {"detail": "Rate limit exceeded"}
+    assert 1 <= int(response.headers["Retry-After"]) <= 61
+
+
 def test_health_endpoints_remain_public(monkeypatch) -> None:
     _configure_production(monkeypatch, None)
     assert client.get("/health/live").status_code == 200

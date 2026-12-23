@@ -437,7 +437,7 @@ describe("direct Yandex tile transport", () => {
     const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     act(() => send(frame, "bankrotai-select", { lotId: 77 }));
 
-    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77, expect.any(AbortSignal)));
 
     const addressLabel = await screen.findByText("Адрес:");
     const cadastralLabel = screen.getByText("Кадастр:");
@@ -471,7 +471,7 @@ describe("direct Yandex tile transport", () => {
     const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     act(() => send(frame, "bankrotai-select", { lotId: 77 }));
 
-    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77, expect.any(AbortSignal)));
     expect(await screen.findByText("Адрес:")).toBeInTheDocument();
     expect(screen.getByText("Кадастр:")).toBeInTheDocument();
     expect(screen.getByText("Подача заявок до:")).toBeInTheDocument();
@@ -488,7 +488,7 @@ describe("direct Yandex tile transport", () => {
     const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     act(() => send(frame, "bankrotai-select", { lotId: 77 }));
 
-    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(77, expect.any(AbortSignal)));
     fireEvent.click(await screen.findByRole("button", { name: "Сообщить об ошибке" }));
     fireEvent.change(screen.getByLabelText("Описание ошибки лота"), {
       target: { value: "Неверная цена" },
@@ -604,7 +604,7 @@ describe("direct Yandex tile transport", () => {
     expect(screen.getByText("Помещение 88, Октября 46")).toBeInTheDocument();
     expect(fetchMapLotDetail).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Помещение 88, Октября 46"));
-    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(88));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledWith(88, expect.any(AbortSignal)));
     expect(await screen.findByText("Помещение 88")).toBeInTheDocument();
     expect(screen.getByText("Лоты в этой точке: 2")).toBeInTheDocument();
     act(() => send(frame, "bankrotai-select", {lotId: 99}));

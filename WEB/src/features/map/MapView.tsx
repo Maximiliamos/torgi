@@ -1419,22 +1419,22 @@ export function MapView({
     }
     setDetailLoading(true);
     setDetailError("");
-    let cancelled = false;
+    const detailController = new AbortController();
     // Load the primary card first. Related publications are useful context,
     // but must not create an unbounded burst that exhausts the API read limit.
-    fetchMapLotDetail(selectedLotId)
+    fetchMapLotDetail(selectedLotId, detailController.signal)
       .then(async primary => {
         const ids = selectedPublicationIds.filter(id => id !== selectedLotId);
         const copies: Array<Awaited<ReturnType<typeof fetchMapLotDetail>>> = [];
-        for (let offset = 0; offset < ids.length; offset += 2) {
-          const batch = await Promise.allSettled(ids.slice(offset, offset + 2).map(id => fetchMapLotDetail(id)));
+        for (let offset = 0; offset < ids.length && !detailController.signal.aborted; offset += 2) {
+          const batch = await Promise.allSettled(ids.slice(offset, offset + 2).map(id => fetchMapLotDetail(id, detailController.signal)));
           copies.push(...batch.flatMap(item => item.status === "fulfilled" ? [item.value] : []));
         }
         return publicationSources(primary, copies);
       })
-      .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
+      .then((value) => { if (!detailController.signal.aborted) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
       .catch((err) => {
-        if (!cancelled)
+        if (!detailController.signal.aborted)
           setDetailError(
             err instanceof ApiError && err.status === 404
               ? "Лот больше не доступен. На карте осталась метка предыдущей версии."
@@ -1443,8 +1443,8 @@ export function MapView({
               : "Не удалось загрузить полную карточку",
           );
       })
-      .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; };
+      .finally(() => { if (!detailController.signal.aborted) setDetailLoading(false); });
+    return () => { detailController.abort(); };
   }, [selectedLotId, selectedPublicationIds]);
   React.useEffect(() => {
     Promise.all([fetchRegions(), fetchCurrentUser()])

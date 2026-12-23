@@ -71,13 +71,42 @@ describe("API client", () => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has("X-Production-Retry-Probe")).toBe(false);
   });
 
-  it("retries a rate-limited GET after the server's Retry-After delay", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("limited", { status: 429, headers: { "Retry-After": "0" } }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  it("retries a rate-limited GET once at the server's Retry-After delay", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("limited", { status: 429, headers: { "Retry-After": "1" } }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 
-    await expect(requestJson<{ ok: boolean }>("/api/map/lots/1")).resolves.toEqual({ ok: true });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+      const result = requestJson<{ ok: boolean }>("/api/map/lots/1");
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toEqual({ ok: true });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the Retry-After wait instead of retrying an abandoned read", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const fetchMock = vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(new Response("limited", { status: 429, headers: { "Retry-After": "60" } }));
+      const result = requestJson("/api/map/lots/1", undefined, { signal: controller.signal });
+      const failure = expect(result).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await failure;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never retries a mutation", async () => {
@@ -111,11 +140,11 @@ describe("API client", () => {
     const controller = new AbortController();
     const abortError = new DOMException("aborted", "AbortError");
     const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(abortError);
-    controller.abort();
+    controller.abort(abortError);
 
     await expect(requestJson("/api/lots", undefined, { signal: controller.signal }))
       .rejects.toBe(abortError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("lets the map replace an expensive request with a reduced-limit fallback", async () => {
