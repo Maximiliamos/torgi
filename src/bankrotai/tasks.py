@@ -33,7 +33,7 @@ from bankrotai.services.scheduled_ingestion_modes import (
     SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation, required_scheduled_source_ids,
 )
 from bankrotai.services.scheduled_source_preflight import run_scheduled_source_preflight
-from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt, record_scheduled_pause
+from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt, record_scheduled_pause, recorded_scheduled_pause
 from bankrotai.scrapers import (
     TorgiGovClient,
     TorgiGovSearchFilters,
@@ -1037,6 +1037,8 @@ def _automatic_catalogue_pause_reason() -> str | None:
 def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
     if mode not in {"fast", "full", "incremental"}:
         raise ValueError(f"Unsupported automatic nationwide sync mode: {mode}")
+    if receipt := recorded_scheduled_pause(task_id=self.request.id, session_factory=SessionLocal):
+        return receipt
     if reason := _automatic_catalogue_pause_reason():
         return record_scheduled_pause(mode=mode, reason=reason, task_id=self.request.id,
                                       session_factory=SessionLocal)
