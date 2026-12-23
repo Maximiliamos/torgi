@@ -27,6 +27,15 @@ def exclusion_reason(lot):
     if category:
         return "explicit_primary_" + category
     raw = lot.raw_data if isinstance(lot.raw_data, dict) else {}
+    if (getattr(lot, "source_system", None) in {"zakazrf.ru", "utender.ru"}
+            and getattr(lot, "detail_level", None) == "detail"
+            and raw.get("detail_status_verified") is True
+            and raw.get("structured_property_classifier_verified") is True
+            and raw.get("detail_identity_verified") is True):
+        from bankrotai.connectors.etp_sources.zakazrf import classify_property
+        category = classify_property(raw.get("structured_property_classifier"))
+        if category in {"receivables", "vehicle", "equipment", "lease"} and category == lot.category:
+            return "explicit_fogsoft_classifier_" + category
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     for value in (raw.get("typeTransaction"), original.get("typeTransaction")):

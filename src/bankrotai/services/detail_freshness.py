@@ -32,7 +32,7 @@ def without_failed_etp_details(lots: list[Any], source_system: str) -> list[Any]
         # A real location contradiction is not the same as a temporary
         # network failure, which may safely reuse prior exact detail fields.
         return [lot for lot in lots if not (lot.raw_data or {}).get("detail_enrichment_quarantined")]
-    if source_system not in ADDITIONAL_ETP_SOURCE_IDS or source_system == "nistp.ru":
+    if (source_system not in ADDITIONAL_ETP_SOURCE_IDS and source_system != "utender.ru") or source_system == "nistp.ru":
         return lots
     return [lot for lot in lots if (lot.raw_data or {}).get("detail_enrichment_status") != "failed"]
 

@@ -35,6 +35,9 @@ export type ReliabilitySource = SourceHealth & {
   readiness_checked_at?: string | null;
   readiness_evidence?: Record<string, ReadinessEvidence>;
   last_attempt_status?: string;
+  acceptance_catalogue_at?: string | null;
+  acceptance_catalogue_fresh?: boolean;
+  manual_catalogue_configured?: boolean;
   last_full_snapshot_at?: string | null;
   last_full_snapshot_age_seconds?: number | null;
   snapshot_completeness_status?: string;

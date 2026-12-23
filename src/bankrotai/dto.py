@@ -39,6 +39,9 @@ class SourceHealthDTO(AppDTO):
     complete_snapshot_age_seconds: int | None = None
     last_duration_ms: int | None = None
     last_complete_source_run: bool = False
+    acceptance_catalogue_at: datetime | None = None
+    acceptance_catalogue_fresh: bool = False
+    manual_catalogue_configured: bool = False
     last_pages_scanned: int = 0
     last_items_inserted: int = 0
     last_items_updated: int = 0

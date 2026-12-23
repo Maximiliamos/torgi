@@ -39,7 +39,7 @@ function value(row: Item, key: Key) {
   if (key === "trigger") return row.trigger ? ({
     scheduled_incr: "Плановый", scheduled_retry: "Повтор", scheduled_full: "Плановый полный",
     scheduled_fast: "Плановый быстрый", manual_full: "Ручной полный", manual_fast: "Ручной быстрый",
-    manual_source_full: "По площадке · полный", manual_source_incr: "По площадке · обновление",
+    manual_source_full: "По площадке · полный", manual_source_incr: "По площадке · обновление", manual_fogsoft: "FogSoft · приём заявок",
   } as Record<string, string>)[row.trigger] || row.trigger : null;
   if (key === "run_at") return row.run_at ? moscowTimestamp(row.run_at) : null;
   if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;

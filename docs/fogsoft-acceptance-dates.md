@@ -43,3 +43,28 @@ an ingestion completion receipt. If there are more than 200 entries,
 increase within the explicit bound and confirm all details. Enable uTender
 only after successful trusted transport/UI contract and controlled ingestion
 canary; do not remove unrelated source pauses or archival safeguards.
+
+## Reliability donut and targeted Home run
+
+The operational source counter now evaluates the current selected catalogue
+separately from full-inventory coverage. A green source needs a current
+error-free completed selected walk, terminal evidence, no quarantined or
+unresolved rows, no unfinished/resumed pagination, and no active owner pause,
+open circuit, overdue retry or newer failure. A source may be green even if
+all observed rows are proven nonproperty and no property lot was imported.
+The selected proof expires after the twice-daily 12-hour cadence plus 2-hour
+grace. A manually journalled uTender run counts as configured in Reliability,
+not as automatically scheduled. No full-inventory flag is ever synthesized.
+
+After exact-main deployment, use **FogSoft targeted catalogue refresh** in
+GitHub Actions. Choose only one source at a time; repeat for the other. The
+default is read-only. Applying requires an explicit option, exact Home image,
+recent restore-verified backup and (uTender only) existing independent new-source
+production acceptance gates. The script refuses any queued/running ingestion
+lease including expired states, respects owner pauses and provider circuits,
+walks the bounded actual catalogue and validates each exact detail in memory.
+No data is imported if applicable property dates remain missing or a card conflicts.
+The approved captured catalogue is journalled through the usual source
+ingestion path only, without invoking global deduplication, expiry, missing-lot
+archival, GEO worker or map publication. The dashboard observes its durable
+`manual_fogsoft` source run. Read-only preflight results are not success receipts.

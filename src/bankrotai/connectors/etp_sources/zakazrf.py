@@ -691,6 +691,7 @@ class ZakazRfConnector(AuctionConnector):
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(result.items),
+                "catalogue_lots": len(result.items),
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,

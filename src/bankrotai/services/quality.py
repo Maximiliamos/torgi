@@ -651,6 +651,43 @@ def _source_error_category(error: str | None) -> str | None:
     return "upstream_error"
 
 
+_FOGSOFT_SOURCES = {"zakazrf.ru", "utender.ru"}
+_FOGSOFT_CATALOGUE_TRIGGERS = {"scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
+                              "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
+                              "manual_fogsoft", "manual_etp_campaign"}
+
+
+def _acceptance_catalogue(session: Session, source: str, latest, now: datetime):
+    """Green means the latest *selected* catalogue was exhausted, not a full inventory."""
+    if source not in _FOGSOFT_SOURCES:
+        return None, False, False
+    manual_configured = source == "utender.ru" and bool(session.scalar(
+        select(LotSyncSourceRun.id).join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
+        .where(LotSyncSourceRun.source_system == source, LotSyncRun.trigger_type == "manual_fogsoft").limit(1)
+    ))
+    run = session.scalar(select(LotSyncSourceRun)
+        .join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
+        .where(LotSyncSourceRun.source_system == source, LotSyncRun.trigger_type.in_(_FOGSOFT_CATALOGUE_TRIGGERS))
+        .order_by(LotSyncRun.created_at.desc(), LotSyncSourceRun.id.desc()).limit(1))
+    checkpoint = run.checkpoint_json or {} if run else {}
+    if (run is None or run.status != "success" or run.finished_at is None or run.pages_scanned < 1
+            or run.items_failed or run.error_message
+            or checkpoint.get("source_scope") != "fogsoft_acceptance_v1"
+            or checkpoint.get("catalogue_walk_complete") is not True
+            or checkpoint.get("catalogue_end_reached") is not True
+            or checkpoint.get("phase") != "complete"
+            or checkpoint.get("quarantined_records") != 0
+            or checkpoint.get("review_pending") != 0
+            or checkpoint.get("resume_cursor") is not None
+            or checkpoint.get("resumed_from_run_id")):
+        return None, False, manual_configured
+    age = _source_age_seconds(now, run.finished_at)
+    # Twice-daily catalogues have a 12-hour cadence; allow a 2-hour processing grace.
+    valid = (age is not None and 0 <= age <= 14*3600 and _source_age_seconds(run.finished_at, now) == 0 and latest is not None
+             and latest.status == "success" and not latest.items_failed and not latest.error_message)
+    return run.finished_at, valid, manual_configured
+
+
 def list_source_health(
     session: Session,
     *,
@@ -703,6 +740,7 @@ def list_source_health(
             .order_by(LotSyncSourceRun.finished_at.desc(), LotSyncSourceRun.id.desc())
             .limit(1)
         )
+        acceptance_at, acceptance_fresh, manual_configured = _acceptance_catalogue(session, name, latest, now)
         state = states.get(name)
         resilience_metadata = dict(state.metadata_json or {}) if state is not None else {}
         resilience = source_resilience_status(session, name, now=now)
@@ -745,6 +783,9 @@ def list_source_health(
             freshness_status = "delayed"
         else:
             freshness_status = "stale"
+
+        if acceptance_fresh and not current_failure:
+            freshness_status = "fresh"
 
         if complete_age is None:
             coverage_status = "missing"
@@ -815,6 +856,9 @@ def list_source_health(
                 complete_snapshot_age_seconds=complete_age,
                 last_duration_ms=latest.duration_ms if latest is not None else None,
                 last_complete_source_run=bool(latest.complete_source_run) if latest is not None else False,
+                acceptance_catalogue_at=acceptance_at,
+                acceptance_catalogue_fresh=acceptance_fresh and not current_failure,
+                manual_catalogue_configured=manual_configured,
                 last_pages_scanned=int(latest.pages_scanned) if latest is not None else 0,
                 last_items_inserted=int(latest.items_inserted) if latest is not None else 0,
                 last_items_updated=int(latest.items_updated) if latest is not None else 0,

@@ -220,7 +220,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
     runs = LotSyncRun
     catalogue = runs.trigger_type.in_((
         "scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
-        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
+        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr", "manual_fogsoft",
     ))
     order = (runs.created_at.desc(), runs.id.desc())
     run = session.execute(select(runs.created_at, runs.status, runs.trigger_type, runs.id, runs.checkpoint_json)

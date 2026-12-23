@@ -1,0 +1,84 @@
+name: FogSoft targeted catalogue refresh
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: One source only; run separately for each.
+        required: true
+        type: choice
+        options:
+          - zakazrf.ru
+          - utender.ru
+      apply:
+        description: Import verified lots and journal result (otherwise read-only probe).
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fogsoft-targeted-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, bankrotai-home]
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FOGSOFT_SOURCE: ${{ inputs.source }}
+      FOGSOFT_APPLY: ${{ inputs.apply }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Require exact current worker and verify independent new-source acceptance
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $worker = 'bankrotai-home-ingestion-worker'
+          $image = (docker inspect --format '{{.Config.Image}}' $worker).Trim()
+          $running = (docker inspect --format '{{.State.Running}}' $worker).Trim()
+          if ($image -ne "bankrotai-home-api:$env:GITHUB_SHA" -or $running -ne 'true') {
+            throw 'Exact deployed Home worker required'
+          }
+          if ($env:FOGSOFT_SOURCE -notin @('zakazrf.ru','utender.ru')) { throw 'Unsupported source' }
+          if ($env:FOGSOFT_APPLY -eq 'true' -and $env:FOGSOFT_SOURCE -eq 'utender.ru') {
+            .\scripts\verify-etp-canary-acceptance.ps1 -ExpectedSha $env:GITHUB_SHA
+          }
+      - name: Require current restored backup before applying
+        if: inputs.apply
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\BankrotAI\storage\dr-backups'
+          $verified = $false
+          foreach ($file in @(Get-ChildItem -LiteralPath $root -File -Filter 'bankrotai-*.json' | Sort-Object LastWriteTimeUtc -Descending)) {
+            try {
+              $data = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+              if ($data.restore_verification -ne 'passed' -or
+                  $data.source_schema_revision -ne $data.restored_schema_revision -or
+                  -not $data.backup_file -or -not (Test-Path -LiteralPath ([string]$data.backup_file))) { continue }
+              $age = ((Get-Date).ToUniversalTime() - $file.LastWriteTimeUtc).TotalHours
+              if ($age -lt 0 -or $age -gt 59) { continue }
+              $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath ([string]$data.backup_file)).Hash.ToLowerInvariant()
+              if ($digest -eq ([string]$data.sha256).ToLowerInvariant()) { $verified = $true; break }
+            } catch { continue }
+          }
+          if (-not $verified) { throw 'No recent restore-verified backup; do not write' }
+      - name: Run exact selected catalogue and preserve scoped result
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $worker = 'bankrotai-home-ingestion-worker'
+          $head = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/branches/main" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"}).commit.sha
+          if ($head -ne $env:GITHUB_SHA) { throw 'Main advanced; dispatch the new exact release' }
+          $image = (docker inspect --format '{{.Config.Image}}' $worker).Trim()
+          if ($image -ne "bankrotai-home-api:$env:GITHUB_SHA") { throw 'Home image changed' }
+          $argsList = @('exec')
+          if ($env:FOGSOFT_APPLY -eq 'true') {
+            $argsList += @('-e','FOGSOFT_TARGETED_APPROVAL=1','-e','FOGSOFT_BACKUP_VERIFIED=1')
+          }
+          $argsList += @($worker,'python','-m','bankrotai.services.fogsoft_targeted_refresh','--source',$env:FOGSOFT_SOURCE)
+          if ($env:FOGSOFT_APPLY -eq 'true') { $argsList += @('--apply','--expected-sha',$env:GITHUB_SHA) }
+          & docker.exe @argsList
+          if ($LASTEXITCODE -ne 0) { throw 'Targeted refresh did not succeed' }

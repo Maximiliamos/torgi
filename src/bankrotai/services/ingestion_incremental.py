@@ -312,7 +312,7 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
         "review_pending": getattr(result, "review_pending", 0),
         "full_walk_requested": getattr(result, "full_walk_requested", False),
-        "catalogue_walk_complete": bool(getattr(result, "full_walk_requested", False)
+        "catalogue_walk_complete": bool((getattr(result, "full_walk_requested", False) or (getattr(result,"source_scope",None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru","utender.ru"}))
             and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
