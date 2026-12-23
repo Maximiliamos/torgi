@@ -56,3 +56,15 @@ def apply_roseltorg_rental(session, *, source_id, detail, fetched_at, run_id):
     })
     session.flush()
     return True
+
+
+def apply_requested_card_facts(session, *, source_id, detail, fetched_at, run_id):
+    """Dispatch only the scheduled card facts supported by each source."""
+    if detail.source_system == "bidexpert.ru":
+        from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
+        return apply_bidexpert_card_facts(
+            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+    if detail.source_system == "roseltorg.ru" and apply_roseltorg_rental(
+            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id):
+        return {FLAG}
+    return set()
