@@ -843,6 +843,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 observed_fields = _parsed_detail_dates(detail)
                 restored = closed = False
                 card_facts = set()
+                rental_excluded = False
                 geo_updated = 0
                 geo_fields: dict[str, int] = {}
                 with self.session_factory() as session:
@@ -853,6 +854,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     if check_facts:
                         from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
                         card_facts = apply_bidexpert_card_facts(
+                            session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
+                    if self.refresh_card_facts and self.refresh_closures and row.source_system == "roseltorg.ru":
+                        from bankrotai.services.roseltorg_exact_card_facts import apply_roseltorg_rental
+                        rental_excluded = apply_roseltorg_rental(
                             session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
@@ -886,7 +891,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1
                     self.bidexpert_observations["gallery_found" if payload.get("bidexpert_gallery_v1") else "gallery_absent"] += 1
                 outcomes[clock_outcome(detail, observed_fields)] += 1
-                changed = bool(changes or closed or geo_updated or card_facts)
+                changed = bool(changes or closed or geo_updated or card_facts or rental_excluded)
                 result.items_updated += changed
                 result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())
