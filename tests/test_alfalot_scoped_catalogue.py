@@ -56,12 +56,14 @@ def test_zero_returned_raw_rows_is_proven_by_provider_total(monkeypatch):
     assert final.metadata["terminal_verified"] is True
 
 
-@pytest.mark.parametrize("reason", ["changed_total", "unknown", "repeat", "resumed"])
+@pytest.mark.parametrize("reason", ["changed_total", "unknown", "mixed", "repeat", "resumed"])
 def test_scope_rejects_incomplete_or_unclassified_raw_walk(monkeypatch, reason):
     total = 22 if reason == "changed_total" else 21
     first_rows = [row(i) for i in range(20)]
     if reason == "unknown":
         first_rows[0] = row(0, "Имущество")
+    if reason == "mixed":
+        first_rows[0] = row(0, "Оборудование и здание")
     last_rows = [row(20)]
     if reason == "repeat":
         last_rows = [row(0)]
