@@ -81,6 +81,12 @@ def test_isolated_mismatched_and_invalid_detail_are_rejected(monkeypatch):
     assert page.metadata["rejection_codes"]["ssr_schema_changed"] == 1
     assert page.metadata["safe_for_archival"] is False
     assert page.metadata["reconcile_missing"] is False
+    from bankrotai.services.ingestion_incremental import apply_page_metadata, checkpoint_payload
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    result = SourceSyncResult("cdtrf.ru", status="success", catalogue_end_reached=True, full_walk_requested=True)
+    apply_page_metadata(result, page.metadata, page.next_cursor)
+    assert result.review_pending == 3
+    assert not checkpoint_payload(result)["catalogue_walk_complete"]
 
 
 def test_systemic_ssr_breakage_remains_fail_closed(monkeypatch):
@@ -120,6 +126,30 @@ def test_content_level_category_rejections_do_not_abort_a_page(monkeypatch):
     assert len(page.items) == 1
     assert page.metadata["details_rejected"] == 19
     assert page.metadata["systemic_detail_rejections"] == 0
+    from bankrotai.services.ingestion_incremental import apply_page_metadata, checkpoint_payload
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    result = SourceSyncResult("cdtrf.ru", status="success", catalogue_end_reached=True, full_walk_requested=True)
+    apply_page_metadata(result, page.metadata, page.next_cursor)
+    assert result.review_pending == 19
+    assert not checkpoint_payload(result)["catalogue_walk_complete"]
+
+
+@pytest.mark.parametrize("codes,reported,expected", [
+    ({"non_property_claim": 19, "unsupported_property_right": 2}, 21, 0),
+    ({"non_property_claim": 19, "category_unverified": 205, "other_detail_error": 1,
+      "property_not_eligible": 1}, 226, 207),
+    ({"non_property_claim": 4}, 5, 1),
+    ({"non_property_claim": 5}, 4, 1),
+    ({}, 1, 1),
+])
+def test_only_explicit_cdtrf_exclusions_leave_a_terminal_walk_clean(codes, reported, expected):
+    from bankrotai.services.ingestion_incremental import apply_page_metadata, checkpoint_payload
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    result = SourceSyncResult("cdtrf.ru", status="success", catalogue_end_reached=True, full_walk_requested=True)
+    apply_page_metadata(result, {"requested_category_group": "cdtrf_property_nonreconciling",
+                                 "details_rejected": reported, "rejection_codes": codes}, None)
+    assert result.review_pending == expected
+    assert checkpoint_payload(result)["catalogue_walk_complete"] is (expected == 0)
 
 
 def test_network_failure_remains_fail_closed(monkeypatch):
