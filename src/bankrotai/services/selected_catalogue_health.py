@@ -18,7 +18,7 @@ def acceptance_catalogue(
     source_age_seconds: Callable[[Any, Any], int | None],
 ) -> tuple[datetime | None, bool, bool]:
     """Green means the latest *selected* catalogue was exhausted, not a full inventory."""
-    if source not in _FOGSOFT_SOURCES | {"torgi-russia.ru"}:
+    if source not in _FOGSOFT_SOURCES | {"torgi-russia.ru", "alfalot.ru"}:
         return None, False, False
     manual_configured = source == "utender.ru" and bool(session.scalar(
         select(LotSyncSourceRun.id).join(LotSyncRun, LotSyncRun.id == LotSyncSourceRun.sync_run_id)
@@ -30,6 +30,15 @@ def acceptance_catalogue(
         .order_by(LotSyncRun.created_at.desc(), LotSyncSourceRun.id.desc()).limit(1))
     checkpoint = run.checkpoint_json or {} if run else {}
     scope = "fogsoft_acceptance_v1"
+    if source == "alfalot.ru":
+        from bankrotai.connectors.etp_sources.alfalot import PAGE_SIZE, PROVEN_CATALOGUE_SCOPE
+        scope = PROVEN_CATALOGUE_SCOPE
+        total = checkpoint.get("progress_total")
+        if (run is None or checkpoint.get("full_walk_requested") is not True
+                or type(total) is not int or total < 0 or checkpoint.get("progress_current") != total
+                or run.pages_scanned != max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+                or checkpoint.get("connector_checkpoint") is not None):
+            return None, False, manual_configured
     if source == "torgi-russia.ru":
         from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
         region_count = len(PUBLIC_REGION_FILTER_IDS)
