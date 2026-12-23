@@ -188,6 +188,8 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
                     setattr(result, key, value)
         if metadata.get("source_scope") in {"all_provider_regions", "nationwide_uncapped"}:
             result.source_scope = metadata["source_scope"]
+    if result.source_system in {"zakazrf.ru", "utender.ru"} and metadata.get("source_scope") == "fogsoft_acceptance_v1":
+        result.source_scope = "fogsoft_acceptance_v1"
     result.detail_attempts += int(metadata.get("detail_attempts") or 0)
     result.detail_skipped_unchanged += int(metadata.get("detail_skipped_unchanged") or 0)
     result.catalogue_observations += max(0, int(metadata.get("catalogue_lots") or 0))

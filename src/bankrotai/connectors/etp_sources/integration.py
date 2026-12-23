@@ -871,7 +871,7 @@ def build_source_overrides(
     from bankrotai.connectors.etp_sources.ausib import AusibConnector
     from bankrotai.connectors.etp_sources.fabrikant import FabrikantConnector
     from bankrotai.connectors.etp_sources.vertrades import connector_type as vertrades_type
-    from bankrotai.connectors.etp_sources.zakazrf import ZakazRfConnector
+    from bankrotai.connectors.etp_sources.zakazrf import ZakazRfConnector, UtenderConnector
 
     by_id = _profile_map(profiles)
 
@@ -900,6 +900,7 @@ def build_source_overrides(
         "arbbitlot.ru": ArbbitlotConnector,
         "etpu.ru": EtpuConnector,
         "zakazrf.ru": ZakazRfConnector,
+        "utender.ru": UtenderConnector,
         "utpl.ru": UtplConnector,
         "aukcioncenter.ru": AukcionCenterConnector,
         "fabrikant.ru": IntegratedFabrikantConnector,

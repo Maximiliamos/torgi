@@ -243,6 +243,8 @@ def sales_quality(session: Session) -> dict[str, Any]:
                history.pages_scanned, history.items_inserted, history.complete_source_run,
                runs.created_at, runs.id.label("run_id"), runs.trigger_type, runs.status.label("parent"),
                checkpoint["catalogue_end_reached"].as_boolean().label("reached"),
+               checkpoint["source_scope"].as_string().label("source_scope"),
+               checkpoint["catalogue_walk_complete"].as_boolean().label("walk_complete"),
                checkpoint["phase"].as_string().label("phase"),
                checkpoint["resume_cursor"].as_string().label("cursor"),
                checkpoint["progress_current"].as_integer().label("current"),
@@ -290,6 +292,8 @@ def sales_quality(session: Session) -> dict[str, Any]:
                       "run_at": attempt.created_at if attempt else None,
                       "trigger": attempt.trigger_type if attempt else None,
                       "complete": complete, "catalogue_scanned": catalogue_scanned(record),
+                      "acceptance_catalogue_complete": bool(record and record.source_scope == "fogsoft_acceptance_v1"
+                          and record.walk_complete is True and catalogue_scanned(record)),
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,
                       "last_complete": successes.get(source),

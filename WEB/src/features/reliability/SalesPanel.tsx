@@ -26,7 +26,12 @@ const labels: Record<string, string> = {
   preflight_failed: "Сбой предварительной проверки", unknown: "Нет данных", skipped: "Пропущена",
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
+function acceptedCatalogue(row: Item) {
+  return ["zakazrf.ru", "utender.ru"].includes(row.source) && row.status === "success"
+    && row.acceptance_catalogue_complete && row.catalogue_scanned && !row.complete && !row.errors && !row.quarantined;
+}
 function value(row: Item, key: Key) {
+  if (key === "coverage" && acceptedCatalogue(row)) return "Приём заявок: пройден";
   if (key === "coverage" && row.catalogue_scanned && !row.complete) return "Обход без сверки";
   if (key === "coverage") return row.complete ? "Подтверждена" : row.status === "running" ? "Проверяется" : "Не подтверждена";
   if (key === "rejected" || key === "quarantined") return row[key] ?? null;
@@ -134,7 +139,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
         </th>)}</tr></thead>
         <tbody>{rows.map(row => <tr key={row.source}>{visible.map(([key]) => {
           const v = value(row, key);
-          return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : ""}>
+          return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : key === "coverage" && acceptedCatalogue(row) ? "sales-catalogue-ok" : ""}>
             {typeof v === "number" ? number.format(v) : v ?? (!row.counts && metrics.some(([metric]) => metric === key) ? (snapshot.error ? "Нет данных" : "Расчёт…") : "—")}</td>;
         })}</tr>)}</tbody>
       </table>
