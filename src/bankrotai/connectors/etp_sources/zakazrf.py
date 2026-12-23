@@ -446,11 +446,11 @@ def _utender_procedure_schedule(value: str, external_id: str) -> dict[str, str] 
 
 
 
-def _utender_offer_application_start(html: str | bytes, first: datetime, last: datetime) -> datetime | None:
-    """Verify the actual application start cell, not merely a period boundary."""
+def _utender_offer_application_period(html: str | bytes, first: datetime, last: datetime) -> tuple[datetime, datetime] | None:
+    """Verify actual application interval cells, not merely period boundaries."""
     expected = ("дата начала интервала", "дата начала приема заявок на интервале",
                 "дата окончания приема заявок на интервале", "дата окончания интервала")
-    matched: list[datetime] = []
+    matched: list[tuple[datetime, datetime]] = []
     for table in parse_soup(html).select("table"):
         rows = [row for row in table.find_all("tr") if row.find_parent("table") is table]
         for index, row in enumerate(rows):
@@ -472,35 +472,52 @@ def _utender_offer_application_start(html: str | bytes, first: datetime, last: d
                     break
                 dates.append((a, b, c, d))
             else:
-                if dates and dates[0][0] == first and dates[-1][3] == last and dates[-1][2] == last:
-                    matched.append(dates[0][1])
+                if dates and dates[0][0] == first and dates[-1][3] == last:
+                    matched.append((dates[0][1], dates[-1][2]))
     return matched[0] if len(matched) == 1 else None
 
 
-def _corroborate_utender_start(lot: NormalizedLot, detail: NormalizedLot) -> None:
+def _corroborate_utender_start(lot: NormalizedLot, detail: NormalizedLot) -> bool:
+    """Return whether a public-offer list deadline was verified/corrected."""
     if (lot.source_system != UTENDER.source or detail.source_system != UTENDER.source
             or lot.external_id != detail.external_id or lot.application_deadline is None
-            or detail.application_start_at is not None
             or not lot.raw_data.get("individual_lot_identity_verified")
             or not detail.raw_data.get("detail_identity_verified")
             or not detail.raw_data.get("detail_status_verified") or detail.auction_status != "active"):
-        return
+        return False
     candidate = detail.raw_data.get("utender_procedure_schedule")
-    if not isinstance(candidate, dict) or candidate.get("end") != lot.application_deadline.isoformat():
-        return
-    if candidate.get("kind") == "public-offers":
-        if ":public-offers-" not in lot.external_id or lot.auction_at is not None:
-            return
-    elif lot.auction_at is None or candidate.get("auction") != lot.auction_at.isoformat():
-        return
+    if not isinstance(candidate, dict):
+        return False
     try:
         start = datetime.fromisoformat(candidate["start"])
     except (KeyError, TypeError, ValueError):
-        return
-    if start > lot.application_deadline:
-        return
+        return False
+    if candidate.get("kind") == "public-offers":
+        if ":public-offers-" not in lot.external_id or lot.auction_at is not None:
+            return False
+        if lot.application_deadline.isoformat() not in (candidate.get("end"), candidate.get("application_end")):
+            return False
+        try:
+            application_end = datetime.fromisoformat(candidate["application_end"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if start > application_end:
+            return False
+        if ((detail.application_start_at is not None and detail.application_start_at != start)
+                or (detail.application_deadline is not None and detail.application_deadline != application_end)):
+            raise ZakazRfSchemaError("utender.ru: conflicting exact individual and interval application dates")
+        detail.application_start_at = start
+        detail.application_deadline = application_end
+        detail.raw_data["utender_procedure_schedule_verified"] = True
+        return True
+    if (detail.application_start_at is not None
+            or candidate.get("end") != lot.application_deadline.isoformat()
+            or lot.auction_at is None or candidate.get("auction") != lot.auction_at.isoformat()
+            or start > lot.application_deadline):
+        return False
     detail.application_start_at = start
     detail.raw_data["utender_procedure_schedule_verified"] = True
+    return False
 
 
 def parse_detail(
@@ -540,14 +557,15 @@ def parse_detail(
         start = None
     procedure_schedule = _utender_procedure_schedule(text_value, external_id) if site == UTENDER else None
     if procedure_schedule and procedure_schedule["kind"] == "public-offers":
-        app_start = _utender_offer_application_start(
+        application_period = _utender_offer_application_period(
             html, datetime.fromisoformat(procedure_schedule["start"]), datetime.fromisoformat(procedure_schedule["end"]),
         )
-        if app_start is None:
+        if application_period is None:
             procedure_schedule = None
         else:
             procedure_schedule["first_interval"] = procedure_schedule["start"]
-            procedure_schedule["start"] = app_start.isoformat()
+            procedure_schedule["start"] = application_period[0].isoformat()
+            procedure_schedule["application_end"] = application_period[1].isoformat()
     composition = _utender_asset_composition(text_value) if site == UTENDER else None
 
     return NormalizedLot(
@@ -848,12 +866,13 @@ class ZakazRfConnector(AuctionConnector):
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
         detail = await self.fetch_lot(lot.external_id)
+        corrected_public_deadline = (self.source_id == UTENDER.source and _corroborate_utender_start(lot, detail))
         for field in ("application_deadline", "auction_at"):
+            if field == "application_deadline" and corrected_public_deadline:
+                continue
             listed, confirmed = getattr(lot, field), getattr(detail, field)
             if listed is not None and confirmed is not None and listed != confirmed:
                 raise ZakazRfSchemaError(f"{self.source_id}: conflicting exact catalogue and detail dates: {field}")
-        if self.source_id == UTENDER.source:
-            _corroborate_utender_start(lot, detail)
         end = detail.application_deadline or lot.application_deadline
         if detail.application_start_at and end and detail.application_start_at > end:
             raise ZakazRfSchemaError(f"{self.source_id}: contradictory application interval")
