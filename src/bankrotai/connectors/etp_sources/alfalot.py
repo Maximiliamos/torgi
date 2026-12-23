@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from bankrotai.connectors.base import ConnectorHealth, ConnectorPage
 from bankrotai.connectors.etp_sources.alfalot_audit import (
-    canonical_lot_url, extract_detail_fields, lot_entity_from_url,
+    canonical_lot_url, extract_detail_fields, lot_entity_from_url, property_candidate,
 )
 from bankrotai.connectors.etp_sources.common import (
     EtpSearchFilters, HtmlEtpConnector, SourceAccessError, SourceSchemaError, _safe_provider_url,
@@ -235,7 +235,9 @@ class AlfalotConnector(HtmlEtpConnector):
                 # A generic "other" or incidental vehicle mention is not a
                 # proven exclusion. Keep existing import behavior, but never
                 # emit a complete scope receipt for unclassified raw rows.
-                if not explicit_nonproperty_category(row.get("title") or ""):
+                title = row.get("title") or ""
+                if (not explicit_nonproperty_category(title) or extract_cadastral_numbers(title)
+                        or property_candidate(title) in {"mixed_unverified", "property_candidate_unverified"}):
                     self._scope_clean = False
                 continue
             lot = await self.fetch_lot("alfalot.ru:"+entity)
