@@ -258,3 +258,66 @@ def test_missing_price_does_not_inherit_historical_amount(price_row):
                             external_id="rus-on.ru:900001")
     assert lot.start_price is None
     assert lot.auction_status == "paused"
+
+
+
+def _ruson_terminal_markup(*, second_page=21, future=False, filter_label="Прием заявок"):
+    def nav(active):
+        items = "".join(
+            f'<li{" class=active" if n == active else ""}><a onclick="pagenum_send({n})">{n}</a></li>'
+            for n in range(11, 23 if future else 22))
+        return f'<ul class="pagination">{items}</ul>'
+    return (f'<select name="trade_state"><option selected>{filter_label}</option></select>'
+            '<form id="tradesearch" method="get"><input name="pagenum">'
+            '<a href="/bankrot/lot_view.php?lot_nid=115011">Земельный участок</a>'
+            + nav(21) + nav(second_page) + '</form>')
+
+
+def test_ruson_registered_acceptance_connector_proves_native_two_pagers(monkeypatch):
+    import asyncio
+    from bankrotai.connectors.etp_sources import acceptance
+    from bankrotai.connectors.registry import connector_registry
+    from requests import Response
+    c = connector_registry.create("rus-on.ru")
+    acceptance.configure(c, "rus-on.ru")
+    def request(session, method, url, **kwargs):
+        assert method == "get" and kwargs["params"] == {"trade_state": "Прием заявок", "pagenum": 21}
+        response = Response(); response.status_code = 200
+        response.url = "https://rus-on.ru/bankrot/trade_list.php"
+        response._content = _ruson_terminal_markup().encode()
+        return response
+    monkeypatch.setattr(acceptance, "request_with_retries", request)
+    page = asyncio.run(c.search({}, "21"))
+    assert len(page.items) == 1 and page.next_cursor is None
+    assert page.metadata["catalogue_pagination"] == "terminal"
+
+
+def test_ruson_native_terminal_rejects_conflicting_pager_and_future_or_missing_control():
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+    from bankrotai.connectors.etp_sources.pagination import page_evidence
+    html = _ruson_terminal_markup()
+    assert page_evidence("rus-on.ru", html, 21, None, None, 14) == "terminal"
+    assert page_evidence("rus-on.ru", html.split("</ul>")[0] + "</ul>", 21, None, None, 14) == "unknown"
+    assert page_evidence("rus-on.ru", html.replace('<a onclick="pagenum_send(20)">20</a>', ""),
+                         21, None, None, 14) == "unknown"
+    assert page_evidence("rus-on.ru", _ruson_terminal_markup(future=True), 21, None, None, 14) == "unknown"
+    with pytest.raises(SourceSchemaError, match="wrong current page"):
+        page_evidence("rus-on.ru", _ruson_terminal_markup(second_page=20), 21, None, None, 14)
+    with pytest.raises(SourceSchemaError, match="wrong current page"):
+        page_evidence("rus-on.ru", html, 22, None, None, 14)
+
+
+def test_ruson_native_terminal_requires_acceptance_filter(monkeypatch):
+    import asyncio
+    from bankrotai.connectors.etp_sources import acceptance
+    from bankrotai.connectors.etp_sources.common import SourceSchemaError
+    from bankrotai.connectors.registry import connector_registry
+    from requests import Response
+    c = connector_registry.create("rus-on.ru")
+    acceptance.configure(c, "rus-on.ru")
+    response = Response(); response.status_code = 200
+    response.url = "https://rus-on.ru/bankrot/trade_list.php"
+    response._content = _ruson_terminal_markup(filter_label="Торги завершены").encode()
+    monkeypatch.setattr(acceptance, "request_with_retries", lambda *a, **k: response)
+    with pytest.raises(SourceSchemaError, match="acceptance filter"):
+        asyncio.run(c.search({}, "21"))
