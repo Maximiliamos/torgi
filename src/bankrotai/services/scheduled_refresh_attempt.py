@@ -16,6 +16,22 @@ SCHEDULED_PAUSE_TRIGGER = "scheduled_pause"
 SCHEDULED_PAUSE_REASONS = frozenset({"catalogue_paused", "catalogue_discovery_paused"})
 
 
+def _pause_id(task_id: str | None) -> str:
+    return "pause-" + str(uuid5(NAMESPACE_URL, f"bankrotai:scheduled-pause:{task_id}") if task_id else uuid4())
+
+
+def recorded_scheduled_pause(*, task_id: str | None, session_factory: Callable[[], Session]) -> dict[str, Any] | None:
+    """A redelivered task that already skipped does not start after unpausing."""
+    if not task_id:
+        return None
+    with session_factory() as session:
+        marker = session.get(LotSyncRun, _pause_id(task_id))
+        if (marker is not None and marker.trigger_type == SCHEDULED_PAUSE_TRIGGER
+                and marker.status == "skipped" and isinstance(marker.result_json, dict)):
+            return {"run_id": marker.id, **marker.result_json}
+    return None
+
+
 def record_scheduled_pause(
     *,
     mode: str,
@@ -26,7 +42,7 @@ def record_scheduled_pause(
     """Record the skipped schedule only; never claim, inspect or clear a sync lease."""
     if reason not in SCHEDULED_PAUSE_REASONS or mode not in {"fast", "full", "incremental"}:
         raise ValueError("Invalid scheduled pause marker")
-    run_id = "pause-" + str(uuid5(NAMESPACE_URL, f"bankrotai:scheduled-pause:{task_id}") if task_id else uuid4())
+    run_id = _pause_id(task_id)
     now = utc_now()
     payload: dict[str, Any] = {"status": "skipped", "reason": reason, "mode": mode}
     with session_factory() as session:
