@@ -26,6 +26,12 @@ from bankrotai.services.source_resilience import source_circuit_blocks, source_g
 SOURCES = ("zakazrf.ru", "utender.ru")
 MAX_PAGES = 30
 MAX_LOTS = 500
+MAX_IDLE_WAIT_SECONDS = 1500
+IDLE_POLL_SECONDS = 5
+
+
+class DurableRunBusyError(RuntimeError):
+    """The existing durable run must conclude before a targeted operation."""
 
 
 def check_operator_window(source: str) -> None:
@@ -41,7 +47,23 @@ def check_operator_window(source: str) -> None:
         if session.scalar(select(LotSyncRun.id).where(LotSyncRun.status.in_(("queued", "running"))).limit(1)):
             # An expired lease is still an unresolved run. No repair is included
             # in this targeted operation.
-            raise RuntimeError("Another durable run is queued/running; do not clear its lease")
+            raise DurableRunBusyError("Another durable run is queued/running; do not clear its lease")
+
+
+async def wait_for_operator_window(source: str, *, timeout_seconds: int = 0) -> None:
+    """Read-only bounded polling; never clear a lease or bypass a safety gate."""
+    if not 0 <= timeout_seconds <= MAX_IDLE_WAIT_SECONDS:
+        raise ValueError(f"Idle wait must be between 0 and {MAX_IDLE_WAIT_SECONDS} seconds")
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            check_operator_window(source)
+            return
+        except DurableRunBusyError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            await asyncio.sleep(min(IDLE_POLL_SECONDS, remaining))
 
 
 async def probe_catalogue(source: str) -> tuple[list[ConnectorPage], dict]:
@@ -64,6 +86,7 @@ async def probe_catalogue(source: str) -> tuple[list[ConnectorPage], dict]:
         details = []
         for lot in page.items:
             await asyncio.sleep(2)
+            check_operator_window(source)
             # Exact detail, including nonproperty lots. No reference to the DB
             # and no credentials. Prevent misleading fallback on a failed card.
             detail = await connector.enrich_lot(lot)
@@ -146,7 +169,17 @@ def main():
     parser.add_argument("--source", required=True, choices=SOURCES)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--expected-sha")
+    parser.add_argument("--wait-only", action="store_true", help="Check gates without contacting sources")
+    parser.add_argument("--wait-for-idle-seconds", type=int, default=0)
     args = parser.parse_args()
+    if args.wait_only:
+        if args.apply:
+            parser.error("--wait-only cannot be combined with --apply")
+        asyncio.run(wait_for_operator_window(args.source, timeout_seconds=args.wait_for_idle_seconds))
+        print(json.dumps({"source": args.source, "idle_window": True, "writes": False}))
+        return 0
+    if args.wait_for_idle_seconds:
+        parser.error("--wait-for-idle-seconds requires --wait-only")
     result = asyncio.run(execute(args.source, apply=args.apply, expected_sha=args.expected_sha))
     print(json.dumps(result, ensure_ascii=False, default=str))
     return 0 if (not args.apply or result["result"]["status"] == "success") else 1
