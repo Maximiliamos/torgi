@@ -278,3 +278,88 @@ def test_targeted_workflow_preserves_home_write_gates():
     assert "bankrotai.services.fogsoft_targeted_refresh" in workflow
     assert "automatic_nationwide_lot_refresh_task" not in workflow
     assert "publish_dirty_map" not in workflow
+
+
+def test_torgi_russia_green_only_after_proven_clean_default_regions_walk(monkeypatch):
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_incremental import checkpoint_payload
+    from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
+
+    source = "torgi-russia.ru"
+    regions = len(PUBLIC_REGION_FILTER_IDS)
+    _isolate_source_registry(monkeypatch, configured=(source,), registered=(source,))
+    result = SourceSyncResult(source, status="success", catalogue_end_reached=True)
+    result.phase = "complete"
+    result.full_walk_requested = True
+    result.pages_scanned = 1239
+    result.progress_current = result.progress_total = regions
+    receipt = checkpoint_payload(result)
+    assert receipt["source_scope"] == "torgi_russia_property_regions_v1"
+    assert receipt["catalogue_walk_complete"] is True
+    assert not result.complete_source_run
+    for overrides, age, status, pages, expected in (
+        ({}, 8, "success", 1239, True),
+        ({"source_scope": None}, 0, "success", 1239, False),
+        ({"catalogue_walk_complete": None, "catalogue_end_reached": None, "review_pending": None}, 0, "success", 1239, False),
+        ({"review_pending": 3212, "quarantined_records": 14}, 0, "partial", 1229, False),
+        ({"review_pending": 1}, 0, "success", 1239, False),
+        ({"quarantined_records": 1}, 0, "success", 1239, False),
+        ({"catalogue_walk_complete": False}, 0, "success", 1239, False),
+        ({"catalogue_end_reached": False}, 0, "success", 1239, False),
+        ({"full_walk_requested": False}, 0, "success", 1239, False),
+        ({"progress_total": regions - 1}, 0, "success", 1239, False),
+        ({"progress_current": regions - 1}, 0, "success", 1239, False),
+        ({"resume_cursor": "region:15:10"}, 0, "success", 1239, False),
+        ({"resumed_from_run_id": "previous"}, 0, "success", 1239, False),
+        ({}, 0, "success", regions - 1, False),
+        ({}, 15, "success", 1239, False),
+    ):
+        factory = _sessions()
+        with factory() as session:
+            now = utc_now() - timedelta(hours=age)
+            session.add(LotSyncRun(id="catalogue", trigger_type="scheduled_incr", status=status,
+                                  created_at=now, started_at=now, finished_at=now))
+            session.flush()
+            session.add(LotSyncSourceRun(sync_run_id="catalogue", source_system=source,
+                status=status, started_at=now, finished_at=now, pages_scanned=pages,
+                complete_source_run=False, checkpoint_json={**receipt, **overrides}))
+            session.commit()
+            health = reliability_sources(session)
+            row = next(r for r in health["items"] if r["canonical_id"] == source)
+            assert bool(health["healthy"]) is expected, overrides
+            assert row["acceptance_catalogue_fresh"] is expected
+            assert row["last_complete_success_at"] is None
+            assert row["coverage_status"] == "missing"
+
+
+def test_torgi_russia_date_success_cannot_mask_new_incomplete_catalogue(monkeypatch):
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_incremental import checkpoint_payload
+    from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
+
+    source = "torgi-russia.ru"
+    regions = len(PUBLIC_REGION_FILTER_IDS)
+    _isolate_source_registry(monkeypatch, configured=(source,), registered=(source,))
+    proven = SourceSyncResult(source, status="success", catalogue_end_reached=True)
+    proven.phase = "complete"
+    proven.full_walk_requested = True
+    proven.pages_scanned = 1239
+    proven.progress_current = proven.progress_total = regions
+    with _sessions()() as session:
+        for key, trigger, status, age, receipt in (
+            ("old", "scheduled_incr", "success", 3, checkpoint_payload(proven)),
+            ("partial", "scheduled_incr", "partial", 2, {"catalogue_end_reached": True,
+                    "catalogue_walk_complete": False, "review_pending": 3212, "quarantined_records": 14}),
+            ("date", "auction_dates", "success", 0, {}),
+        ):
+            now = utc_now() - timedelta(hours=age)
+            session.add(LotSyncRun(id=key, trigger_type=trigger, status=status,
+                                  created_at=now, started_at=now, finished_at=now))
+            session.flush()
+            session.add(LotSyncSourceRun(sync_run_id=key, source_system=source,
+                status=status, started_at=now, finished_at=now, pages_scanned=1239,
+                complete_source_run=False, checkpoint_json=receipt))
+        session.commit()
+        row = next(r for r in reliability_sources(session)["items"] if r["canonical_id"] == source)
+        assert row["overall_status"] != "healthy"
+        assert row["acceptance_catalogue_fresh"] is False
