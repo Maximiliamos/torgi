@@ -71,6 +71,15 @@ describe("API client", () => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has("X-Production-Retry-Probe")).toBe(false);
   });
 
+  it("retries a rate-limited GET after the server's Retry-After delay", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("limited", { status: 429, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    await expect(requestJson<{ ok: boolean }>("/api/map/lots/1")).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("never retries a mutation", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response("temporary", { status: 503 }));
