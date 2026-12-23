@@ -187,6 +187,7 @@ def test_utender_start_from_verified_native_procedure_requires_exact_catalogue_d
 
     listed = parse_catalogue_page(fixture(UTENDER, public_offer=public_offer), site=UTENDER, acceptance_only=True)[0]
     end = "20.01.2027 14:00" if matching_end else "21.01.2027 14:00"
+    application_end = "20.01.2027 13:59" if matching_end else "21.01.2027 13:59"
     if public_offer:
         header = f"""Информация о публичном предложении №0065256
         Дата начала первого интервала: 22.12.2026 17:00
@@ -198,7 +199,7 @@ def test_utender_start_from_verified_native_procedure_requires_exact_catalogue_d
     interval_table = (f"""<table><tr><th>Дата начала интервала</th>
     <th>Дата начала приема заявок на интервале</th><th>Дата окончания приема заявок на интервале</th>
     <th>Дата окончания интервала</th></tr><tr><td>22.12.2026 17:00</td><td>22.12.2026 18:00</td>
-    <td>{end}</td><td>{end}</td></tr></table>""" if public_offer else "")
+    <td>{application_end}</td><td>{end}</td></tr></table>""" if public_offer else "")
     html = f"""<html><body>{header}
     Информация о лоте №1 Номер: 1 Наименование: Земельный участок
     Статус: Приём заявок Начальная цена, руб.: 1000,00
@@ -217,7 +218,7 @@ def test_utender_start_from_verified_native_procedure_requires_exact_catalogue_d
     monkeypatch.setattr(connector, "fetch_lot", read)
     merged = asyncio.run(connector.enrich_lot(listed))
     assert merged.application_start_at == (datetime(2026, 12, 22, 18) if matching_end else None)
-    assert merged.application_deadline == datetime(2027, 1, 20, 14)
+    assert merged.application_deadline == (datetime(2027, 1, 20, 13, 59) if public_offer and matching_end else datetime(2027, 1, 20, 14))
     assert merged.auction_at == (None if public_offer else datetime(2027, 1, 25, 14))
     assert merged.raw_data.get("utender_procedure_schedule_verified", False) is matching_end
 
