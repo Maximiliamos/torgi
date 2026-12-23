@@ -314,7 +314,14 @@ async def log_requests(request: Request, call_next):
     client_ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
     rate_limit_key = f"user:{actor.id}" if actor is not None else f"ip:{client_ip}"
     if not await asyncio.to_thread(_consume_rate_limit, rate_limit_key):
-        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+        # The limiter uses fixed minute buckets. Tell well-behaved clients when
+        # the next bucket begins instead of encouraging immediate retry storms.
+        retry_after = max(1, int(60 - (time.time() % 60)) + 1)
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Rate limit exceeded"},
+            headers={"Retry-After": str(retry_after)},
+        )
 
     start_time = time.time()
     logger.info("Incoming request: request_id=%s method=%s url=%s", request_id, request.method, request.url)
