@@ -17,13 +17,15 @@ from bankrotai.connectors.etp_sources.common import (
 )
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_area, extract_cadastral_numbers
-from bankrotai.services.asset_category import classify_category
+from bankrotai.services.asset_category import classify_category, explicit_nonproperty_category
 from bankrotai.services.property_address_evidence import extract_asset_property_address
 from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+from bankrotai.services.source_eligibility_evidence import exclusion_reason
 from bankrotai.torgi_russia_status import public_auction_status
 
 API_URL = "https://etp.alfalot.ru/searchServlet"
 PAGE_SIZE = 20
+PROVEN_CATALOGUE_SCOPE = "alfalot_gd_sale_v1"
 
 
 def catalogue_params(page):
@@ -147,6 +149,9 @@ def normalize_detail(row, content, *, checked_at):
 class AlfalotConnector(HtmlEtpConnector):
     _seen_entities: set[str]
     _catalogue_rows: dict[str, dict]
+    _scope_total: int | None
+    _scope_clean: bool
+    _scope_next_page: int
     safe_for_reconciliation = False
     detail_enrichment_version = 1
     capabilities = frozenset({"search", "fetch_lot", "detail_enrichment", "healthcheck"})
@@ -208,8 +213,13 @@ class AlfalotConnector(HtmlEtpConnector):
         page = max(1, int(cursor or normalized.page))
         if page == 1 or not hasattr(self, "_seen_entities"):
             self._seen_entities, self._catalogue_rows = set(), {}
+            self._scope_total, self._scope_clean, self._scope_next_page = None, page == 1, 1
         response = await asyncio.to_thread(self._request, page)
         rows, total = parse_catalogue(response.json(), page=page)
+        if self._scope_total is None:
+            self._scope_total = total
+        self._scope_clean = self._scope_clean and self._scope_total == total and page == self._scope_next_page
+        self._scope_next_page = page + 1
         lots = []
         for row in rows:
             entity = lot_entity_from_url(row["lotLink"])
@@ -222,17 +232,29 @@ class AlfalotConnector(HtmlEtpConnector):
             # Scope comes from this individual asset, never the procedure title.
             category = classify_category(row.get("title") or "", "")
             if category in {"other", "car", "equipment", "receivable", "commodity"}:
+                # A generic "other" or incidental vehicle mention is not a
+                # proven exclusion. Keep existing import behavior, but never
+                # emit a complete scope receipt for unclassified raw rows.
+                if not explicit_nonproperty_category(row.get("title") or ""):
+                    self._scope_clean = False
                 continue
             lot = await self.fetch_lot("alfalot.ru:"+entity)
+            if (lot.raw_data or {}).get("detail_identity_verified") is not True or (lot.raw_data or {}).get("detail_status_verified") is not True:
+                self._scope_clean = False
             if is_sale_real_estate_lot(lot):
                 lots.append(lot)
+            elif not exclusion_reason(lot):
+                self._scope_clean = False
         more = (page-1)*PAGE_SIZE+len(rows) < total
+        scope = (PROVEN_CATALOGUE_SCOPE if not more and self._scope_clean
+                 and len(self._seen_entities) == total else None)
         return ConnectorPage(items=lots, next_cursor=str(page+1) if more else None, metadata={
             "raw_ids": ["alfalot.ru:" + str(lot_entity_from_url(row["lotLink"])) for row in rows],
             "source": self.source_id, "page": page, "catalogue_items": len(rows), "total_items": total,
             "items_on_page": len(lots), "complete_source_inventory": False, "safe_for_archival": False,
             "reconcile_missing": False, "catalogue_scope": "public_GD_SALE_DEBTOR_SALE",
-            "terminal_verified": not more, "response_url": response.url})
+            "terminal_verified": not more, "response_url": response.url,
+            "source_scope": scope, "progress_current": len(self._seen_entities), "progress_total": total})
 
     async def fetch_lot(self, external_id):
         prefix = "alfalot.ru:"
