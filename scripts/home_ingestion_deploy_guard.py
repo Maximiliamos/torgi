@@ -65,9 +65,13 @@ def _waitable(session, run, now: datetime) -> None:
     if (_naive_utc(run.started_at) > heartbeat or not 0 <= (now - heartbeat).total_seconds() <= MAX_HEARTBEAT_AGE_SECONDS
             or _naive_utc(run.lease_expires_at) <= now):
         raise GuardBlocked("Stale, expired or invalid durable heartbeat/lease; do not repair")
+    _wait_controls(session, run.trigger_type)
+
+
+def _wait_controls(session, trigger_type: str) -> None:
     holds = {"catalogue_paused"}
     # A discovery-only hold deliberately permits an exact-card date wave.
-    if run.trigger_type != "auction_dates":
+    if trigger_type != "auction_dates":
         holds.add("catalogue_discovery_paused")
     settings = session.scalars(select(AppSetting).where(AppSetting.key.in_(holds))).all()
     if any(str(row.value).strip().casefold() in {"1", "true", "yes", "on"} for row in settings):
@@ -108,6 +112,9 @@ def wait_for_idle(
                     original = session.get(LotSyncRun, initial_id)
                     if original is None or original.status not in TERMINAL or original.finished_at is None:
                         raise GuardBlocked("Original durable run has no explicit terminal receipt")
+                    if monotonic() > deadline:
+                        raise GuardBlocked("Terminal receipt observed after deployment deadline")
+                    _wait_controls(session, original.trigger_type)
                 emit("NATIONWIDE_INGESTION_IDLE")
                 return
             if wait_seconds == 0:
