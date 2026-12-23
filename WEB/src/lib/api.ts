@@ -252,7 +252,7 @@ export type SourceHealth = {
   last_items_failed: number;
 };
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
-const RETRYABLE_READ_STATUSES = new Set([502, 503, 504]);
+const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
 const READ_RETRY_DELAY_MS = 250;
 const TEMPORARY_UNAVAILABLE_MESSAGE =
   "Сервис временно недоступен. Повторите попытку через несколько секунд.";
@@ -278,6 +278,26 @@ async function waitForReadRetry(signal?: AbortSignal) {
   });
 }
 
+function retryDelayMs(response: Response): number {
+  const retryAfter = response.headers.get("Retry-After");
+  if (!retryAfter) return READ_RETRY_DELAY_MS;
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const retryAt = Date.parse(retryAfter);
+  return Number.isNaN(retryAt) ? READ_RETRY_DELAY_MS : Math.max(0, retryAt - Date.now());
+}
+
+async function waitForRetryDelay(delayMs: number, signal?: AbortSignal) {
+  if (delayMs <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(resolve, delayMs);
+    signal?.addEventListener("abort", () => {
+      window.clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+    }, { once: true });
+  });
+}
+
 async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = {}, maxAttempts?: number) {
   const method = (init.method || "GET").toUpperCase();
   const attempts = maxAttempts ?? (method === "GET" || method === "HEAD" ? 2 : 1);
@@ -291,7 +311,9 @@ async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = 
       if (!RETRYABLE_READ_STATUSES.has(response.status) || attempt === attempts - 1) {
         return response;
       }
+      const delayMs = retryDelayMs(response);
       await response.body?.cancel();
+      await waitForRetryDelay(delayMs, init.signal ?? undefined);
     } catch (error) {
       if (isAbortError(error)) throw error;
       lastError = error;
