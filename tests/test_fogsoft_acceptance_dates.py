@@ -123,6 +123,8 @@ def test_utender_registered_as_pilot_not_enabled_without_live_contract():
     assert c.safe_for_reconciliation is False
     assert "fetch_lot" in c.capabilities
     assert "utender.ru" not in {s.source_id for s in default_source_specs()}
+    from bankrotai.services.etp_all_sources_campaign import BLOCKED, RUNNABLE
+    assert "utender.ru" in BLOCKED and "utender.ru" not in RUNNABLE
 
 
 def test_unobserved_detail_deadline_never_uses_next_field_or_date_only():
