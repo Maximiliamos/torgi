@@ -574,6 +574,7 @@ class AukcionCenterConnector(HtmlEtpConnector):
     async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
         from bankrotai.connectors.etp_sources.aukcioncenter import (
             has_next_page,
+            has_verified_terminal_pager,
             parse_listing,
         )
 
@@ -582,11 +583,17 @@ class AukcionCenterConnector(HtmlEtpConnector):
         lots = parse_listing(cast(Any, self.profile), response.content, page=page, active_filter=True)
         if not lots:
             raise SourceSchemaError("aukcioncenter.ru: no verified individual lots")
+        next_cursor = str(page + 1) if has_next_page(response.content, page) else None
+        pagination = (
+            "terminal" if next_cursor is None and has_verified_terminal_pager(
+                response.content, page=page, response_url=response.url,
+            ) else page_evidence(self.source_id, response.content, page, next_cursor, None, len(lots))
+        )
         return ConnectorPage(
             items=lots,
-            next_cursor=str(page + 1) if has_next_page(response.content, page) else None,
+            next_cursor=next_cursor,
             metadata={
-                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if has_next_page(response.content, page) else None, None, len(lots)),
+                "catalogue_pagination": pagination,
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),
@@ -731,6 +738,10 @@ class SistematorgConnector(AuctionConnector):
                 "page": page,
                 "items_on_page": len(lots),
                 "catalogue_rejects": dict(parsed.rejects),
+                # Rejects count malformed procedure rows, not their unknowable lots.
+                "quarantined_records": sum(parsed.rejects.values()),
+                "quarantine_reasons": {f"sistematorg_{reason}": count for reason, count in parsed.rejects.items()},
+                "raw_ids": [item.external_id for procedure in parsed.procedures for item in procedure.lots],
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,
