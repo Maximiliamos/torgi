@@ -50,7 +50,7 @@ def check_429(response: requests.Response) -> None:
     excerpt = BeautifulSoup(response.content[:65536], "html.parser").get_text(" ", strip=True)
     challenge = bool(re.search(r"\bпроверка\s+браузера\b", excerpt, re.I))
     reason = BROWSER_OBSERVATION if challenge else f"{SOURCE}: HTTP 429 from public GET"
-    delay = retry_after_seconds(response.headers.get("Retry-After"))
+    delay = retry_after_seconds(getattr(response, "headers", {}).get("Retry-After"))
     if delay is not None:
         reason += f"; Retry-After: {delay}"
     raise requests.HTTPError(reason, response=response)
