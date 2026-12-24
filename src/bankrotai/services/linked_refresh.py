@@ -35,6 +35,9 @@ def pending(rows, now):
             # An empty item shell is not a verified method. Retry gaps without
             # repeatedly fetching cards with an already confirmed method.
             interval = timedelta(days=1) if last_vtb and raw[direct_sale.KEY].get("method") else timedelta(hours=1)
+            if last_vtb and direct_sale.normalized(raw[direct_sale.KEY].get("method")) == "торги":
+                if len(raw[direct_sale.KEY].get("schedule") or {}) < 3:
+                    interval = timedelta(hours=1)
             if not last_vtb or now - last_vtb >= interval:
                 groups["vtb"].append((last_vtb.isoformat() if last_vtb else "", False, -row.id,
                                       (row.source_system, row.external_id, url)))
@@ -149,7 +152,7 @@ async def refresh_methods(worker, run_id, entries, access_error):
             if access_error(session, source):
                 break
         try:
-            method = await worker._await_with_lease_heartbeat(run_id, asyncio.to_thread(direct_sale.fetch_method, url))
+            method, schedule = await worker._await_with_lease_heartbeat(run_id, asyncio.to_thread(direct_sale.fetch_method, url))
         except requests.RequestException as exc:
             log.warning("VTB sale method deferred (%s)", type(exc).__name__)
             break
@@ -158,7 +161,7 @@ async def refresh_methods(worker, run_id, entries, access_error):
             if (not row or row.is_archived or not row.is_active or row.source_system != source
                     or row.external_id != external_id or direct_sale.vtb_url(row.raw_data or {}) != url):
                 continue
-            record = {"source": source, "external_id": external_id, "url": url, "method": method,
+            record = {"source": source, "external_id": external_id, "url": url, "method": method, "schedule": schedule,
                       "checked": datetime.now(timezone.utc).isoformat()}
             row.raw_data = {**row.raw_data, direct_sale.KEY: record}
             session.commit()

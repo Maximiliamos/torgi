@@ -68,7 +68,7 @@ def auction_timing_kind(source) -> str:
     original_value = raw.get("raw")
     original = original_value if isinstance(original_value, dict) else {}
     linked = evidence(source).get("kind") if source.source_system != "roseltorg.ru" else None
-    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice"}:
+    if linked in {"sealed_bids", "minimum_price", "public_offer", "auction", "notice", "competition"}:
         return linked
     external_id = getattr(source, "external_id", None)
     form_receipt = exact_timing_form_receipt(source, raw)
@@ -248,7 +248,11 @@ def source_auction_date(source, field: str) -> datetime | None:
             # Legacy enrichment could read recommendation timelines. Keep
             # historical values in storage, but do not present them as facts.
             return None
-    return to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
+    clock = to_moscow_datetime(value) or to_moscow_datetime(evidence(source).get(field))
+    if not clock and source.source_system == "torgi-russia.ru":
+        from bankrotai.services.direct_sale import verified_vtb_clock
+        return to_moscow_datetime(verified_vtb_clock(source, field))
+    return clock
 
 
 def has_public_offer_period(source) -> bool:
