@@ -3,7 +3,8 @@
 The observed catalogue and details are server-rendered HTML. JavaScript is
 intentionally disabled: this collector cannot solve browser verification and
 does not support JS-only pages. One exact top-level GET per navigation. No
-cookies/credentials, user-agent overrides, stealth, proxy or challenge solving.
+cookies/credentials, stealth, proxy or challenge solving. Explicit crawler
+identification and the provider's durable request limits are mandatory.
 """
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ from typing import Any
 from bankrotai.connectors.etp_sources.common import SourceAccessError
 from bankrotai.connectors.etp_sources.electro_torgi import HOST, LISTING_URL, SOURCE
 from bankrotai.services.electro_torgi_access import provider_response_failure, retry_after_seconds
-from bankrotai.services.electro_torgi_request_budget import RequestSlot, electro_request_slot
+from bankrotai.services.electro_torgi_request_budget import RequestSlot, electro_request_slot, shared_gap_seconds
+from bankrotai.services.electro_torgi_provider_policy import RobotsPolicy, ROBOTS_URL, identified_user_agent
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.source_access_guard import require_source_access
 
@@ -50,7 +52,7 @@ def browser_mode() -> bool:
 
 def _require_browser_approval() -> None:
     if not browser_mode():
-        raise SourceAccessError(f"{SOURCE}: browser transport not enabled")
+        raise SourceAccessError(f"{SOURCE}: automatic bulk access not approved: browser transport not enabled")
     approved = parse_timestamp(os.environ.get(BROWSER_APPROVAL_ENV))
     if approved is None or approved > datetime.now(timezone.utc):
         raise SourceAccessError(
@@ -75,6 +77,8 @@ class ElectroBrowserTransport:
         self._timeout_ms = max(1000, min(25_000, int(timeout * 1000)))
         self._stack = ExitStack()
         self._page: Any = None
+        self._cdp: Any = None
+        self._main_frame_id: str | None = None
         self._allowed_url: str | None = None
         self._requested = False
         self._first_status: int | None = None
@@ -83,9 +87,16 @@ class ElectroBrowserTransport:
         self._started = 0.0
         self._navigations = 0
         self._locked = False
+        self._robots: RobotsPolicy | None = None
+        self._approval_epoch: float | None = None
 
     def __enter__(self) -> ElectroBrowserTransport:
         _require_browser_approval()
+        user_agent = identified_user_agent()
+        approved = parse_timestamp(os.environ.get(BROWSER_APPROVAL_ENV))
+        if approved is None:
+            raise SourceAccessError(f"{SOURCE}: provider approval unavailable")
+        self._approval_epoch = approved.timestamp()
         if not _SOURCE_BROWSER_LOCK.acquire(blocking=False):
             raise SourceAccessError(f"{SOURCE}: browser source already in use; no parallel collection")
         self._locked = True
@@ -99,14 +110,18 @@ class ElectroBrowserTransport:
             playwright = self._stack.enter_context(sync_playwright())
             browser = playwright.chromium.launch(headless=True, timeout=self._timeout_ms)
             self._stack.callback(browser.close)
-            context = browser.new_context(java_script_enabled=False, service_workers="block", accept_downloads=False)
+            context = browser.new_context(java_script_enabled=False, service_workers="block", accept_downloads=False, user_agent=user_agent)
             self._stack.callback(context.close)
             self._page = context.new_page()
             self._stack.callback(self._page.close)
-            # Install once for the lifetime of the page. Outside an explicitly
-            # permitted navigation all network requests, including meta refresh,
-            # are refused. No redirect, script, subresource or extra document.
-            self._page.route("**/*", self._route)
+            # page.route only receives the first request in a redirect chain.
+            # Chromium Fetch pauses each actual request before I/O, including
+            # redirects. Install once before any navigation; keep it active
+            # until page/context closure (never detach early).
+            self._cdp = context.new_cdp_session(self._page)
+            self._main_frame_id = self._cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+            self._cdp.on("Fetch.requestPaused", self._route)
+            self._cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
             self._page.on("response", self._response)
             return self
         except Exception as exc:
@@ -130,20 +145,24 @@ class ElectroBrowserTransport:
             self._stack.close()
         finally:
             self._page = None
+            self._cdp = None
+            self._main_frame_id = None
             self._release()
 
-    def _route(self, route: Any) -> None:
-        request = route.request
+    def _route(self, event: dict) -> None:
+        request = event["request"]
+        request_id = event["requestId"]
         if (
             self._allowed_url is not None and not self._requested
-            and request.url == self._allowed_url and request.method == "GET"
-            and request.is_navigation_request() and request.frame == self._page.main_frame
-            and request.redirected_from is None
+            and request["url"] == self._allowed_url and request["method"] == "GET"
+            and event.get("resourceType") == "Document"
+            and event.get("frameId") == self._main_frame_id
+            and self._main_frame_id is not None and "redirectedRequestId" not in event
         ):
             self._requested = True
-            route.continue_()
+            self._cdp.send("Fetch.continueRequest", {"requestId": request_id})
         else:
-            route.abort()
+            self._cdp.send("Fetch.failRequest", {"requestId": request_id, "errorReason": "BlockedByClient"})
 
     def _response(self, response: Any) -> None:
         request = response.request
@@ -168,11 +187,24 @@ class ElectroBrowserTransport:
             self._failed = True
             raise SourceAccessError(f"{SOURCE}: browser URL outside exact public source contract")
         try:
+            if self._robots is None:
+                robots = self._read_document(ROBOTS_URL, robots=True)
+                self._robots = RobotsPolicy(robots.content, gap_seconds=shared_gap_seconds())
+            self._robots.require(url)
+            return self._read_document(url)
+        except Exception:
+            self._failed = True
+            raise
+
+    def _read_document(self, url: str, *, robots: bool = False) -> BrowserDocument:
+        if self._approval_epoch is None:
+            raise SourceAccessError(f"{SOURCE}: provider approval unavailable")
+        try:
             deadline = self._started + MAX_CONTEXT_SECONDS
             if self._navigations >= MAX_NAVIGATIONS or time.monotonic() >= deadline - 1:
                 raise SourceAccessError(f"{SOURCE}: browser navigation budget reached")
             with electro_request_slot(
-                _require_browser_approval, deadline=deadline - 1,
+                _require_browser_approval, deadline=deadline - 1, approval_epoch=self._approval_epoch,
             ) as slot:
                 remaining = deadline - time.monotonic()
                 if remaining < 1:
@@ -209,6 +241,8 @@ class ElectroBrowserTransport:
                         except Exception:
                             pass
                     self._raise_provider_failure(slot, refusal_status, body)
+                if self._first_status is not None and self._first_status != 200:
+                    raise SourceAccessError(f"{SOURCE}: HTTP {self._first_status} from public GET; no retry")
                 if (
                     not self._requested or self._first_status != 200 or response is None
                     or response.status != 200 or response.url != url or self._page.url != url
@@ -216,6 +250,12 @@ class ElectroBrowserTransport:
                     raise SourceAccessError(f"{SOURCE}: browser did not prove one exact initial HTTP 200 document")
                 if time.monotonic() > deadline:
                     raise SourceAccessError(f"{SOURCE}: browser time budget reached")
+                if robots:
+                    content = response.body()
+                    self._raise_provider_failure(slot, 200, content)
+                    if not str(response.headers.get("content-type", "")).casefold().startswith("text/plain"):
+                        raise SourceAccessError(f"{SOURCE}: unexpected robots document type")
+                    return BrowserDocument(url, content)
                 html = self._page.content()
                 self._raise_provider_failure(slot, 200, html)
                 return BrowserDocument(url, html.encode("utf-8"))

@@ -776,7 +776,7 @@ def _migration_root() -> Path:
 
 
 REPO_ROOT = _migration_root()
-SCHEMA_REVISION = "71c8d9e0f1a2"
+SCHEMA_REVISION = "72d9e0f1a2b3"
 _SCHEMA_LOCK = Lock()
 DB_WRITE_LOCK = RLock()
 _SCHEMA_READY = False

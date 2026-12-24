@@ -28,7 +28,7 @@ def test_single_flight_and_spacing_shared_between_callers(offline_redis):
                 pytest.fail("second request admitted")
     assert offline_redis.get(budget.LEASE_KEY) is None
     with budget.electro_request_slot(lambda: None):
-        assert offline_redis.waits == [2.0]
+        assert offline_redis.waits == [10.0]
 
 
 def test_atomic_owner_release_after_expiry(offline_redis):
@@ -136,13 +136,14 @@ def _response(status, body, *, delay=None):
     return value
 
 
-def test_probe_and_http_collection_share_cooldown(monkeypatch, offline_redis):
+def test_probe_and_browser_collection_share_cooldown(monkeypatch, offline_redis):
     from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+    from test_electro_torgi_browser import configure_browser_test, mock_browser
+    configure_browser_test(monkeypatch, offline_redis)
     monkeypatch.setattr("bankrotai.services.electro_torgi_access.require_probe_access", lambda: None)
-    monkeypatch.setattr("bankrotai.services.source_access_guard.require_source_access", lambda _source: None)
-    with patch("requests.get", return_value=_response(200, "<h1>Checking your browser</h1>")) as get:
+    with mock_browser({LISTING_URL: (200, "<h1>Checking your browser</h1>")}) as (page, _, _, _):
         result = probe_public_catalogue()
-    get.assert_called_once()
+    assert page.calls == [LISTING_URL]
     assert result["classification"]["category"] == "access_limited"
     assert result["classification"]["http_status"] == 200
     assert offline_redis.pttl(budget.COOLDOWN_KEY) == 900_000
@@ -150,28 +151,24 @@ def test_probe_and_http_collection_share_cooldown(monkeypatch, offline_redis):
     class TestConnector(ElectroTorgiConnector):
         profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
     connector = TestConnector()
-    with patch.object(connector.session, "get") as get:
+    with mock_browser({}) as (blocked_page, _, _, _):
         with pytest.raises(SourceAccessBlocked, match="cooldown active"):
             asyncio.run(connector.search({}))
-        get.assert_not_called()
+        assert blocked_page.robots_calls == []
 
 
-def test_http_detail_refusal_durable_marker_no_further_requests(monkeypatch, offline_redis):
+def test_unapproved_http_transport_never_makes_request(monkeypatch):
     from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
-    from test_electro_torgi_catalogue import listing
-    monkeypatch.setattr("bankrotai.services.source_access_guard.require_source_access", lambda _source: None)
 
     class TestConnector(ElectroTorgiConnector):
         profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
+    monkeypatch.setenv("ELECTRO_TORGI_TRANSPORT", "http")
     connector = TestConnector()
-    with patch.object(connector.session, "get", side_effect=[
-        _response(200, listing()), _response(200, "<h1>Checking your browser</h1>"),
-    ]) as get:
-        with pytest.raises(SourceAccessError, match="HTTP 200 provider browser verification") as exc:
+    with patch.object(connector.session, "get") as get:
+        with pytest.raises(SourceAccessError, match="not approved for HTTP"):
             asyncio.run(connector.search({}))
-        assert classify_source_error(exc.value).category == "access_limited"
-        assert get.call_count == 2
-    assert offline_redis.pttl(budget.COOLDOWN_KEY) == 900_000
+        get.assert_not_called()
+
 
 def test_cooldown_rechecked_if_it_appears_while_db_guard_runs(offline_redis):
     calls = 0

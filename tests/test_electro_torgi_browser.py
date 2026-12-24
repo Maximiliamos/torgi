@@ -19,10 +19,13 @@ class FakePage:
     def __init__(self, documents):
         self.documents = documents
         self.main_frame = object()
+        self.main_frame_id = 'main-frame'
+        self.cdp_routes = {}
         self.route_handler = None
         self.response_handler = None
         self.url = ""
         self.calls = []
+        self.robots_calls = []
         self.routes = []
         self.content_calls = 0
         self.close = Mock()
@@ -41,15 +44,26 @@ class FakePage:
             frame=self.main_frame if frame is None else frame, redirected_from=redirected_from,
         )
         route = SimpleNamespace(request=request, continue_=Mock(), abort=Mock())
-        self.route_handler(route)
+        request_id = str(len(self.routes))
+        self.cdp_routes[request_id] = route
+        event = {"request": {"url": url, "method": method}, "requestId": request_id,
+                 "resourceType": "Document" if navigation else "Image",
+                 "frameId": self.main_frame_id if request.frame is self.main_frame else "other-frame"}
+        if redirected_from is not None:
+            event["redirectedRequestId"] = "previous"
+        self.route_handler(event)
         self.routes.append(route)
         return route
 
     def goto(self, url, **kwargs):
         assert kwargs["wait_until"] == "domcontentloaded"
         assert 0 < kwargs["timeout"] <= 25_000
-        self.calls.append(url)
-        status, body, *extra = self.documents[url]
+        if url == module.ROBOTS_URL:
+            self.robots_calls.append(url)
+            status, body, *extra = self.documents.get(url, (200, 'User-agent: *\nDisallow:', {'content-type': 'text/plain'}))
+        else:
+            self.calls.append(url)
+            status, body, *extra = self.documents[url]
         initial = self.attempt(url)
         initial.continue_.assert_called_once()
         response = SimpleNamespace(status=status, url=url, request=initial.request,
@@ -73,6 +87,24 @@ def mock_browser(documents):
     page = FakePage(documents)
     context = Mock()
     context.new_page.return_value = page
+    cdp = Mock()
+    def cdp_send(method, params=None):
+        if method == "Page.getFrameTree":
+            return {"frameTree":{"frame":{"id": page.main_frame_id}}}
+        if method == "Fetch.enable":
+            assert params == {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}
+        elif method == "Fetch.continueRequest":
+            page.cdp_routes[params["requestId"]].continue_()
+        elif method == "Fetch.failRequest":
+            page.cdp_routes[params["requestId"]].abort()
+        else:
+            raise AssertionError(method)
+    cdp.send.side_effect = cdp_send
+    def cdp_on(name, handler):
+        assert name == "Fetch.requestPaused"
+        page.route_handler = handler
+    cdp.on.side_effect = cdp_on
+    context.new_cdp_session.return_value = cdp
     browser = Mock()
     browser.new_context.return_value = context
     playwright = Mock()
@@ -86,13 +118,20 @@ def mock_browser(documents):
         yield page, context, browser, playwright
 
 
-@pytest.fixture(autouse=True)
-def browser_env(monkeypatch, offline_redis):
+def configure_browser_test(monkeypatch, offline_redis):
     monkeypatch.setenv(module.MODE_ENV, "browser")
     monkeypatch.setenv(module.BROWSER_APPROVAL_ENV, "2026-01-01T00:00:00Z")
     monkeypatch.setattr(module, "require_source_access", Mock())
     monkeypatch.setattr("bankrotai.services.electro_torgi_request_budget.shared_gap_seconds", lambda: 0.0)
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: offline_redis.now))
+    monkeypatch.setenv("ELECTRO_TORGI_PROJECT_CONTACT", "collector@example.test")
+    monkeypatch.setattr("bankrotai.services.electro_torgi_durable_quota.reserve_request", Mock())
+    monkeypatch.setattr("bankrotai.services.electro_torgi_durable_quota.finish_request", Mock())
+
+
+@pytest.fixture(autouse=True)
+def browser_env(monkeypatch, offline_redis):
+    configure_browser_test(monkeypatch, offline_redis)
 
 
 def test_one_exact_navigation_no_scripts_and_resource_cleanup():
@@ -102,10 +141,12 @@ def test_one_exact_navigation_no_scripts_and_resource_cleanup():
         assert value.url == LISTING_URL and value.status_code == 200
         assert value.content.decode() == "<html><body>Активный каталог</body></html>"
         assert page.calls == [LISTING_URL]
+        assert page.robots_calls == [module.ROBOTS_URL]
         assert page.content_calls == 1
         playwright.chromium.launch.assert_called_once_with(headless=True, timeout=25_000)
         browser.new_context.assert_called_once_with(
             java_script_enabled=False, service_workers="block", accept_downloads=False,
+            user_agent="BankrotAI/1.0 (+mailto:collector@example.test)",
         )
         page.close.assert_called_once()
         context.close.assert_called_once()
@@ -161,7 +202,7 @@ def test_browser_opt_in_requires_approved_timestamp_and_source_guard(monkeypatch
 
 
 def test_browser_budget_and_process_exclusion(monkeypatch):
-    monkeypatch.setattr(module, "MAX_NAVIGATIONS", 1)
+    monkeypatch.setattr(module, "MAX_NAVIGATIONS", 2)
     with mock_browser({LISTING_URL: (200, "<html>ok</html>")}) as (page, _, _, _):
         with module.ElectroBrowserTransport() as reader:
             with pytest.raises(SourceAccessError, match="already in use"):
@@ -174,13 +215,13 @@ def test_browser_budget_and_process_exclusion(monkeypatch):
 
 
 def test_source_spacing_remains_between_contexts(monkeypatch, offline_redis):
-    monkeypatch.setattr("bankrotai.services.electro_torgi_request_budget.shared_gap_seconds", lambda: 2.0)
+    monkeypatch.setattr("bankrotai.services.electro_torgi_request_budget.shared_gap_seconds", lambda: 10.0)
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: offline_redis.now))
     for _ in range(2):
         with mock_browser({LISTING_URL: (200, "<html>ok</html>")}):
             with module.ElectroBrowserTransport() as reader:
                 reader.read(LISTING_URL)
-    assert offline_redis.waits == [2.0]
+    assert offline_redis.waits == [10.0, 10.0, 10.0]
 
 
 def test_browser_launch_failure_does_not_fall_back():
@@ -283,8 +324,9 @@ def test_browser_429_shared_cooldown_and_sanitized_durable_observation(monkeypat
     value = classify_source_error(error.value)
     assert value.category == "access_limited" and value.retry_after_seconds == 7200
     assert offline_redis.pttl(budget.COOLDOWN_KEY) == 7_200_000
-    with patch("requests.get") as get:
+    with mock_browser({}) as (blocked_page, _, _, _), patch("requests.get") as get:
         result = probe_public_catalogue()
+    assert blocked_page.robots_calls == []
     get.assert_not_called()
     assert result["classification"]["category"] == "retry_cooldown"
 

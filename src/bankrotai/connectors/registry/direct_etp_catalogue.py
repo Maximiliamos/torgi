@@ -464,6 +464,8 @@ def parse_catalogue(profile: EtpProfile, html: str, *, limit: int = 30) -> list[
 def fetch_catalogue(profile: EtpProfile, *, session: requests.Session,
                     timeout: tuple[int, int] = (5, 20)) -> str:
     """Exactly one provider-owned HTTPS page, no redirects and no auth."""
+    if profile.source_id == "electro-torgi.ru":
+        raise EtpCatalogError("Electro source requires the separately authorized quota-controlled browser")
     safe_url(profile, profile.catalogue_url)
     response = session.get(
         profile.catalogue_url, timeout=timeout,

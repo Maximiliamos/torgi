@@ -108,19 +108,21 @@ def test_fail_closed_on_unverified_active_catalogue(html: str, url: str) -> None
 
 
 @pytest.mark.parametrize("status", [403, 429, 503])
-def test_live_probe_rejects_non_200_even_with_plausible_html(status: int) -> None:
-    response = SimpleNamespace(status_code=status, content=listing().encode(), url=LISTING_URL)
-    with patch("requests.get", return_value=response) as get:
+def test_live_probe_rejects_non_200_even_with_plausible_html(status: int, monkeypatch, offline_redis) -> None:
+    from test_electro_torgi_browser import configure_browser_test, mock_browser
+    configure_browser_test(monkeypatch, offline_redis)
+    with mock_browser({LISTING_URL: (status, listing())}) as (page, _, _, _):
         result = probe_public_catalogue()
     assert result["success"] is False
     assert f"HTTP {status}" in str(result["error"])
-    get.assert_called_once()
-    assert get.call_args.kwargs["allow_redirects"] is False
+    assert page.calls == [LISTING_URL]
+    assert len(page.robots_calls) == 1
 
 
-def test_recovery_probe_proves_reachability_not_ingestion_or_source_end() -> None:
-    response = SimpleNamespace(status_code=200, headers={}, content=listing().encode(), url=LISTING_URL)
-    with patch("requests.get", return_value=response):
+def test_recovery_probe_proves_reachability_not_ingestion_or_source_end(monkeypatch, offline_redis) -> None:
+    from test_electro_torgi_browser import configure_browser_test, mock_browser
+    configure_browser_test(monkeypatch, offline_redis)
+    with mock_browser({LISTING_URL: (200, listing())}):
         result = probe_public_catalogue()
     assert result["success"] is True
     assert result["verified_details"] == 0
@@ -270,36 +272,18 @@ def test_registered_adapter_preserves_access_gate_and_exact_entry_point() -> Non
     assert asyncio.run(connector.healthcheck()).status == "blocked"
 
 
-def test_guarded_full_adapter_mock_exact_source_chain() -> None:
+def test_http_adapter_stops_without_an_approved_browser(monkeypatch) -> None:
     from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+    from bankrotai.connectors.etp_sources.common import SourceAccessError
 
     class TestConnector(ElectroTorgiConnector):
         profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
-
+    monkeypatch.setenv("ELECTRO_TORGI_TRANSPORT", "http")
     connector = TestConnector()
-    catalogue = listing(total_pages=1, cards=card(43115)).replace("24.12.2026 10:00:00", "16.11.2026 10:00:00").replace("08.02.2027 10:00:00", "25.12.2026 10:00:00")
-    procedure_url = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
-    lot_url = procedure_url + "/lots/38942"
-    payloads = {LISTING_URL: catalogue, procedure_url: _PROCEDURE_HTML, lot_url: _INDIVIDUAL_HTML}
-
-    def response(url: str, **kwargs: object) -> requests.Response:
-        assert kwargs["allow_redirects"] is False
-        reply = requests.Response()
-        reply.status_code = 200
-        reply.url = url
-        reply._content = payloads[url].encode()
-        return reply
-
-    with patch.object(connector.session, "get", side_effect=response) as get:
-        page = asyncio.run(connector.search({}))
-        assert len(page.items) == 1 and page.metadata["terminal_page_proven"]
-        assert page.items[0].start_price == 3_150_000
-        assert page.metadata["safe_for_archival"] is False
-        assert page.metadata["complete_source_inventory"] is False
-        assert get.call_count == 3
-        lot = asyncio.run(connector.fetch_lot(page.items[0].external_id))
-        assert lot.lot_url == lot_url
-        assert get.call_count == 5
+    with patch.object(connector.session, "get") as get:
+        with pytest.raises(SourceAccessError, match="not approved for HTTP"):
+            asyncio.run(connector.search({}))
+        get.assert_not_called()
 
 
 @pytest.mark.parametrize("route,abbreviation,form_name,kind", [
