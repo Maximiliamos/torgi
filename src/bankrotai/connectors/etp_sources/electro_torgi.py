@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-import requests
 from bs4 import BeautifulSoup, Tag
 
 from bankrotai.connectors.etp_sources.asset_classification import classify_etp_category
@@ -468,23 +467,16 @@ def parse_individual_lot(
 
 
 def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]:
-    """One ordinary public GET; no challenge solving, retries, or persistence."""
+    """One authorized browser catalogue document after counted robots; no retries."""
     from bankrotai.services.source_resilience import classify_source_error
 
     try:
-        from bankrotai.services.electro_torgi_access import provider_response_failure, require_probe_access, retry_after_seconds
-        from bankrotai.services.electro_torgi_request_budget import electro_request_slot
+        from bankrotai.services.electro_torgi_access import require_probe_access
+        from bankrotai.connectors.etp_sources.electro_torgi_browser import ElectroBrowserTransport
 
-        with electro_request_slot(require_probe_access) as slot:
-            response = requests.get(LISTING_URL, timeout=min(25.0, max(1.0, timeout_seconds)),
-                                    allow_redirects=False, headers={"User-Agent": "BankrotAI-source-health/1.0"})
-            retry_after = getattr(response, "headers", {}).get("Retry-After")
-            failure = provider_response_failure(response.status_code, response.content, retry_after)
-            if failure:
-                slot.note_refusal(retry_after_seconds(retry_after))
-                raise RuntimeError(failure)
-            if response.status_code != 200:
-                raise RuntimeError(f"{SOURCE}: HTTP {response.status_code} from public GET")
+        require_probe_access()
+        with ElectroBrowserTransport(timeout=timeout_seconds) as transport:
+            response = transport.read(LISTING_URL)
         parsed = parse_catalogue_page(response.content, url=response.url, page=1)
         return {
             "success": True, "source_system": SOURCE, "http_status": 200,

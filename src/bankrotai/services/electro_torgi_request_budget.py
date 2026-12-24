@@ -18,13 +18,14 @@ from redis.exceptions import RedisError
 
 from bankrotai.core import get_settings
 from bankrotai.services.source_access_guard import SourceAccessBlocked
+from bankrotai.services import electro_torgi_durable_quota as durable
 
 _PREFIX = "bankrotai:electro-torgi:public:v1"
 LEASE_KEY = _PREFIX + ":lease"
 COOLDOWN_KEY = _PREFIX + ":cooldown"
 GAP_KEY = _PREFIX + ":gap"
 LEASE_MS = 90_000
-MIN_GAP_SECONDS = 2.0
+MIN_GAP_SECONDS = 10.0
 DEFAULT_COOLDOWN_SECONDS = 900
 GAP_ENV = "ELECTRO_TORGI_MIN_GAP_SECONDS"
 # Check token, cooldown and gap atomically; renew the bounded lease immediately
@@ -69,10 +70,19 @@ class RequestSlot:
         self.client = client
         self.token = token
         self.release_allowed = True
+        self.durable_reserved = False
+        self.durable_finished = False
 
     def note_refusal(self, retry_after: int | None = None) -> None:
         # Never shorten a provider deadline, including an already-active hold.
         delay = max(DEFAULT_COOLDOWN_SECONDS, retry_after or 0)
+        if self.durable_reserved:
+            try:
+                durable.finish_request(self.token, refused=True, retry_after=retry_after)
+                self.durable_finished = True
+            except SourceAccessBlocked:
+                # An unresolved durable owner blocks every future attempt.
+                self.release_allowed = False
         try:
             self.client.eval(_COOLDOWN, 1, COOLDOWN_KEY, delay * 1000)
         except RedisError:
@@ -103,7 +113,7 @@ def shared_gap_seconds() -> float:
 @contextmanager
 def electro_request_slot(
     access_check: Callable[[], None], *, gap_seconds: float | None = None,
-    deadline: float | None = None,
+    deadline: float | None = None, approval_epoch: float | None = None,
 ) -> Iterator[RequestSlot]:
     if gap_seconds is None:
         gap_seconds = shared_gap_seconds()
@@ -157,6 +167,27 @@ def electro_request_slot(
             if time.monotonic() + wait >= until:
                 raise SourceAccessBlocked("retry cooldown: Electro request budget expired")
             time.sleep(wait)
+        if approval_epoch is not None:
+            durable.reserve_request(token, approval_epoch, deadline=until, access_check=access_check, gap_seconds=gap_seconds)
+            slot.durable_reserved = True
+            # Recheck source guard, Redis ownership and cooldown after DB reservation.
+            # If anything fails, no network and the durable owner remains blocked.
+            access_check()
+            try:
+                validated = client.eval(
+                    _VALIDATE, 3, LEASE_KEY, COOLDOWN_KEY, GAP_KEY,
+                    token, LEASE_MS, math.ceil(gap_seconds * 1000),
+                )
+            except RedisError:
+                raise SourceAccessBlocked("source_access_guard_unavailable: Electro shared coordination unavailable") from None
+            if validated != 1 or time.monotonic() >= until:
+                raise SourceAccessBlocked("retry cooldown: Electro request lease expired")
         yield slot
+        if slot.durable_reserved and not slot.durable_finished:
+            durable.finish_request(token)
+            slot.durable_finished = True
     finally:
+        if slot.durable_reserved and not slot.durable_finished:
+            # Unknown completion cannot automatically release the durable owner.
+            slot.release_allowed = False
         slot.release()

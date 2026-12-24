@@ -52,11 +52,13 @@ def test_retry_after_formats_and_invalid_values():
 
 
 @pytest.mark.parametrize("delay", [None, "7200"])
-def test_probe_plain_429_is_one_request_and_rate_limit(delay, monkeypatch):
+def test_probe_plain_429_is_one_request_and_rate_limit(delay, monkeypatch, offline_redis):
     monkeypatch.setattr("bankrotai.services.electro_torgi_access.require_probe_access", lambda: None)
-    with patch("requests.get", return_value=response("<html>Too Many Requests</html>", delay)) as get:
+    from test_electro_torgi_browser import configure_browser_test, mock_browser
+    configure_browser_test(monkeypatch, offline_redis)
+    with mock_browser({LISTING_URL: (429, "<html>Too Many Requests</html>", {"retry-after": delay} if delay else {})}) as (page, _, _, _):
         result = probe_public_catalogue()
-    get.assert_called_once()
+    assert page.calls == [LISTING_URL] and len(page.robots_calls) == 1
     classification = classify_source_error(str(result["error"]))
     assert result["success"] is False
     assert classification.category == "http_429"
