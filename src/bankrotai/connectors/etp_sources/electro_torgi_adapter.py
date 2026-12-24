@@ -93,6 +93,8 @@ class ElectroTorgiConnector(HtmlEtpConnector):
         try:
             response = self._read_exact(procedure_url)
             procedure = parse_procedure(response.content, url=response.url)
+            if not any(item.url == individual_url for item in procedure.lots):
+                raise ElectroCatalogueError("requested lot is not in exact procedure")
             individual = self._read_exact(individual_url)
             lot = parse_individual_lot(individual.content, url=individual.url, procedure=procedure)
             if lot.external_id != external_id:
