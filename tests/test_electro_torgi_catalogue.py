@@ -1,14 +1,17 @@
 """Redacted structural fixtures derived from the Electro public catalogue capture."""
+import asyncio
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import requests
 
 from bankrotai.connectors.etp_sources import PROFILES
 from bankrotai.connectors.etp_sources.electro_torgi import (
     BASE, LISTING_URL, ElectroCatalogueError, ProcedureObservation, parse_catalogue_page,
-    parse_single_auction_procedure, probe_public_catalogue,
+    parse_individual_lot, parse_procedure, parse_single_auction_procedure, probe_public_catalogue,
 )
 
 
@@ -186,3 +189,106 @@ def test_single_auction_fails_closed_for_other_lot_or_unproven_dates(old: str, n
             _PROCEDURE_HTML.replace(old, new),
             url="https://bankrotstvo.electro-torgi.ru/oaof/43115", expected=_observed(),
         )
+
+
+# Native relevant DOM fragments, with all unrelated fields and personal data omitted.
+_INDIVIDUAL_HTML = "<span class=\"black-text\">\n             <a href=\"https://bankrotstvo.electro-torgi.ru/oaof/43115\" class=\"backlink mdi mdi-arrow-left\"></a>\n            Лот № 1(торги № 43115–ОАОФ)\n        </span><div class=\"tab-cnt white p20\"><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Статус торгов по лоту\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <span class=\"competition-status-round lot-status-3\">&nbsp;</span><span class=\"bold lot-status-text-3\">идет прием заявок</span>\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Начало приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <i class=\"mdi ti ti-applications-start\"></i> 16.11.2026 10:00:00\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Окончание приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <i class=\"mdi ti ti-applications-end\"></i> 25.12.2026 10:00:00\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Дата проведения торгов\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <i class=\"mdi ti ti-calendar\"></i> 28.12.2026 10:00:00\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Начальная цена продажи имущества\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            3 150 000.00 руб.\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Наименование лота\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            Нежилое помещение площадью 42,8 м2, кадастровый номер 00:00:000000:1\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Тип имущества\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            Здания (кроме жилых) и сооружения, не включенные в другие группировки\n                    </div>\n    </div><div class=\"col s12 m5 l4 right-align\">\n                <small class=\"grey-text\">\n                    Начальная цена продажи\n                </small>\n                <div class=\"fs36 light\">\n                    3 150 000.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </div>\n                <p>\n                                    </p>\n            </div></div>"
+_PUBLIC_HTML = "<ul class=\"tabs\">\n                    <li class=\"tab\"><a class=\"active\" href=\"#main-info\">Общее</a></li>\n                    <li class=\"tab\"><a href=\"#lots\">Лоты (1)</a></li>\n                    <li class=\"tab\"><a href=\"#documents\">Документы (2)</a></li>\n                                                                                </ul><div id=\"main-info\"><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Номер торгов\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            43300–ОТПП (Открытые торги посредством публичного предложения)\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Статус торгов\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <span class=\"competition-status-round competition-status-4\">&nbsp;</span><span class=\"competition-status-text-4\">идет прием заявок</span>\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Начало приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            18.12.2026 00:00:00\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Окончание приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            28.02.2027 00:00:00\n                    </div>\n    </div></div><div id=\"lots\"><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/otpp/43300/lots/39208\"\n                   class=\"blue-text\">Жилое помещение (квартира), кадастровый номер 00:00:000000:1, общей площадью 60,6 кв. м.</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">1</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    1 620 000.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a></div>"
+_MULTI_HTML = "<ul class=\"tabs\">\n                    <li class=\"tab\"><a class=\"active\" href=\"#main-info\">Общее</a></li>\n                    <li class=\"tab\"><a href=\"#lots\">Лоты (6)</a></li>\n                    <li class=\"tab\"><a href=\"#documents\">Документы (2)</a></li>\n                                                                                </ul><div id=\"main-info\"><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Номер торгов\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            43317–ЗТПП (Закрытые торги посредством публичного предложения)\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Статус торгов\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            <span class=\"competition-status-round competition-status-4\">&nbsp;</span><span class=\"competition-status-text-4\">идет прием заявок</span>\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Начало приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            21.12.2026 09:00:00\n                    </div>\n    </div><div class=\"row table_row\">\n        <div class=\"col s12 m6 l3 grey-text light\">\n            Окончание приема заявок\n        </div>\n        <div class=\"col s12 m6 l9\">\n                            11.03.2027 18:00:00\n                    </div>\n    </div></div><div id=\"lots\"><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39238\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">1</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    13 500.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39242\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">2</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    13 500.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39243\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">3</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    9 000.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39244\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">4</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    22 500.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39245\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">5</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    31 500.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a><a class=\"block-lot\">\n    <div class=\"row\">\n        <div class=\"col s12\">\n            <p>\n                \n                <a target=\"_blank\"\n                   href=\"https://bankrotstvo.electro-torgi.ru/ztpp/43317/lots/39246\"\n                   class=\"blue-text\">Непрофильное движимое имущество</a>\n\n\n            </p>\n            <p>\n                                            </p>\n        </div>\n        <div class=\"col s12 m6\">\n            <div class=\"light grey-text p5\">\n                Номер лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr><span class=\"normal black-text\">7</span>\n                </nobr>\n            </div>\n            <div class=\"light grey-text p5\">\n                Статус лота:\n                &nbsp;&nbsp;&nbsp;\n                <nobr>\n                    <span class=\"normal active\"><span\n                                class=\"competition-status-round lot-status-3\">&nbsp;</span>Идет прием заявок</span>\n                </nobr>\n            </div>\n\n                        <div class=\"light grey-text p5\">\n\n                \n            </div>\n        </div>\n\n        <div class=\"col s12 m6 right-align\">\n\n                <span class=\"fs36 light inline-block valign-middle\">\n                    81 000.<span class=\"kopeyki\">00\n                        <i class=\"mdi mdi-currency-rub\"></i>  </span>\n                </span>\n            &nbsp;&nbsp;&nbsp;\n            <span class=\"inline-block valign-middle\">\n\n                    \n\n                </span>\n\n        </div>\n\n\n    </div>\n    <hr class=\"grey lighten-4\">\n\n</a></div>"
+
+def _public_expected() -> ProcedureObservation:
+    return ProcedureObservation("/otpp/43300", 1, datetime(2026, 12, 18), datetime(2027, 2, 28), ("real_estate",))
+
+
+def _multi_expected() -> ProcedureObservation:
+    return ProcedureObservation("/ztpp/43317", 6, datetime(2026, 12, 21, 9), datetime(2027, 3, 11, 18), ())
+
+
+def test_public_offer_explicit_window_no_auction() -> None:
+    result = parse_procedure(_PUBLIC_HTML, url="https://bankrotstvo.electro-torgi.ru/otpp/43300", expected=_public_expected())
+    assert result.form == "public_offer" and result.auction is None
+    assert result.application_start == datetime(2026, 12, 18)
+    assert result.application_end == datetime(2027, 2, 28)
+    assert [(lot.number, lot.native_id) for lot in result.lots] == [("1", "39208")]
+    assert result.lots[0].displayed_price == 1_620_000
+
+
+def test_native_multi_lot_numbers_need_not_be_consecutive() -> None:
+    result = parse_procedure(_MULTI_HTML, url="https://bankrotstvo.electro-torgi.ru/ztpp/43317", expected=_multi_expected())
+    assert result.form == "public_offer" and result.auction is None
+    assert [lot.number for lot in result.lots] == ["1", "2", "3", "4", "5", "7"]
+    assert [lot.native_id for lot in result.lots] == ["39238", "39242", "39243", "39244", "39245", "39246"]
+    # Unknown descriptions stay visible and are not silently filtered as proof.
+    assert len(result.lots) == 6
+    with pytest.raises(ElectroCatalogueError):
+        parse_procedure(_MULTI_HTML.replace("/lots/39242", "/lots/39238"),
+                        url=result.url, expected=_multi_expected())
+
+
+def test_individual_exact_initial_price_type_area_and_id() -> None:
+    procedure = parse_procedure(_PROCEDURE_HTML, url="https://bankrotstvo.electro-torgi.ru/oaof/43115", expected=_observed())
+    lot = parse_individual_lot(_INDIVIDUAL_HTML, url=procedure.lots[0].url, procedure=procedure)
+    assert lot.external_id == "electro-torgi.ru:oaof-43115-38942"
+    assert lot.start_price == lot.current_price == 3_150_000
+    assert lot.category == "real_estate" and lot.area == 42.8
+    assert lot.auction_at == datetime(2026, 12, 28, 10)
+    assert lot.detail_level == "detail" and lot.raw_data["individual_lot_page_verified"] is True
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Лот № 1", "Лот № 2"), ("lot-status-text-3", "lot-status-text-4"),
+    ("28.12.2026 10:00:00", "29.12.2026 10:00:00"),
+    ("3 150 000.00 руб.", "3 250 000.00 руб."),
+    ("Начальная цена продажи имущества", "Цена"),
+])
+def test_individual_rejects_mismatched_facts(old: str, new: str) -> None:
+    procedure = parse_procedure(_PROCEDURE_HTML, url="https://bankrotstvo.electro-torgi.ru/oaof/43115", expected=_observed())
+    with pytest.raises(ElectroCatalogueError):
+        parse_individual_lot(_INDIVIDUAL_HTML.replace(old, new), url=procedure.lots[0].url, procedure=procedure)
+
+
+def test_registered_adapter_preserves_access_gate_and_exact_entry_point() -> None:
+    from bankrotai.connectors.etp_sources import SOURCE_CONNECTOR_TYPES, SourceAccessError
+    from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+
+    connector = SOURCE_CONNECTOR_TYPES["electro-torgi.ru"]()
+    assert isinstance(connector, ElectroTorgiConnector)
+    with patch.object(connector.session, "get") as get:
+        with pytest.raises(SourceAccessError):
+            asyncio.run(connector.search({}))
+        with pytest.raises(SourceAccessError):
+            asyncio.run(connector.fetch_lot("electro-torgi.ru:oaof-43115-38942"))
+        get.assert_not_called()
+    assert asyncio.run(connector.healthcheck()).status == "blocked"
+
+
+def test_guarded_full_adapter_mock_exact_source_chain() -> None:
+    from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+
+    class TestConnector(ElectroTorgiConnector):
+        profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
+
+    connector = TestConnector()
+    catalogue = listing(total_pages=1, cards=card(43115)).replace("24.12.2026 10:00:00", "16.11.2026 10:00:00").replace("08.02.2027 10:00:00", "25.12.2026 10:00:00")
+    procedure_url = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
+    lot_url = procedure_url + "/lots/38942"
+    payloads = {LISTING_URL: catalogue, procedure_url: _PROCEDURE_HTML, lot_url: _INDIVIDUAL_HTML}
+
+    def response(url: str, **kwargs: object) -> requests.Response:
+        assert kwargs["allow_redirects"] is False
+        reply = requests.Response()
+        reply.status_code = 200
+        reply.url = url
+        reply._content = payloads[url].encode()
+        return reply
+
+    with patch.object(connector.session, "get", side_effect=response) as get:
+        page = asyncio.run(connector.search({}))
+        assert len(page.items) == 1 and page.metadata["terminal_page_proven"]
+        assert page.items[0].start_price == 3_150_000
+        assert page.metadata["safe_for_archival"] is False
+        assert page.metadata["complete_source_inventory"] is False
+        assert get.call_count == 3
+        lot = asyncio.run(connector.fetch_lot(page.items[0].external_id))
+        assert lot.lot_url == lot_url
+        assert get.call_count == 5
