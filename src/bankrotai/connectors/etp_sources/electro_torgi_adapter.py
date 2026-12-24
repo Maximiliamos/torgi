@@ -1,0 +1,119 @@
+"""Guarded Electro-torgi adapter. The profile remains blocked by default."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+from typing import Any
+
+import requests
+
+from bankrotai.connectors.base import ConnectorHealth, ConnectorPage
+from bankrotai.connectors.etp_sources.common import (
+    EtpSearchFilters, HtmlEtpConnector, SourceAccessError, SourceSchemaError,
+)
+from bankrotai.connectors.etp_sources.electro_torgi import (
+    HOST, LISTING_URL, SOURCE, ElectroCatalogueError, parse_catalogue_page,
+    parse_individual_lot, parse_procedure,
+)
+from bankrotai.domain import NormalizedLot
+
+
+class ElectroTorgiConnector(HtmlEtpConnector):
+    safe_for_reconciliation = False
+
+    def _require_access(self) -> None:
+        if self.profile.status == "blocked" or self.profile.blocked_reason:
+            raise SourceAccessError(self.profile.blocked_reason or "Electro-torgi ingestion is blocked")
+
+    def _read_exact(self, url: str) -> requests.Response:
+        self._require_access()
+        # Paths are native links or constructed from validated identities, not arbitrary URLs.
+        response = self.session.get(url, timeout=self.timeout, allow_redirects=False)
+        self._check_response(response)
+        if response.status_code != 200 or response.url != url:
+            raise SourceAccessError(f"{SOURCE}: expected exact public GET")
+        return response
+
+    def _search_page(self, page: int) -> ConnectorPage:
+        self._require_access()
+        url = LISTING_URL if page == 1 else f"{LISTING_URL}&page={page}"
+        response = self._read_exact(url)
+        try:
+            catalogue = parse_catalogue_page(response.content, url=response.url, page=page)
+            result: list[NormalizedLot] = []
+            seen: set[str] = set()
+            for observation in catalogue.procedures:
+                procedure_url = f"https://{HOST}{observation.identity}"
+                procedure_response = self._read_exact(procedure_url)
+                procedure = parse_procedure(
+                    procedure_response.content, url=procedure_response.url, expected=observation,
+                )
+                for item in procedure.lots:
+                    individual = self._read_exact(item.url)
+                    lot = parse_individual_lot(individual.content, url=individual.url, procedure=procedure)
+                    if lot.external_id in seen:
+                        raise ElectroCatalogueError("repeated individual identity on page")
+                    seen.add(lot.external_id)
+                    result.append(lot)
+            # If even one procedure or individual is unsupported or ambiguous,
+            # fail the page, preserving real review work instead of claiming
+            # completeness or silently dropping unknown property classification.
+            if len(result) != sum(item.lot_count for item in catalogue.procedures):
+                raise ElectroCatalogueError("individual proof count contradicts catalogue")
+        except ElectroCatalogueError as exc:
+            raise SourceSchemaError(str(exc)) from exc
+
+        return ConnectorPage(
+            items=result, next_cursor=str(catalogue.next_page) if catalogue.next_page else None,
+            metadata={
+                "source": SOURCE, "page": page, "items_on_page": len(result),
+                "catalogue_procedures": len(catalogue.procedures),
+                "body_sha256": hashlib.sha256(response.content).hexdigest(),
+                "catalogue_pagination": "terminal" if catalogue.terminal_proven else "more",
+                "terminal_page_proven": catalogue.terminal_proven,
+                "complete_source_inventory": False, "safe_for_archival": False,
+                "reconcile_missing": False, "response_url": response.url,
+            },
+        )
+
+    async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
+        self._require_access()
+        normalized = filters if isinstance(filters, EtpSearchFilters) else EtpSearchFilters(**(filters or {}))
+        return await asyncio.to_thread(self._search_page, max(1, int(cursor or normalized.page)))
+
+    def _fetch_exact(self, external_id: str) -> NormalizedLot:
+        self._require_access()
+        match = re.fullmatch(r"electro-torgi\.ru:(oaof|otpp|ztpp)-([0-9]+)-([0-9]+)", external_id)
+        if match is None:
+            raise SourceSchemaError("Electro-torgi: unsupported external lot identity")
+        route, procedure_id, lot_id = match.groups()
+        procedure_url = f"https://{HOST}/{route}/{procedure_id}"
+        individual_url = f"{procedure_url}/lots/{lot_id}"
+        try:
+            response = self._read_exact(procedure_url)
+            procedure = parse_procedure(response.content, url=response.url)
+            individual = self._read_exact(individual_url)
+            lot = parse_individual_lot(individual.content, url=individual.url, procedure=procedure)
+            if lot.external_id != external_id:
+                raise ElectroCatalogueError("exact lot identity differs from requested ID")
+            return lot
+        except ElectroCatalogueError as exc:
+            raise SourceSchemaError(str(exc)) from exc
+
+    async def fetch_lot(self, external_id: str) -> NormalizedLot:
+        self._require_access()
+        return await asyncio.to_thread(self._fetch_exact, external_id)
+
+    async def healthcheck(self) -> ConnectorHealth:
+        if self.profile.status == "blocked" or self.profile.blocked_reason:
+            return ConnectorHealth("blocked", self.profile.blocked_reason or "Electro-torgi blocked",
+                                   {"source": SOURCE})
+        try:
+            page = await self.search({})
+        except Exception as exc:
+            return ConnectorHealth("degraded", str(exc), {"source": SOURCE})
+        return ConnectorHealth(
+            "degraded", "One scoped page verified; full catalogue and inventory not yet proven",
+            page.metadata,
+        )
