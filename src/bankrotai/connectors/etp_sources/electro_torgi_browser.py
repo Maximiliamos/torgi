@@ -17,23 +17,20 @@ from datetime import datetime, timezone
 from types import TracebackType
 from typing import Any
 
-from bs4 import BeautifulSoup
-
 from bankrotai.connectors.etp_sources.common import SourceAccessError
 from bankrotai.connectors.etp_sources.electro_torgi import HOST, LISTING_URL, SOURCE
+from bankrotai.services.electro_torgi_access import provider_response_failure, retry_after_seconds
+from bankrotai.services.electro_torgi_request_budget import RequestSlot, electro_request_slot
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 from bankrotai.services.source_access_guard import require_source_access
 
 MODE_ENV = "ELECTRO_TORGI_TRANSPORT"
 BROWSER_APPROVAL_ENV = "ELECTRO_TORGI_BROWSER_ACCESS_APPROVED_AT"
-MIN_NAVIGATION_GAP_SECONDS = 2.0
 MAX_NAVIGATIONS = 128
 MAX_CONTEXT_SECONDS = 300.0
-# A normal ingestion source lease still governs tasks across workers. Within
-# each process, prevent parallel Electro browser contexts and preserve spacing
-# between page/detail requests, even when separate connector objects are used.
+# Bound Chromium processes locally. Cross-worker request spacing and cooldown
+# are shared with HTTP via the Redis-backed per-request token.
 _SOURCE_BROWSER_LOCK = threading.Lock()
-_LAST_NAVIGATION = float("-inf")
 _DETAIL_URL = re.compile(rf"https://{re.escape(HOST)}/(?:oaof|otpp|ztpp|oacf|ocof)/[0-9]+(?:/lots/[0-9]+)?")
 
 
@@ -71,17 +68,6 @@ def _trusted_url(url: str) -> bool:
     )
 
 
-def _verification_document(content: str) -> bool:
-    # Inspect visible text but do not evaluate scripts or interact with forms.
-    soup = BeautifulSoup(content, "html.parser")
-    words = soup.get_text(" ", strip=True)
-    return bool(re.search(
-        r"проверка\s+браузера|checking\s+(?:your\s+)?browser|verify\s+(?:that\s+)?you\s+are\s+human"
-        r"|подтвердите\s*,?\s*что\s+вы\s+человек",
-        words, re.I,
-    ) or soup.select_one("input[name=captcha], iframe[title*=CAPTCHA]"))
-
-
 class ElectroBrowserTransport:
     """Context-managed, process-exclusive SSR Chromium document reader."""
 
@@ -92,6 +78,7 @@ class ElectroBrowserTransport:
         self._allowed_url: str | None = None
         self._requested = False
         self._first_status: int | None = None
+        self._first_retry_after: str | None = None
         self._failed = False
         self._started = 0.0
         self._navigations = 0
@@ -166,63 +153,72 @@ class ElectroBrowserTransport:
             and request.frame == self._page.main_frame and request.redirected_from is None
         ):
             self._first_status = int(response.status)
+            self._first_retry_after = getattr(response, "headers", {}).get("retry-after")
+
+    def _raise_provider_failure(self, slot: RequestSlot, status: int, content: bytes | str) -> None:
+        failure = provider_response_failure(status, content, self._first_retry_after)
+        if failure is not None:
+            slot.note_refusal(retry_after_seconds(self._first_retry_after))
+            raise SourceAccessError(failure)
 
     def read(self, url: str) -> BrowserDocument:
-        global _LAST_NAVIGATION
         if self._page is None or self._failed:
             raise SourceAccessError(f"{SOURCE}: browser collection is not available or already stopped")
         if not _trusted_url(url):
             self._failed = True
             raise SourceAccessError(f"{SOURCE}: browser URL outside exact public source contract")
-        # Never use browser transport to bypass the existing provider/circuit/
-        # pause guard, including a change that occurs during the current page.
         try:
-            _require_browser_approval()
-            remaining = MAX_CONTEXT_SECONDS - (time.monotonic() - self._started)
-            gap = max(0.0, MIN_NAVIGATION_GAP_SECONDS - (time.monotonic() - _LAST_NAVIGATION))
-            if self._navigations >= MAX_NAVIGATIONS or remaining <= gap + 1.0:
+            deadline = self._started + MAX_CONTEXT_SECONDS
+            if self._navigations >= MAX_NAVIGATIONS or time.monotonic() >= deadline - 1:
                 raise SourceAccessError(f"{SOURCE}: browser navigation budget reached")
-            if gap:
-                time.sleep(gap)
-            _require_browser_approval()
-            remaining = MAX_CONTEXT_SECONDS - (time.monotonic() - self._started)
-            if remaining < 1:
-                raise SourceAccessError(f"{SOURCE}: browser time budget reached")
-            self._allowed_url = url
-            self._requested = False
-            self._first_status = None
-            self._navigations += 1
-            _LAST_NAVIGATION = time.monotonic()
-            try:
-                response = self._page.goto(
-                    url, wait_until="domcontentloaded",
-                    timeout=min(self._timeout_ms, int(remaining * 1000)),
-                )
-            except Exception:
-                # The initial document response may have arrived even when
-                # goto failed, e.g. because a redirect was aborted.
-                if self._first_status in {401, 403, 429, 451}:
-                    raise SourceAccessError(
-                        f"{SOURCE}: access_limited HTTP {self._first_status} browser document refused; no retry"
-                    ) from None
-                raise SourceAccessError(f"{SOURCE}: browser navigation failed or timed out; no retry") from None
-            finally:
-                self._allowed_url = None
-            if self._first_status in {401, 403, 429, 451}:
-                raise SourceAccessError(
-                    f"{SOURCE}: access_limited HTTP {self._first_status} browser document refused; no retry"
-                )
-            if (
-                not self._requested or self._first_status != 200 or response is None
-                or response.status != 200 or response.url != url or self._page.url != url
-            ):
-                raise SourceAccessError(f"{SOURCE}: browser did not prove one exact initial HTTP 200 document")
-            if time.monotonic() - self._started > MAX_CONTEXT_SECONDS:
-                raise SourceAccessError(f"{SOURCE}: browser time budget reached")
-            html = self._page.content()
-            if _verification_document(html):
-                raise SourceAccessError(f"{SOURCE}: access_limited browser verification document; stopped")
-            return BrowserDocument(url, html.encode("utf-8"))
+            with electro_request_slot(
+                _require_browser_approval, deadline=deadline - 1,
+            ) as slot:
+                remaining = deadline - time.monotonic()
+                if remaining < 1:
+                    raise SourceAccessError(f"{SOURCE}: browser time budget reached")
+                self._allowed_url = url
+                self._requested = False
+                self._first_status = None
+                self._first_retry_after = None
+                self._navigations += 1
+                try:
+                    response = self._page.goto(
+                        url, wait_until="domcontentloaded",
+                        timeout=min(self._timeout_ms, int(remaining * 1000)),
+                    )
+                except Exception:
+                    # Preserve a known initial refusal even if navigation
+                    # stalled. No reading/solving a document after failed goto.
+                    refusal_status = self._first_status
+                    if refusal_status is not None and refusal_status in {401, 403, 429, 451}:
+                        self._raise_provider_failure(slot, refusal_status, b"")
+                    raise SourceAccessError(f"{SOURCE}: browser navigation failed or timed out; no retry") from None
+                finally:
+                    self._allowed_url = None
+                refusal_status = self._first_status
+                if refusal_status is not None and refusal_status in {401, 403, 429, 451}:
+                    body = b""
+                    # A completed 429 may include a provider interstitial.
+                    # Inspect only the initial response's raw body; never
+                    # execute or interact with the verification page.
+                    if (self._first_status == 429 and response is not None
+                            and response.status == 429 and response.url == url):
+                        try:
+                            body = response.body()
+                        except Exception:
+                            pass
+                    self._raise_provider_failure(slot, refusal_status, body)
+                if (
+                    not self._requested or self._first_status != 200 or response is None
+                    or response.status != 200 or response.url != url or self._page.url != url
+                ):
+                    raise SourceAccessError(f"{SOURCE}: browser did not prove one exact initial HTTP 200 document")
+                if time.monotonic() > deadline:
+                    raise SourceAccessError(f"{SOURCE}: browser time budget reached")
+                html = self._page.content()
+                self._raise_provider_failure(slot, 200, html)
+                return BrowserDocument(url, html.encode("utf-8"))
         except Exception:
             self._failed = True
             raise

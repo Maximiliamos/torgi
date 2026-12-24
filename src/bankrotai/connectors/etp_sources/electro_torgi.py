@@ -472,10 +472,19 @@ def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]
     from bankrotai.services.source_resilience import classify_source_error
 
     try:
-        response = requests.get(LISTING_URL, timeout=timeout_seconds, allow_redirects=False,
-                                headers={"User-Agent": "BankrotAI-source-health/1.0"})
-        if response.status_code != 200:
-            raise RuntimeError(f"{SOURCE}: HTTP {response.status_code} from public GET")
+        from bankrotai.services.electro_torgi_access import provider_response_failure, require_probe_access, retry_after_seconds
+        from bankrotai.services.electro_torgi_request_budget import electro_request_slot
+
+        with electro_request_slot(require_probe_access) as slot:
+            response = requests.get(LISTING_URL, timeout=min(25.0, max(1.0, timeout_seconds)),
+                                    allow_redirects=False, headers={"User-Agent": "BankrotAI-source-health/1.0"})
+            retry_after = getattr(response, "headers", {}).get("Retry-After")
+            failure = provider_response_failure(response.status_code, response.content, retry_after)
+            if failure:
+                slot.note_refusal(retry_after_seconds(retry_after))
+                raise RuntimeError(failure)
+            if response.status_code != 200:
+                raise RuntimeError(f"{SOURCE}: HTTP {response.status_code} from public GET")
         parsed = parse_catalogue_page(response.content, url=response.url, page=1)
         return {
             "success": True, "source_system": SOURCE, "http_status": 200,
@@ -486,6 +495,6 @@ def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]
             "complete_source_inventory": False, "safe_for_archival": False,
         }
     except Exception as exc:
-        failure = classify_source_error(exc)
+        classification = classify_source_error(exc)
         return {"success": False, "source_system": SOURCE,
-                "error": str(exc), "classification": failure.to_dict()}
+                "error": str(exc), "classification": classification.to_dict()}

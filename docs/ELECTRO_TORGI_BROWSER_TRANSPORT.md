@@ -43,13 +43,36 @@ Per process only one Electro browser context is allowed. At least two seconds
 between top-level requests, at most 128 navigations and a 300-second context
 budget, with per-navigation timeout up to 25 seconds. The usual scheduler
 source lease and dynamic source guard still apply (also checked before each
-navigation); there is no replacement cross-process lease or global throttle.
+navigation); the Electro-specific shared Redis request protection below
+coordinates all three transport entry points as well.
 Unknown or contradictory detail aborts the page. All browser resources are
 closed when that page/fetch returns, even on failure.
 
 Offline mocked Chromium tests exercise the actual registered adapter with the
 redacted operator fixtures: next page, terminal pager, exact individual ID,
-explicit clocks/price, and refusal without reads/retries or HTTP fallback.
+explicit clocks/price, and refusal without data parsing/retries or HTTP fallback.
 These tests do not prove live access. A separate verified source-wide
 complete pass and authorization are prerequisites to healthy status or any
 production rollout; this change adds neither write nor archive privileges.
+
+### Shared Electro request protection
+
+The HTTP catalogue probe, HTTP adapter and browser reader share one
+Redis-backed per-request token with bounded TTL, start spacing and refusal
+cooldown; they do not retry an access refusal or fall back to another transport.
+Redis keys use the configured BankrotAI Redis connection and a source-specific
+namespace. Durable DB provider holds remain authoritative across Redis
+restarts. The read-only probe checks its scoped recovery gate before and after
+coordination and does not persist observations by itself; the existing
+recorded-probe/ingestion outcome paths store sanitized explicit-verification
+evidence. The normal profile remains blocked. Ordinary 429 responses retain
+Retry-After and a cooldown; genuine verification documents on 200 or 429
+require renewed provider authorization. Missing DB/Redis access defers requests
+without interpreting the refusal as fresh provider downtime. This protects a
+permitted collector but does not demonstrate that the provider grants access.
+The default 2 second minimum gap and 300 second browser context budget are
+unchanged, not a claim about provider-authorized rate. A stricter shared gap
+can be set with ELECTRO_TORGI_MIN_GAP_SECONDS (2 to 30 seconds; invalid values
+fail closed). If the provider requires an even longer gap or a page exceeds
+the bounded context time, stop without partial page success; review the
+contract and budget before enabling collection.

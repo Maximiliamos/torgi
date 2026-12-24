@@ -7,12 +7,19 @@ from unittest.mock import patch
 
 import pytest
 import requests
+from electro_torgi_fakes import offline_redis
 
 from bankrotai.connectors.etp_sources import PROFILES
 from bankrotai.connectors.etp_sources.electro_torgi import (
     BASE, LISTING_URL, ElectroCatalogueError, ProcedureObservation, parse_catalogue_page,
     parse_individual_lot, parse_procedure, parse_single_auction_procedure, probe_public_catalogue,
 )
+
+
+@pytest.fixture(autouse=True)
+def mock_db_guards(monkeypatch):
+    monkeypatch.setattr("bankrotai.services.electro_torgi_access.require_probe_access", lambda: None)
+    monkeypatch.setattr("bankrotai.services.source_access_guard.require_source_access", lambda source: None)
 
 
 def card(identity: int = 123, count: int = 1, description: str = "Земельный участок") -> str:
@@ -112,7 +119,7 @@ def test_live_probe_rejects_non_200_even_with_plausible_html(status: int) -> Non
 
 
 def test_recovery_probe_proves_reachability_not_ingestion_or_source_end() -> None:
-    response = SimpleNamespace(status_code=200, content=listing().encode(), url=LISTING_URL)
+    response = SimpleNamespace(status_code=200, headers={}, content=listing().encode(), url=LISTING_URL)
     with patch("requests.get", return_value=response):
         result = probe_public_catalogue()
     assert result["success"] is True
