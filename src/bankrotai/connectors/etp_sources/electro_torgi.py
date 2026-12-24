@@ -103,10 +103,18 @@ def parse_catalogue_page(html: str | bytes, *, url: str, page: int) -> Catalogue
     if len(hidden) != 1:
         raise _error("search filter not confirmed")
 
-    rows = [card for card in soup.select("ul.collection > li.collection-item")
-            if card.select_one("a.block-lot") or card.select_one('[class*="competition-status-text-"]')]
-    if not rows:
-        raise _error("no visible procedure cards; explicit empty contract not proven")
+    # The observed layout has one collection for the search form and a
+    # separate collection containing only procedure cards. Count every
+    # direct row of that collection, including malformed ones.
+    collections = [
+        group for group in soup.select("ul.collection")
+        if group.select_one("a.block-lot") or group.select_one('[class*="competition-status-text-"]')
+    ]
+    if len(collections) != 1:
+        raise _error("procedure collection missing or ambiguous; empty contract not proven")
+    rows = collections[0].find_all("li", recursive=False)
+    if not rows or any("collection-item" not in row.get("class", []) for row in rows):
+        raise _error("malformed procedure row")
     observations: list[ProcedureObservation] = []
     identities: set[str] = set()
     for card in rows:
@@ -160,8 +168,17 @@ def parse_catalogue_page(html: str | bytes, *, url: str, page: int) -> Catalogue
         raise _error("next control missing or ambiguous")
     next_node = next_nodes[0]
     following = next_node.select("a[rel~=next][href]")
-    numbered = [int(a.get_text(" ", strip=True)) for a in pager.select("li a")
-                if a.get_text(" ", strip=True).isdigit()]
+    numbered: list[int] = []
+    for anchor in pager.select("li a"):
+        label = anchor.get_text(" ", strip=True)
+        if not label.isdigit():
+            continue
+        number = int(label)
+        if number in numbered or number < 1:
+            raise _error("duplicate or invalid numbered pager link")
+        numbered.append(number)
+        if number != page and not _filtered_page(urljoin(url, str(anchor.get("href", ""))), number):
+            raise _error("numbered pager link contradicts active filter")
     if following:
         if len(following) != 1 or "disabled" in next_node.get("class", []) or page + 1 not in numbered:
             raise _error("contradictory next control")
