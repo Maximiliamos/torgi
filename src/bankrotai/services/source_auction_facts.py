@@ -61,6 +61,51 @@ def _application_only(source, raw, original, receipt):
     return None
 
 
+
+def _utpl_verified_public_offer(source, raw: dict) -> bool:
+    """Recover a missing form only from an exact, previously parsed native lot.
+
+    A UTPL public-offer URL is a first-party typed endpoint. Require the exact
+    start and end receipt and both value-bound proofs, not a title or a
+    guessed missing auction time.
+    """
+    if (source.source_system != "utpl.ru" or getattr(source, "auction_at", None) is not None
+            or not raw.get("individual_lot_identity_verified") or not raw.get("detail_identity_verified")
+            or raw.get("date_conflicts")):
+        return False
+    external_id = getattr(source, "external_id", None)
+    if not isinstance(external_id, str) or not re.fullmatch(r"utpl\.ru:public-offers-\d+", external_id):
+        return False
+    receipt = raw.get("map_auction_dates_refresh")
+    if (not isinstance(receipt, dict) or receipt.get("source_system") != "utpl.ru"
+            or receipt.get("external_id") != external_id or receipt.get("status") != "completed"
+            or receipt.get("conflicting_date_fields")
+            or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))
+            or not isinstance(receipt.get("observed_fields"), list)
+            or not {"application_start_at", "application_deadline"}.issubset(receipt["observed_fields"])):
+        return False
+    proofs = raw.get("verified_source_fields")
+    if not isinstance(proofs, dict):
+        return False
+    from bankrotai.connectors.etp_sources.utpl_contract import canonical_detail_identity, UtplLotSchemaError
+    for field in ("application_start_at", "application_deadline"):
+        value = getattr(source, field, None)
+        proof = proofs.get(field)
+        if (value is None or not isinstance(proof, dict) or proof.get("source_system") != "utpl.ru"
+                or proof.get("external_id") != external_id or proof.get("sha256") != receipt["sha256"]
+                or proof.get("value") != verification_value(value) or not isinstance(proof.get("source_url"), str)):
+            return False
+        try:
+            sale_type, _, canonical = canonical_detail_identity(proof["source_url"])
+        except (UtplLotSchemaError, ValueError):
+            return False
+        if sale_type != "public-offers" or canonical != external_id:
+            return False
+    start = to_moscow_datetime(getattr(source, "application_start_at", None))
+    end = to_moscow_datetime(getattr(source, "application_deadline", None))
+    return start is not None and end is not None and start <= end
+
+
 def auction_timing_kind(source) -> str:
     if source is None:
         return "unknown"
@@ -111,6 +156,8 @@ def auction_timing_kind(source) -> str:
     compact = re.sub(r"[\s_-]", "", text)
     if (re.search(r"публичн\w*\s+предлож", text)
             or any(term in compact for term in ("publicoffer", "publicproposal", "pubproposal"))):
+        return "public_offer"
+    if not text.strip() and _utpl_verified_public_offer(source, raw):
         return "public_offer"
     return "auction" if "аукцион" in text or "auction" in compact or "конкурс" in text else "unknown"
 
