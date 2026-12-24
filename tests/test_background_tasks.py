@@ -872,6 +872,9 @@ def test_fedresurs_planned_continuation_is_queued_once_and_respects_pause():
 
 def test_catalogue_pause_blocks_beat_and_retries_but_not_targeted_detail_reads(monkeypatch):
     from bankrotai import tasks
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(tasks, "SessionLocal", sessionmaker(bind=engine))
     monkeypatch.setattr(tasks, "get_app_setting", lambda key, default: "true" if key == "catalogue_paused" else default)
     for mode in ("full", "incremental", "fast"):
         assert tasks.automatic_nationwide_lot_refresh_task.run(mode)["reason"] == "catalogue_paused"

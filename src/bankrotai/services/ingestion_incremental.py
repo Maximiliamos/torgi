@@ -190,6 +190,8 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
             result.source_scope = metadata["source_scope"]
     if result.source_system in {"zakazrf.ru", "utender.ru"} and metadata.get("source_scope") == "fogsoft_acceptance_v1":
         result.source_scope = "fogsoft_acceptance_v1"
+    if result.source_system == "alfalot.ru" and metadata.get("source_scope") == "alfalot_gd_sale_v1":
+        result.source_scope = "alfalot_gd_sale_v1"
     result.detail_attempts += int(metadata.get("detail_attempts") or 0)
     result.detail_skipped_unchanged += int(metadata.get("detail_skipped_unchanged") or 0)
     result.catalogue_observations += max(0, int(metadata.get("catalogue_lots") or 0))
@@ -204,6 +206,7 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
     # Persist only bounded machine-readable rejection categories, never raw
     # provider HTML/text or private lot metadata into the health checkpoint.
     rejection_codes = metadata.get("rejection_codes")
+    valid_rejections: dict[str, int] = {}
     if isinstance(rejection_codes, dict):
         for reason, count in rejection_codes.items():
             if (
@@ -212,9 +215,24 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
                 and all(c.isalnum() or c == "_" for c in reason)
                 and type(count) is int and count >= 0
             ):
+                valid_rejections[reason] = count
                 result.detail_rejection_reasons[reason] = (
                     result.detail_rejection_reasons.get(reason, 0) + count
                 )
+    if (result.source_system == "cdtrf.ru"
+            and metadata.get("requested_category_group") == "cdtrf_property_nonreconciling"):
+        # CDTRF's crawler returns accepted lots only. Its rejected detail
+        # candidates never reach record_page, so the review ledger must include
+        # unproven omissions here. Exact non-property claims and unsupported
+        # property rights are explicit exclusions; all other rejection codes
+        # (including generic property_not_eligible) do not prove eligibility.
+        reported = max(0, int(metadata.get("details_rejected") or 0))
+        explicit = sum(valid_rejections.get(reason, 0) for reason in (
+            "non_property_claim", "unsupported_property_right"))
+        unresolved = sum(valid_rejections.values()) - explicit
+        # A missing or inconsistent rejection breakdown cannot certify a walk.
+        result.review_pending += max(unresolved, reported - explicit,
+                                     int(reported != sum(valid_rejections.values())))
     result.retry_count += int(metadata.get("retry_count") or 0)
     result.resume_cursor = next_cursor
     checkpoint = metadata.get("resume_checkpoint")
@@ -287,9 +305,23 @@ def update_eta(result: Any) -> None:
 
 
 def checkpoint_payload(result: Any) -> dict[str, Any]:
+    catalogue_walk_complete = bool((getattr(result, "full_walk_requested", False)
+        or (getattr(result, "source_scope", None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru", "utender.ru"}))
+        and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records
+        and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id)
+    # This proves the configured property catalogue, never an archival inventory.
+    source_scope = result.source_scope
+    if (result.source_system == "torgi-russia.ru" and result.full_walk_requested
+            and catalogue_walk_complete and result.phase == "complete"
+            and result.resume_cursor is None and result.connector_checkpoint is None and not result.error):
+        from bankrotai.torgi_russia import PUBLIC_REGION_FILTER_IDS
+        region_count = len(PUBLIC_REGION_FILTER_IDS)
+        if (result.progress_current == result.progress_total == region_count
+                and result.pages_scanned >= region_count):
+            source_scope = "torgi_russia_property_regions_v1"
     return {
         "category_pages": result.category_pages,
-        "source_scope": result.source_scope,
+        "source_scope": source_scope,
         "regions_completed": result.regions_completed,
         "regions_total": result.regions_total,
         "overlapping_procedures_skipped": result.overlapping_procedures_skipped,
@@ -312,8 +344,7 @@ def checkpoint_payload(result: Any) -> dict[str, Any]:
         "catalogue_end_reached": getattr(result, "catalogue_end_reached", False),
         "review_pending": getattr(result, "review_pending", 0),
         "full_walk_requested": getattr(result, "full_walk_requested", False),
-        "catalogue_walk_complete": bool((getattr(result, "full_walk_requested", False) or (getattr(result,"source_scope",None) == "fogsoft_acceptance_v1" and result.source_system in {"zakazrf.ru","utender.ru"}))
-            and result.catalogue_end_reached and result.status == "success" and not result.quarantined_records and not result.items_failed and not getattr(result, "review_pending", 0) and not result.resumed_from_run_id),
+        "catalogue_walk_complete": catalogue_walk_complete,
         "resume_cursor": result.resume_cursor,
         "connector_checkpoint": result.connector_checkpoint,
         "detail_attempts": result.detail_attempts,

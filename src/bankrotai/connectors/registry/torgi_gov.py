@@ -53,6 +53,7 @@ class TorgiGovConnector(AuctionConnector):
         self._page_jobs: list[tuple[str, str, int]] | None = None
         self._total_pages = 0
         self._catalogue_signatures = CataloguePageSignatures("GIS")
+        self._advertised_totals: dict[str, int] = {}
         self._batch_number = 0
         self._repair_pages: dict[tuple[str, str, int], None] = {}
         self._repairing = False
@@ -65,6 +66,7 @@ class TorgiGovConnector(AuctionConnector):
         categories = self._category_sequence(normalized.category_code)
         if cursor is None:
             self._catalogue_signatures.reset()
+            self._advertised_totals.clear()
         if len(categories) > 1:
             return await asyncio.to_thread(self._search_batch, normalized, categories, cursor)
         category_index, page_number = self._cursor_position(cursor, len(categories), normalized.page)
@@ -160,7 +162,11 @@ class TorgiGovConnector(AuctionConnector):
             "page_manifest": [
                 {"group": group, "category": category, "requested": number, "repair": repairing,
                  "observed_zero": meta.get("page_number"), "signature": meta.get("raw_page_signature"),
-                 "pagination": meta.get("catalogue_pagination"), "ids": meta.get("raw_ids", [])}
+                 "pagination": meta.get("catalogue_pagination"), "ids": meta.get("raw_ids", []),
+                 "advertised_total": meta.get("advertised_total"),
+                 "unique_ids_seen": meta.get("unique_ids_seen"),
+                 "count_proof_issue": meta.get("count_proof_issue"),
+                 "boundary_overlap": bool(meta.get("boundary_overlap"))}
                 for (group, category, number), (_, meta) in zip(jobs, results, strict=True)
             ],
             "pages_fetched": len(jobs),
@@ -187,6 +193,17 @@ class TorgiGovConnector(AuctionConnector):
                 f"GIS returned the wrong page for category {category}: "
                 f"requested={requested_page} observed_zero_based={observed_page}"
             )
+        page_info = metadata.get("page_info")
+        if not isinstance(page_info, dict):
+            page_info = {}
+        # Only the explicit provider totalElements is a catalogue-wide count;
+        # a generic count can be a page count and cannot certify a walk.
+        raw_total = page_info.get("totalElements")
+        expected: int | None = None
+        if type(raw_total) is int or (isinstance(raw_total, str) and raw_total.isdecimal()):
+            expected = int(raw_total)
+        if expected is not None and expected >= 0:
+            metadata["advertised_total"] = expected
         if repair:
             metadata["catalogue_pagination"] = "unknown"
             return
@@ -197,6 +214,18 @@ class TorgiGovConnector(AuctionConnector):
         if overlap:
             metadata["boundary_overlap"] = True
             metadata["catalogue_pagination"] = "unknown"
+        if expected is not None and expected >= 0 and isinstance(metadata.get("raw_ids"), list):
+            previous_total = self._advertised_totals.setdefault(category, expected)
+            observed = self._catalogue_signatures.unique_count(category)
+            metadata["unique_ids_seen"] = observed
+            if previous_total != expected:
+                metadata["count_proof_issue"] = "advertised_total_changed"
+            elif metadata.get("has_more") is False and expected != observed:
+                metadata["count_proof_issue"] = "terminal_unique_count_mismatch"
+            if metadata.get("count_proof_issue"):
+                # Record verified peers as before, but never certify a live
+                # offset walk whose explicit count proof contradicts its IDs.
+                metadata["catalogue_pagination"] = "unknown"
 
     def _run_jobs(
         self,

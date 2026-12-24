@@ -296,6 +296,59 @@ def has_next_page(html: str | bytes, page: int) -> bool:
     return page + 1 in declared_pages(html)
 
 
+def _matches_active_catalogue_url(url: str, page: int) -> bool:
+    parsed = urlparse(urljoin(LISTING_URL, url))
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc == "aukcioncenter.ru"
+        and parsed.path == "/etp/trade/list.html"
+        and not parsed.fragment
+        and parse_qs(parsed.query, keep_blank_values=True)
+        == {key: [value] for key, value in catalogue_params(page).items()}
+    )
+
+
+def has_verified_terminal_pager(html: str | bytes, *, page: int, response_url: str) -> bool:
+    """A positive source-specific terminal marker, not a short result page.
+
+    The native active register renders a table cell labelled Страницы:
+    with all earlier pages as same-filter links and the last page in strong.
+    An observed overflow request retains that marker and explicitly shows
+    no trades. This proves only the selected register's navigation boundary.
+    """
+    if page <= 1 or not _matches_active_catalogue_url(response_url, page):
+        return False
+    soup = BeautifulSoup(_decode_html(html), "html.parser")
+    selectors = soup.select("#page form[action='/etp/trade/list.html'] select[name=processStatus]")
+    if len(selectors) != 1:
+        return False
+    selected = selectors[0].select("option[selected]")
+    if len(selected) != 1 or selected[0].get("value") != ACTIVE_FILTERS["processStatus"]:
+        return False
+    cells = []
+    for cell in soup.select("#page table.data tr > td[colspan='5']"):
+        table = cell.find_parent("table")
+        if (isinstance(table, Tag) and "data" in table.get("class", [])
+                and _clean(cell.get_text(" ", strip=True)).startswith("Страницы:")):
+            cells.append(cell)
+    if len(cells) != 1:
+        return False
+    cell = cells[0]
+    direct = cell.find_all(recursive=False)
+    if [node.name for node in direct] != ["a"] * (page - 1) + ["strong"]:
+        return False
+    expected_text = "Страницы: [ " + " | ".join(str(n) for n in range(1, page + 1)) + " ]"
+    if _clean(cell.get_text(" ", strip=True)) != expected_text:
+        return False
+    for number, anchor in enumerate(direct[:-1], start=1):
+        if (anchor.get_text(strip=True) != str(number)
+                or not _matches_active_catalogue_url(str(anchor.get("href") or ""), number)):
+            return False
+    return direct[-1].get_text(strip=True) == str(page) and not any(
+        number > page for number in declared_pages(html)
+    )
+
+
 def parse_procedure_observations(
     html: str | bytes, *, active_filter: bool = True,
 ) -> list[ProcedureObservation]:

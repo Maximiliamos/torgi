@@ -92,6 +92,15 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
     cadastres = list(dict.fromkeys(_CAD.findall(title+' '+description)))
     schedule = _record(bid.get('Schedule'))
     process_kind = _record(bid.get('Process')).get('Kind')
+    purchase_type = _record(purchase.get('Type'))
+    # The exact GoodsCard v2 bankruptcy form uses Bid.Process.Kind for the
+    # workflow family, not the sale form. Purchase.Type is bound above to
+    # this lot's own Bid/Purchase; the observed Id=8/name pair proves a public
+    # offer. Do not infer the form from merely missing AuctionStart or Result.
+    auction_type = process_kind if isinstance(process_kind, str) else None
+    if (process_kind == 'Bankruptcy' and str(purchase_type.get('Id')) == '8'
+            and normalize_text(purchase_type.get('Name')) == 'Публичное предложение'):
+        auction_type = 'Публичное предложение'
     url = detail_url_from_external_id(external_id)
     return NormalizedLot(
         external_id=external_id, source=SOURCE, source_system=SOURCE_ID,
@@ -110,7 +119,7 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
         application_deadline=_schedule_time(schedule.get('RequestStop')),
         auction_at=_schedule_time(schedule.get('AuctionStart')),
         auction_timezone='Europe/Moscow',
-        auction_type=process_kind if isinstance(process_kind, str) else None,
+        auction_type=auction_type,
         raw_data={'detail_contract':'GoodsCard-v2','detail_enrichment_version':2,
             'individual_lot_identity_verified':True,'bankruptcy_filter_verified':True,
             'source_goods_id':str(goods['Id']),'source_goods_type_id':str(parts[0]),
@@ -121,6 +130,7 @@ def parse_goods_card(payload: Any, *, external_id: str) -> NormalizedLot:
             'source_schedule':bid.get('Schedule'),
             'auction_dates_contract_version':1,
             'source_auction_process':process_kind,
+            'source_purchase_type': {'Id': purchase_type.get('Id'), 'Name': purchase_type.get('Name')},
             'source_operation_type':goods.get('OperationType'),
             'typeTransaction':goods.get('OperationType'),
             'complete_source_inventory':False,'safe_for_archival':False,'reconcile_missing':False},

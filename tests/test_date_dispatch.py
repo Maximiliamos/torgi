@@ -236,6 +236,7 @@ def test_scheduled_omissions_are_reviewed_by_exact_card_then_removed_from_map(mo
     monkeypatch.setattr(dispatch, "MapAuctionDateRefresh",
                         lambda *a, **kw: original(*a, connector_factory=lambda _: ExactConnector(), interval=0, **kw))
     monkeypatch.setattr(tasks, "get_app_setting", lambda key, default: "yes" if key == "catalogue_discovery_paused" else default)
+    monkeypatch.setattr(tasks, "SessionLocal", factory)
     assert tasks.automatic_nationwide_lot_refresh_task.run("incremental")["reason"] == "catalogue_discovery_paused"
     assert tasks.automatic_nationwide_source_retry_task.run(source, "fast")["reason"] == "catalogue_discovery_paused"
     monkeypatch.setattr("redis.Redis.from_url", Mock(return_value=MagicMock()))

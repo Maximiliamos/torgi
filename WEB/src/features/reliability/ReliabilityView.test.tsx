@@ -206,3 +206,31 @@ it("counts a proven selected acceptance catalogue as green without a fake full i
   expect(await screen.findByText("1 из 1 без замечаний")).toHaveClass("rel-textOk");
   expect(screen.getByText("Приём заявок: пройден")).toBeVisible();
 });
+
+it("labels a proven Torgi Russia property catalogue separately from an inventory snapshot", async () => {
+  const data = summary();
+  data.sources = {...data.sources, configured_total: 1, healthy: 1, degraded: 0};
+  vi.mocked(fetchReliabilitySummary).mockResolvedValue(data);
+  vi.mocked(fetchReliabilitySources).mockResolvedValue({
+    ...data.sources, items: [{...source("torgi-russia", "healthy"), coverage_status: "missing",
+      acceptance_catalogue_fresh: true, snapshot_completeness_status: "acceptance_complete"}],
+  } as Awaited<ReturnType<typeof fetchReliabilitySources>>);
+  render(<ReliabilityView refreshToken={0} role="reader"/>);
+  expect(await screen.findByText("1 из 1 без замечаний")).toHaveClass("rel-textOk");
+  expect(screen.getByText("Недвижимость: обход пройден")).toBeVisible();
+  expect(screen.queryByText("Приём заявок: пройден")).not.toBeInTheDocument();
+});
+
+it("labels a proven Alfalot sales catalogue without claiming full inventory", async () => {
+  const data = summary();
+  data.sources = {...data.sources, configured_total: 1, healthy: 1, degraded: 0};
+  vi.mocked(fetchReliabilitySummary).mockResolvedValue(data);
+  vi.mocked(fetchReliabilitySources).mockResolvedValue({
+    ...data.sources, items: [{...source("alfalot", "healthy"), coverage_status: "missing",
+      acceptance_catalogue_fresh: true, snapshot_completeness_status: "acceptance_complete"}],
+  } as Awaited<ReturnType<typeof fetchReliabilitySources>>);
+  render(<ReliabilityView refreshToken={0} role="reader"/>);
+  expect(await screen.findByText("1 из 1 без замечаний")).toHaveClass("rel-textOk");
+  expect(screen.getByText("Каталог продаж: пройден")).toBeVisible();
+  expect(screen.queryByText("Приём заявок: пройден")).not.toBeInTheDocument();
+});
