@@ -685,6 +685,10 @@ def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -
                     "message": health.message, "error": None if health.status == "healthy" else health.message}
         finally:
             connector.session.close()
+    if source_system == "electro-torgi.ru":
+        from bankrotai.connectors.etp_sources.electro_torgi import probe_public_catalogue
+
+        return probe_public_catalogue(timeout_seconds=timeout_seconds)
     if source_system == "ausib.ru":
         from bankrotai.connectors.etp_sources.ausib import probe_public_catalogue
 
