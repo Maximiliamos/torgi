@@ -12,6 +12,7 @@ import pytest
 from bankrotai.connectors.etp_sources.common import SourceAccessError
 from bankrotai.connectors.etp_sources.electro_torgi import LISTING_URL
 from bankrotai.connectors.etp_sources import electro_torgi_browser as module
+from electro_torgi_fakes import offline_redis
 
 
 class FakePage:
@@ -48,10 +49,11 @@ class FakePage:
         assert kwargs["wait_until"] == "domcontentloaded"
         assert 0 < kwargs["timeout"] <= 25_000
         self.calls.append(url)
-        status, _body = self.documents[url]
+        status, body, *extra = self.documents[url]
         initial = self.attempt(url)
         initial.continue_.assert_called_once()
-        response = SimpleNamespace(status=status, url=url, request=initial.request)
+        response = SimpleNamespace(status=status, url=url, request=initial.request,
+                                   headers=extra[0] if extra else {}, body=lambda: body.encode())
         self.response_handler(response)
         # Try non-document resources, another top-level request and redirect.
         # All would be refused even if a hostile page tried to navigate.
@@ -85,11 +87,12 @@ def mock_browser(documents):
 
 
 @pytest.fixture(autouse=True)
-def browser_env(monkeypatch):
+def browser_env(monkeypatch, offline_redis):
     monkeypatch.setenv(module.MODE_ENV, "browser")
     monkeypatch.setenv(module.BROWSER_APPROVAL_ENV, "2026-01-01T00:00:00Z")
     monkeypatch.setattr(module, "require_source_access", Mock())
-    monkeypatch.setattr(module, "MIN_NAVIGATION_GAP_SECONDS", 0.0)
+    monkeypatch.setattr("bankrotai.services.electro_torgi_request_budget.shared_gap_seconds", lambda: 0.0)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: offline_redis.now))
 
 
 def test_one_exact_navigation_no_scripts_and_resource_cleanup():
@@ -170,24 +173,14 @@ def test_browser_budget_and_process_exclusion(monkeypatch):
         assert page.calls == [LISTING_URL]
 
 
-def test_source_spacing_remains_between_contexts(monkeypatch):
-    # Simulate clock progression and record waiting; never use real requests.
-    tick = [100.0]
-    waits = []
-
-    def sleep(seconds):
-        waits.append(seconds)
-        tick[0] += seconds
-
-    monkeypatch.setattr(module, "MIN_NAVIGATION_GAP_SECONDS", 2.0)
-    monkeypatch.setattr(module, "_LAST_NAVIGATION", float("-inf"))
-    monkeypatch.setattr(module.time, "monotonic", lambda: tick[0])
-    monkeypatch.setattr(module.time, "sleep", sleep)
+def test_source_spacing_remains_between_contexts(monkeypatch, offline_redis):
+    monkeypatch.setattr("bankrotai.services.electro_torgi_request_budget.shared_gap_seconds", lambda: 2.0)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: offline_redis.now))
     for _ in range(2):
         with mock_browser({LISTING_URL: (200, "<html>ok</html>")}):
             with module.ElectroBrowserTransport() as reader:
                 reader.read(LISTING_URL)
-    assert waits == [2.0]
+    assert offline_redis.waits == [2.0]
 
 
 def test_browser_launch_failure_does_not_fall_back():
@@ -276,3 +269,33 @@ def test_selected_browser_error_never_switches_to_plain_http():
                 asyncio.run(connector.search({}))
             plain.assert_not_called()
         assert page.calls == [LISTING_URL]
+
+def test_browser_429_shared_cooldown_and_sanitized_durable_observation(monkeypatch, offline_redis):
+    from bankrotai.services import electro_torgi_request_budget as budget
+    from bankrotai.services.source_resilience import classify_source_error
+    from bankrotai.connectors.etp_sources.electro_torgi import probe_public_catalogue
+    monkeypatch.setattr("bankrotai.services.electro_torgi_access.require_probe_access", lambda: None)
+    with mock_browser({LISTING_URL: (429, "<h1>Checking your browser</h1>", {"retry-after":"7200"})}) as (page, _, _, _):
+        with module.ElectroBrowserTransport() as reader:
+            with pytest.raises(SourceAccessError, match="HTTP 429") as error:
+                reader.read(LISTING_URL)
+        assert page.calls == [LISTING_URL] and page.content_calls == 0
+    value = classify_source_error(error.value)
+    assert value.category == "access_limited" and value.retry_after_seconds == 7200
+    assert offline_redis.pttl(budget.COOLDOWN_KEY) == 7_200_000
+    with patch("requests.get") as get:
+        result = probe_public_catalogue()
+    get.assert_not_called()
+    assert result["classification"]["category"] == "retry_cooldown"
+
+
+def test_browser_plain_429_is_retryable_and_respects_header(offline_redis):
+    from bankrotai.services import electro_torgi_request_budget as budget
+    from bankrotai.services.source_resilience import classify_source_error
+    with mock_browser({LISTING_URL: (429, "Too Many Requests", {"retry-after":"1800"})}):
+        with module.ElectroBrowserTransport() as reader:
+            with pytest.raises(SourceAccessError, match="HTTP 429") as error:
+                reader.read(LISTING_URL)
+    value = classify_source_error(error.value)
+    assert value.category == "http_429" and value.retryable and value.retry_after_seconds == 1800
+    assert offline_redis.pttl(budget.COOLDOWN_KEY) == 1_800_000

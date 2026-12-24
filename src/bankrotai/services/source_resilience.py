@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from bankrotai.db import AppSetting, SourceHealthState, utc_now
 from bankrotai.services.electro_torgi_access import (
     SOURCE as ELECTRO_TORGI, HOLD as ELECTRO_HOLD, HOLD_KEY as ELECTRO_HOLD_KEY,
-    browser_hold as electro_browser_hold, browser_verification_observed,
+    browser_hold as electro_browser_hold, browser_verification_observed, browser_verification_status,
 )
 from bankrotai.services.torgi_russia_access import HOLD, REFUSAL_KEY, SOURCE as TORGI_RUSSIA, access_hold, refusal_status, refused_at
 
@@ -114,6 +114,10 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    if (verified_status := browser_verification_status(raw)) is not None:
+        return SourceFailureClassification(
+            "access_limited", False, False, raw[:1000], verified_status, _retry_after_seconds(raw),
+        )
     # These diagnostics may contain a requested page such as 429. That
     # number is not an HTTP response or a reason to open a provider circuit.
     if any(marker in message for marker in (
@@ -176,10 +180,6 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         )
     ):
         return SourceFailureClassification("parser_contract", False, True, raw[:1000], status)
-    if browser_verification_observed(error):
-        return SourceFailureClassification(
-            "access_limited", False, False, raw[:1000], 429, _retry_after_seconds(raw),
-        )
     if status == 429 or "rate limit" in message or "too many requests" in message:
         return SourceFailureClassification(
             "http_429",
@@ -715,33 +715,18 @@ def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -
             connector.session.close()
     if source_system == ELECTRO_TORGI:
         from bankrotai.connectors.etp_sources.electro_torgi import probe_public_catalogue
-        from bankrotai.db import read_session_scope
+        from bankrotai.services.electro_torgi_access import require_probe_access
+        from bankrotai.services.source_access_guard import SourceAccessBlocked
 
         try:
-            with read_session_scope() as session:
-                state = source_resilience_status(session, source_system)
-                paused = session.scalar(select(AppSetting.value).where(
-                    AppSetting.key == f"source_paused:{source_system}"))
-                now = utc_now().replace(tzinfo=None)
-                if str(paused).strip().casefold() in {"1", "true", "yes", "on"}:
-                    error = "Source paused; Electro-torgi probe deferred"
-                elif state["provider_access_hold"]:
-                    error = ELECTRO_HOLD
-                elif state["circuit_state"] == "open" or (
-                    state["next_retry_at"] is not None and state["next_retry_at"] > now
-                ):
-                    error = "Provider retry delay; Electro-torgi probe deferred"
-                else:
-                    error = None
-        except Exception:
-            error = "source_access_guard_unavailable"
-        if error is not None:
-            return {"success": False, "source_system": source_system, "error": error}
+            require_probe_access()
+        except SourceAccessBlocked as exc:
+            return {"success": False, "source_system": source_system, "error": str(exc)}
         return probe_public_catalogue(timeout_seconds=timeout_seconds)
     if source_system == "ausib.ru":
-        from bankrotai.connectors.etp_sources.ausib import probe_public_catalogue
+        from bankrotai.connectors.etp_sources.ausib import probe_public_catalogue as probe_ausib_catalogue
 
-        return probe_public_catalogue(timeout_seconds=timeout_seconds)
+        return probe_ausib_catalogue(timeout_seconds=timeout_seconds)
     if source_system == "sberbank-ast.ru":
         from bankrotai.services.sberbank_ast_health import probe_sberbank_ast_catalogue
 

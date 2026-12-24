@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 import requests
+from electro_torgi_fakes import offline_redis
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -51,7 +52,8 @@ def test_retry_after_formats_and_invalid_values():
 
 
 @pytest.mark.parametrize("delay", [None, "7200"])
-def test_probe_plain_429_is_one_request_and_rate_limit(delay):
+def test_probe_plain_429_is_one_request_and_rate_limit(delay, monkeypatch):
+    monkeypatch.setattr("bankrotai.services.electro_torgi_access.require_probe_access", lambda: None)
     with patch("requests.get", return_value=response("<html>Too Many Requests</html>", delay)) as get:
         result = probe_public_catalogue()
     get.assert_called_once()
@@ -157,3 +159,25 @@ def test_direct_recovery_endpoint_does_not_probe_held_or_cooling_source(factory,
         current = record_source_probe(session, SOURCE, success=False, error=str(result["error"]))
         assert current["last_probe_at"] == state["last_probe_at"]
         assert current["last_error_category"] == state["last_error_category"]
+
+@pytest.mark.parametrize("record", [record_source_probe, record_source_outcome])
+def test_http200_challenge_persists_hold_across_fresh_redis_state(factory, monkeypatch, record):
+    from bankrotai.services.electro_torgi_access import provider_response_failure
+    monkeypatch.delenv(APPROVAL_ENV, raising=False)
+    error = provider_response_failure(200, "<h1>Checking your browser</h1>")
+    with factory() as session:
+        state = record(session, SOURCE, success=False, error=error)
+        session.commit()
+        assert state["provider_access_hold"] and state["last_error_category"] == "access_limited"
+    # New session and empty Redis do not erase the DB provider hold.
+    with factory() as session:
+        @contextmanager
+        def read_scope():
+            yield session
+        monkeypatch.setattr("bankrotai.db.read_session_scope", read_scope)
+        with patch("requests.get") as get:
+            result = probe_public_catalogue()
+        get.assert_not_called()
+        assert result["classification"]["category"] == "access_limited"
+        assert not source_retry_decision(session, SOURCE)["schedule"]
+        assert source_resilience_status(session, SOURCE)["provider_access_hold"]

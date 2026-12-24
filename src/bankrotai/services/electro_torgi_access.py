@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 import requests
-from bs4 import BeautifulSoup
+from bankrotai.services.electro_torgi_verification import is_verification_document
+from bankrotai.services.source_access_guard import SourceAccessBlocked
 
 from bankrotai.services.incremental_detail_cache import parse_timestamp
 
@@ -41,23 +42,71 @@ def retry_after_seconds(value: str | None, *, now: datetime | None = None) -> in
         return None
 
 
-def check_429(response: requests.Response) -> None:
-    """Raise a sanitized observation; do not retry or solve the challenge."""
-    if response.status_code != 429:
-        return
-    # The observed first-party page literally displays «Проверка браузера…».
-    # Check only the visible text of this 429 response, not a script or cookie.
-    excerpt = BeautifulSoup(response.content[:65536], "html.parser").get_text(" ", strip=True)
-    challenge = bool(re.search(r"\bпроверка\s+браузера\b", excerpt, re.I))
-    reason = BROWSER_OBSERVATION if challenge else f"{SOURCE}: HTTP 429 from public GET"
-    delay = retry_after_seconds(getattr(response, "headers", {}).get("Retry-After"))
+def provider_response_failure(
+    status: int, content: bytes | str, retry_after: str | None = None,
+) -> str | None:
+    """Identify explicit evidence of access refusal, never record raw HTML."""
+    if status in {200, 429} and is_verification_document(content):
+        reason = f"{SOURCE}: HTTP {status} provider browser verification required; verification document"
+    elif status == 429:
+        reason = f"{SOURCE}: HTTP 429 from public GET"
+    elif status in {401, 403, 451}:
+        reason = f"{SOURCE}: access_limited HTTP {status} public document refused; no retry"
+    else:
+        return None
+    delay = retry_after_seconds(retry_after)
     if delay is not None:
         reason += f"; Retry-After: {delay}"
-    raise requests.HTTPError(reason, response=response)
+    return reason
+
+
+def check_429(response: requests.Response) -> None:
+    """Compatibility entry point for the original HTTP429 classifier tests."""
+    if response.status_code == 429:
+        reason = provider_response_failure(
+            429, response.content, response.headers.get("Retry-After"),
+        )
+        raise requests.HTTPError(reason)
+
+
+def browser_verification_status(error: BaseException | str | None) -> int | None:
+    match = re.search(
+        rf"{re.escape(SOURCE)}: HTTP (200|429) provider browser verification required",
+        str(error or ""), re.I,
+    )
+    return int(match.group(1)) if match else None
 
 
 def browser_verification_observed(error: BaseException | str | None) -> bool:
-    return BROWSER_OBSERVATION.casefold() in str(error or "").casefold()
+    return browser_verification_status(error) is not None
+
+
+def require_probe_access() -> None:
+    """Read-only scoped recovery gate; it may admit a due half-open probe."""
+    from sqlalchemy import select
+    from bankrotai.db import AppSetting, read_session_scope, utc_now
+    from bankrotai.services.source_resilience import source_resilience_status
+
+    try:
+        with read_session_scope() as session:
+            state = source_resilience_status(session, SOURCE)
+            paused = session.scalar(select(AppSetting.value).where(
+                AppSetting.key == f"source_paused:{SOURCE}"))
+            now = utc_now().replace(tzinfo=None)
+            if str(paused).strip().casefold() in {"1", "true", "yes", "on"}:
+                error = "Source paused; Electro-torgi probe deferred"
+            elif state["provider_access_hold"]:
+                error = HOLD
+            elif state["circuit_state"] == "open" or (
+                state["next_retry_at"] is not None and state["next_retry_at"] > now
+            ):
+                error = "Provider retry delay; Electro-torgi probe deferred"
+            else:
+                error = None
+    except Exception:
+        error = "source_access_guard_unavailable"
+    if error is not None:
+        raise SourceAccessBlocked(error)
 
 
 def browser_hold(state, *, now: datetime | None = None) -> bool:

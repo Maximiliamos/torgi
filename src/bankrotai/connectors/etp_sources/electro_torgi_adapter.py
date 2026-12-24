@@ -35,15 +35,25 @@ class ElectroTorgiConnector(HtmlEtpConnector):
             raise SourceAccessError(self.profile.blocked_reason or "Electro-torgi ingestion is blocked")
 
     def _read_exact(self, url: str) -> requests.Response:
-        self._require_access()
-        # Paths are native links or constructed from validated identities, not arbitrary URLs.
-        response = self.session.get(url, timeout=self.timeout, allow_redirects=False)
-        from bankrotai.services.electro_torgi_access import check_429
+        from bankrotai.services.electro_torgi_access import provider_response_failure, retry_after_seconds
+        from bankrotai.services.electro_torgi_request_budget import electro_request_slot
+        from bankrotai.services.source_access_guard import require_source_access
 
-        check_429(response)
-        self._check_response(response)
-        if response.status_code != 200 or response.url != url:
-            raise SourceAccessError(f"{SOURCE}: expected exact public GET")
+        def access_check() -> None:
+            self._require_access()
+            require_source_access(SOURCE)
+
+        # Both listing and detail requests share the same source-wide lease.
+        with electro_request_slot(access_check) as slot:
+            response = self.session.get(url, timeout=min(25.0, max(1.0, self.timeout)), allow_redirects=False)
+            retry_after = response.headers.get("Retry-After")
+            failure = provider_response_failure(response.status_code, response.content, retry_after)
+            if failure:
+                slot.note_refusal(retry_after_seconds(retry_after))
+                raise SourceAccessError(failure)
+            self._check_response(response)
+            if response.status_code != 200 or response.url != url:
+                raise SourceAccessError(f"{SOURCE}: expected exact public GET")
         return response
 
     @contextmanager
