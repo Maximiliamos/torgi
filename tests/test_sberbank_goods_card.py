@@ -115,3 +115,42 @@ def test_optional_redundant_source_purchase_id_can_be_absent_in_v2():
     lot=parse_goods_card(payload,external_id=ID)
     assert lot.procedure_number=='SBR013-2611180007-0'
     assert lot.raw_data['source_bid_id']=='3470226'
+
+
+def test_exact_purchase_type_proves_public_offer_not_result_clock():
+    from bankrotai.services.source_auction_facts import auction_timing_kind, has_public_offer_period
+    payload = card()
+    payload['GoodsCard']['Bid']['Process'] = {'Kind': 'Bankruptcy', 'HasReductionPeriods': '0'}
+    payload['GoodsCard']['Bid']['Schedule'] = {
+        'RequestStart': '2026-12-09T10:00:00', 'RequestStop': '2027-02-08T10:00:00',
+        'Result': '2027-02-08T17:00:00',
+    }
+    payload['GoodsCard']['Purchase']['Type'] = {'Id': '8', 'Name': 'Публичное предложение'}
+    connector = connector_registry.create('sberbank-ast.ru')
+    response = Mock(); response.json.return_value = payload
+    connector._read_request = Mock(return_value=response)
+    lot = asyncio.run(connector.fetch_lot(ID))
+    assert lot.auction_type == 'Публичное предложение'
+    assert lot.raw_data['source_auction_process'] == 'Bankruptcy'
+    assert lot.raw_data['source_purchase_type'] == {'Id': '8', 'Name': 'Публичное предложение'}
+    assert lot.application_start_at.isoformat() == '2026-12-09T10:00:00+03:00'
+    assert lot.application_deadline.isoformat() == '2027-02-08T10:00:00+03:00'
+    assert lot.auction_at is None
+    assert auction_timing_kind(lot) == 'public_offer'
+    assert has_public_offer_period(lot)
+
+
+@pytest.mark.parametrize('kind,purchase_type', [
+    ('Bankruptcy', {'Id': '8', 'Name': 'Аукцион'}),
+    ('Bankruptcy', {'Id': '7', 'Name': 'Публичное предложение'}),
+    ('Bankruptcy', {}),
+    ('Auction', {'Id': '8', 'Name': 'Публичное предложение'}),
+])
+def test_unverified_purchase_type_does_not_override_bid_process(kind, purchase_type):
+    from bankrotai.services.source_auction_facts import auction_timing_kind
+    payload = card()
+    payload['GoodsCard']['Bid']['Process'] = {'Kind': kind}
+    payload['GoodsCard']['Purchase']['Type'] = purchase_type
+    lot = parse_goods_card(payload, external_id=ID)
+    assert lot.auction_type == kind
+    assert auction_timing_kind(lot) != 'public_offer'

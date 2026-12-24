@@ -102,7 +102,7 @@ def build_phase3_health(
 
     latest_scheduled = session.scalar(
         select(LotSyncRun)
-        .where(LotSyncRun.trigger_type.in_(("scheduled_fast", "scheduled_full", "scheduled_incr")))
+        .where(LotSyncRun.trigger_type.in_(("scheduled_fast", "scheduled_full", "scheduled_incr", "scheduled_pause")))
         .order_by(LotSyncRun.created_at.desc())
         .limit(1)
     )

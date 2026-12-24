@@ -203,3 +203,31 @@ def test_isolated_absent_table_retains_sibling_and_cursor(monkeypatch):
     connector.fail_all = True
     with pytest.raises(SourceSchemaError):
         asyncio.run(connector.search({}))
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_failed_public_offer_schedule_identifies_exact_number_without_leaking_content(malformed):
+    import hashlib
+    # First lot is independently valid. A different numbered lot has no
+    # schedule or an invalid period. No peer date or price may be borrowed.
+    invalid = table(2, subject="PRIVATE FIXTURE TEXT")
+    if malformed:
+        invalid = offer_table().replace("lotNumber1", "lotNumber2")
+        invalid = invalid.replace("14.12.2026 12:00", "10.12.2026 12:00", 1)
+    main = general("Публичное предложение")
+    lots = fragment(offer_table(), invalid)
+    with pytest.raises(SourceSchemaError) as caught:
+        parse_lots(PROFILE, main, lots, trade=TRADE)
+    message = str(caught.value)
+    reason = "invalid public-offer period" if malformed else "exact public-offer schedule is absent or ambiguous"
+    assert message.startswith("ausib.ru: " + reason)
+    from bankrotai.services.source_resilience import classify_source_error
+    baseline = classify_source_error("ausib.ru: " + reason)
+    enriched = classify_source_error(message)
+    assert (enriched.category, enriched.operational, enriched.retryable) == (
+        baseline.category, baseline.operational, baseline.retryable)
+    assert f"exact_lot=ausib.ru:{TRADE}:2; loader_page=1" in message
+    evidence = hashlib.sha256(main + b"\n" + lots).hexdigest()
+    assert f"evidence_sha256={evidence}" in message
+    assert "PRIVATE FIXTURE TEXT" not in message
+    assert f"exact_lot=ausib.ru:{TRADE}:1" not in message

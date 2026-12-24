@@ -88,3 +88,15 @@ it("marks a proven acceptance catalogue without claiming full reconciliation", (
   expect(screen.getByText("Приём заявок: пройден")).toHaveClass("sales-catalogue-ok");
   expect(screen.getByText("Не подтверждена")).toBeTruthy();
 });
+
+it("shows a skipped scheduled attempt without replacing the real catalogue or source states", () => {
+  const data = snapshot();
+  data.run_status = "running";
+  data.run_at = "2026-12-13T04:00:00";
+  data.scheduled_pause_at = "2026-12-13T06:00:00";
+  data.scheduled_pause_reason = "catalogue_discovery_paused";
+  render(<SalesPanel snapshot={data} sources={[]}/>);
+  expect(screen.getByText(/Последняя пропущенная плановая попытка:.*из-за паузы поиска новых лотов/)).toBeTruthy();
+  expect(screen.getByText(/Последний запуск каталога/)).toBeTruthy();
+  expect(screen.getByText("В работе · 2")).toBeTruthy();
+});

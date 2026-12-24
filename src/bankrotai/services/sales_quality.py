@@ -225,6 +225,9 @@ def sales_quality(session: Session) -> dict[str, Any]:
     order = (runs.created_at.desc(), runs.id.desc())
     run = session.execute(select(runs.created_at, runs.status, runs.trigger_type, runs.id, runs.checkpoint_json)
                           .where(catalogue).order_by(*order).limit(1)).first()
+    # Separate schedule-attempt evidence from the actual catalogue parent and all per-source KPIs.
+    pause = session.execute(select(runs.created_at, runs.result_json).where(runs.trigger_type == "scheduled_pause",
+        runs.status == "skipped").order_by(*order).limit(1)).first()
     checkpoint = history.checkpoint_json
     quarantine = checkpoint["quarantined_records"].as_integer()
     successes = dict(session.execute(
@@ -304,4 +307,6 @@ def sales_quality(session: Session) -> dict[str, Any]:
                       "counts": snapshot["counts"].get(source) if snapshot else None})
     return {"items": items, "refreshing": refreshing, "error": error,
             "as_of": snapshot["as_of"] if snapshot else None,
-            "run_at": run.created_at if run else None, "run_status": run.status if run else None}
+            "run_at": run.created_at if run else None, "run_status": run.status if run else None,
+            "scheduled_pause_at": pause.created_at if pause else None,
+            "scheduled_pause_reason": (pause.result_json or {}).get("reason") if pause else None}

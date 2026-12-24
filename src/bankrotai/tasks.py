@@ -33,7 +33,7 @@ from bankrotai.services.scheduled_ingestion_modes import (
     SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation, required_scheduled_source_ids,
 )
 from bankrotai.services.scheduled_source_preflight import run_scheduled_source_preflight
-from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt
+from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt, record_scheduled_pause, recorded_scheduled_pause
 from bankrotai.scrapers import (
     TorgiGovClient,
     TorgiGovSearchFilters,
@@ -1035,10 +1035,13 @@ def _automatic_catalogue_pause_reason() -> str | None:
     time_limit=_DURABLE_NATIONWIDE_HARD_TIME_LIMIT_SECONDS,
 )
 def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
-    if reason := _automatic_catalogue_pause_reason():
-        return {"status": "skipped", "reason": reason, "mode": mode}
     if mode not in {"fast", "full", "incremental"}:
         raise ValueError(f"Unsupported automatic nationwide sync mode: {mode}")
+    if receipt := recorded_scheduled_pause(task_id=self.request.id, session_factory=SessionLocal):
+        return receipt
+    if reason := _automatic_catalogue_pause_reason():
+        return record_scheduled_pause(mode=mode, reason=reason, task_id=self.request.id,
+                                      session_factory=SessionLocal)
     if mode == "fast":
         if _global_source_network_blocked():
             return {"status": "skipped", "reason": "global_source_network_circuit", "mode": mode}
