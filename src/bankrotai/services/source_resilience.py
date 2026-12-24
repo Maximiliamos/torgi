@@ -382,6 +382,10 @@ def source_resilience_status(
     }
 
 
+def provider_access_hold_reason(source_system: str) -> str:
+    return ELECTRO_HOLD if source_system == ELECTRO_TORGI else HOLD
+
+
 def source_circuit_blocks(
     session: Session,
     source_system: str,
