@@ -1,7 +1,9 @@
 """Offline tests for the ordinary SSR browser transport; no provider requests."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -199,3 +201,78 @@ def test_browser_launch_failure_does_not_fall_back():
     with mock_browser({LISTING_URL: (200, "<html>ok</html>")}):
         with module.ElectroBrowserTransport() as reader:
             reader.read(LISTING_URL)
+
+
+def test_registered_profile_cannot_use_browser_to_bypass_static_block():
+    from bankrotai.connectors.etp_sources import SOURCE_CONNECTOR_TYPES
+    connector = SOURCE_CONNECTOR_TYPES["electro-torgi.ru"]()
+    with mock_browser({}) as (page, _, _, playwright):
+        with pytest.raises(SourceAccessError):
+            asyncio.run(connector.search({}))
+        with pytest.raises(SourceAccessError):
+            asyncio.run(connector.fetch_lot("electro-torgi.ru:oaof-43115-38942"))
+        playwright.chromium.launch.assert_not_called()
+        assert page.calls == []
+
+
+def test_browser_adapter_full_exact_chain_and_native_pager_no_http_fallback():
+    from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+    from test_electro_torgi_catalogue import _INDIVIDUAL_HTML, _PROCEDURE_HTML, card, listing
+
+    class TestConnector(ElectroTorgiConnector):
+        profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
+
+    connector = TestConnector()
+    procedure_url = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
+    lot_url = procedure_url + "/lots/38942"
+    page1 = listing(total_pages=2, cards=card(43115)).replace(
+        "24.12.2026 10:00:00", "16.11.2026 10:00:00",
+    ).replace("08.02.2027 10:00:00", "25.12.2026 10:00:00")
+    page2 = listing(page=2, total_pages=2, cards=card(43116)).replace(
+        "24.12.2026 10:00:00", "16.11.2026 10:00:00",
+    ).replace("08.02.2027 10:00:00", "25.12.2026 10:00:00")
+    second_procedure = procedure_url.replace("43115", "43116")
+    second_lot = second_procedure + "/lots/38943"
+    def other_identity(html):
+        return html.replace("43115", "43116").replace("38942", "38943")
+    docs = {
+        LISTING_URL: (200, page1), LISTING_URL + "&page=2": (200, page2),
+        procedure_url: (200, _PROCEDURE_HTML), lot_url: (200, _INDIVIDUAL_HTML),
+        second_procedure: (200, other_identity(_PROCEDURE_HTML)),
+        second_lot: (200, other_identity(_INDIVIDUAL_HTML)),
+    }
+    with mock_browser(docs) as (page, _, _, _):
+        with patch.object(connector.session, "get") as plain:
+            first = asyncio.run(connector.search({}))
+            second = asyncio.run(connector.search({}, cursor=first.next_cursor))
+            detail = asyncio.run(connector.fetch_lot(first.items[0].external_id))
+            plain.assert_not_called()
+        assert first.next_cursor == "2" and not first.metadata["terminal_page_proven"]
+        assert second.next_cursor is None and second.metadata["terminal_page_proven"]
+        assert first.items[0].external_id == "electro-torgi.ru:oaof-43115-38942"
+        assert second.items[0].external_id == "electro-torgi.ru:oaof-43116-38943"
+        assert detail.lot_url == lot_url
+        assert detail.start_price == detail.current_price == 3_150_000
+        assert detail.auction_at == first.items[0].auction_at
+        assert first.metadata["transport"] == second.metadata["transport"] == "browser"
+        assert not second.metadata["complete_source_inventory"] and not second.metadata["safe_for_archival"]
+        assert page.calls == [
+            LISTING_URL, procedure_url, lot_url,
+            LISTING_URL + "&page=2", second_procedure, second_lot,
+            procedure_url, lot_url,
+        ]
+
+
+def test_selected_browser_error_never_switches_to_plain_http():
+    from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
+
+    class TestConnector(ElectroTorgiConnector):
+        profile = replace(ElectroTorgiConnector.profile, status="candidate", blocked_reason=None)
+
+    connector = TestConnector()
+    with mock_browser({LISTING_URL: (429, "<html>Проверка браузера…</html>")}) as (page, _, _, _):
+        with patch.object(connector.session, "get") as plain:
+            with pytest.raises(SourceAccessError, match="HTTP 429"):
+                asyncio.run(connector.search({}))
+            plain.assert_not_called()
+        assert page.calls == [LISTING_URL]
