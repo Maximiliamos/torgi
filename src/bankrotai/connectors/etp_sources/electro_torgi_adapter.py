@@ -30,6 +30,9 @@ class ElectroTorgiConnector(HtmlEtpConnector):
         self._require_access()
         # Paths are native links or constructed from validated identities, not arbitrary URLs.
         response = self.session.get(url, timeout=self.timeout, allow_redirects=False)
+        from bankrotai.services.electro_torgi_access import check_429
+
+        check_429(response)
         self._check_response(response)
         if response.status_code != 200 or response.url != url:
             raise SourceAccessError(f"{SOURCE}: expected exact public GET")
