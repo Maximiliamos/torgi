@@ -192,10 +192,37 @@ def parse_catalogue_page(html: str | bytes, *, url: str, page: int) -> Catalogue
     return CataloguePage(tuple(observations), page, None, True)
 
 
-def _procedure_labels(main: Tag) -> dict[str, Tag]:
+@dataclass(frozen=True)
+class ProcedureLot:
+    url: str
+    number: str
+    native_id: str
+    title: str
+    displayed_price: float
+
+
+@dataclass(frozen=True)
+class ProcedureDetail:
+    url: str
+    procedure: str
+    route: str
+    form: str
+    application_start: datetime
+    application_end: datetime
+    auction: datetime | None
+    lots: tuple[ProcedureLot, ...]
+
+
+_FORMS = {
+    "oaof": ("ОАОФ", "Открытый аукцион с открытой формой представления предложений о цене", "auction"),
+    "otpp": ("ОТПП", "Открытые торги посредством публичного предложения", "public_offer"),
+    "ztpp": ("ЗТПП", "Закрытые торги посредством публичного предложения", "public_offer"),
+}
+_DATE_LABELS = {"Начало приема заявок", "Окончание приема заявок", "Дата проведения торгов"}
+
+
+def _labels(main: Tag, relevant: set[str]) -> dict[str, Tag]:
     fields: dict[str, Tag] = {}
-    relevant = {"Номер торгов", "Статус торгов", "Начало приема заявок",
-                "Окончание приема заявок", "Дата проведения торгов"}
     for row in main.select(".row.table_row"):
         children = row.find_all("div", recursive=False)
         if len(children) != 2:
@@ -204,113 +231,230 @@ def _procedure_labels(main: Tag) -> dict[str, Tag]:
         if label not in relevant:
             continue
         if label in fields:
-            raise _error("duplicate procedure field")
+            raise _error("duplicate labelled field")
         fields[label] = children[1]
     return fields
 
 
-def parse_single_auction_procedure(
-    html: str | bytes, *, url: str, expected: ProcedureObservation,
-) -> NormalizedLot:
-    """Normalize the specifically evidenced single-lot open auction only.
+def _schedule(fields: dict[str, Tag], form: str) -> tuple[datetime, datetime, datetime | None]:
+    try:
+        start = datetime.strptime(fields["Начало приема заявок"].get_text(" ", strip=True), "%d.%m.%Y %H:%M:%S")
+        end = datetime.strptime(fields["Окончание приема заявок"].get_text(" ", strip=True), "%d.%m.%Y %H:%M:%S")
+        auction_node = fields.get("Дата проведения торгов")
+        if form == "public_offer":
+            if auction_node is not None:
+                raise _error("public offer has unexpected auction date")
+            auction = None
+        else:
+            if auction_node is None:
+                raise _error("auction date missing")
+            auction = datetime.strptime(auction_node.get_text(" ", strip=True), "%d.%m.%Y %H:%M:%S")
+    except (ValueError, KeyError) as exc:
+        raise _error("exact labelled schedule missing or invalid") from exc
+    if start > end or (auction is not None and end > auction):
+        raise _error("schedule contradicts itself")
+    return start, end, auction
 
-    The procedure tab enumerates an independently identified lot; the separate
-    individual lot card has not yet been observed. Never infer prices or dates
-    from another procedure, nor use the public offer deadline as an auction.
-    """
+
+def _amount(value: str) -> float:
+    compact = re.sub(r"\s+", "", value).removesuffix("руб.")
+    if not re.fullmatch(r"[0-9]+\.[0-9]{2}", compact) or not 0 < float(compact) < 1e15:
+        raise _error("labelled ruble amount invalid")
+    return float(compact)
+
+
+def parse_procedure(
+    html: str | bytes, *, url: str, expected: ProcedureObservation | None = None,
+) -> ProcedureDetail:
+    """Prove the procedure form, exact schedule, declared count and each lot URL."""
     parts = urlsplit(url)
-    if (parts.scheme != "https" or parts.netloc != HOST or parts.path != expected.identity
-            or parts.query or parts.fragment or expected.lot_count != 1
-            or not re.fullmatch(r"/oaof/[0-9]+", parts.path)):
-        raise _error("single open auction procedure contract unverified")
-    procedure = parts.path.rsplit("/", 1)[-1]
+    if (parts.scheme != "https" or parts.netloc != HOST or (expected is not None and parts.path != expected.identity)
+            or parts.query or parts.fragment or not _PROCEDURE.fullmatch(parts.path)):
+        raise _error("procedure URL not confirmed")
+    route, procedure = parts.path.strip("/").split("/")
+    form_info = _FORMS.get(route)
+    if form_info is None:
+        raise _error("procedure form detail contract unverified")
+    abbreviation, description, form = form_info
     soup = BeautifulSoup(html, "html.parser")
     main = soup.select("#main-info")
     lots_tab = soup.select("ul.tabs a[href='#lots']")
     lots = soup.select("#lots")
     if len(main) != 1 or len(lots) != 1 or len(lots_tab) != 1:
         raise _error("procedure information or lot tab missing")
-    if not re.fullmatch(r"Лоты\s*\(1\)", lots_tab[0].get_text(" ", strip=True)):
-        raise _error("single lot tab count not confirmed")
-    fields = _procedure_labels(main[0])
-    if len(fields) != 5:
-        raise _error("exact auction schedule fields missing")
-    number = fields["Номер торгов"].get_text(" ", strip=True)
-    pattern = rf"{re.escape(procedure)}[–-]ОАОФ\s*\(Открытый аукцион с открытой формой представления предложений о цене\)"
-    if not re.fullmatch(pattern, number):
+    declared = re.fullmatch(r"Лоты\s*\(([1-9][0-9]*)\)", lots_tab[0].get_text(" ", strip=True))
+    if declared is None:
+        raise _error("declared lot count missing")
+    lot_count = int(declared.group(1))
+    if expected is not None and lot_count != expected.lot_count:
+        raise _error("declared lot count differs from catalogue")
+    fields = _labels(main[0], _DATE_LABELS | {"Номер торгов", "Статус торгов"})
+    number_node = fields.get("Номер торгов")
+    status_node = fields.get("Статус торгов")
+    if number_node is None or status_node is None:
+        raise _error("procedure identity or status missing")
+    pattern = rf"{re.escape(procedure)}[–-]{abbreviation}\s*\({re.escape(description)}\)"
+    if not re.fullmatch(pattern, number_node.get_text(" ", strip=True)):
         raise _error("procedure number or auction form differs from URL")
-    status = fields["Статус торгов"].select("span.competition-status-text-4")
+    status = status_node.select("span.competition-status-text-4")
     if len(status) != 1 or status[0].get_text(" ", strip=True).casefold() != _ACTIVE_STATUS.casefold():
         raise _error("procedure is not in active bid submission")
-    try:
-        start, deadline, auction = (
-            datetime.strptime(fields[label].get_text(" ", strip=True), "%d.%m.%Y %H:%M:%S")
-            for label in ("Начало приема заявок", "Окончание приема заявок", "Дата проведения торгов")
-        )
-    except ValueError as exc:
-        raise _error("invalid procedure date") from exc
-    if not start <= deadline <= auction:
-        raise _error("procedure schedule contradicts itself")
-    if expected.application_start != start or expected.application_end != deadline:
+    start, deadline, auction = _schedule(fields, form)
+    if expected is not None and (expected.application_start != start or expected.application_end != deadline):
         raise _error("procedure schedule differs from catalogue observation")
+    cards = [card for card in lots[0].select("a.block-lot") if card.select_one("div.row")]
+    if len(cards) != lot_count:
+        raise _error("individual lot row count differs from procedure")
+    result: list[ProcedureLot] = []
+    identities: set[str] = set()
+    numbers: set[str] = set()
+    for card in cards:
+        anchors = [a for a in card.select("a[href]") if "/lots/" in str(a.get("href", ""))]
+        if len(anchors) != 1:
+            raise _error("one exact lot link not proven")
+        lot_url = urljoin(url, str(anchors[0].get("href", "")))
+        lot_parts = urlsplit(lot_url)
+        match = re.fullmatch(re.escape(parts.path) + r"/lots/([0-9]+)", lot_parts.path)
+        if (lot_parts.scheme != "https" or lot_parts.netloc != HOST or lot_parts.query
+                or lot_parts.fragment or not match):
+            raise _error("lot URL belongs to another procedure")
+        title = anchors[0].get_text(" ", strip=True)
+        if not title:
+            raise _error("lot description missing")
+        lot_info = card.select("div.light.grey-text.p5")
+        number_fields = [node for node in lot_info if node.get_text(" ", strip=True).startswith("Номер лота:")]
+        status_fields = [node for node in lot_info if node.get_text(" ", strip=True).startswith("Статус лота:")]
+        number = re.fullmatch(r"Номер лота:\s*([1-9][0-9]*)", number_fields[0].get_text(" ", strip=True)) if len(number_fields) == 1 else None
+        if number is None or number.group(1) in numbers or match.group(1) in identities:
+            raise _error("lot identity or number not unique")
+        if (len(status_fields) != 1 or not status_fields[0].select_one(".lot-status-3")
+                or status_fields[0].get_text(" ", strip=True) != "Статус лота: " + _ACTIVE_STATUS):
+            raise _error("lot status differs from active procedure")
+        prices = card.select(".fs36.light")
+        if len(prices) != 1 or not prices[0].select_one(".mdi-currency-rub"):
+            raise _error("individual displayed ruble amount not verified")
+        result.append(ProcedureLot(
+            lot_url, number.group(1), match.group(1), title, _amount(prices[0].get_text(" ", strip=True)),
+        ))
+        identities.add(match.group(1))
+        numbers.add(number.group(1))
+    return ProcedureDetail(url, procedure, route, form, start, deadline, auction, tuple(result))
 
-    cards = lots[0].select("a.block-lot")
-    # html.parser retains the native outer anchor, despite the nested link.
-    cards = [card for card in cards if card.select_one("div.row")]
-    if len(cards) != 1:
-        raise _error("one isolated lot row not proven")
-    card = cards[0]
-    anchors = [a for a in card.select("a[href]") if "/lots/" in str(a.get("href", ""))]
-    if len(anchors) != 1:
-        raise _error("one exact lot link not proven")
-    lot_url = urljoin(url, str(anchors[0].get("href", "")))
-    lot_parts = urlsplit(lot_url)
-    match = re.fullmatch(re.escape(parts.path) + r"/lots/([0-9]+)", lot_parts.path)
-    if (lot_parts.scheme != "https" or lot_parts.netloc != HOST or lot_parts.query
-            or lot_parts.fragment or not match):
-        raise _error("lot URL belongs to another procedure")
-    title = anchors[0].get_text(" ", strip=True)
-    if not title or title.endswith(("...", "…")):
-        raise _error("lot description missing or truncated")
-    lot_info = card.select("div.light.grey-text.p5")
-    number_fields = [node for node in lot_info if node.get_text(" ", strip=True).startswith("Номер лота:")]
-    status_fields = [node for node in lot_info if node.get_text(" ", strip=True).startswith("Статус лота:")]
-    if len(number_fields) != 1 or not re.fullmatch(r"Номер лота:\s*1", number_fields[0].get_text(" ", strip=True)):
-        raise _error("single lot number not verified")
-    if (len(status_fields) != 1 or not status_fields[0].select_one(".lot-status-3")
-            or status_fields[0].get_text(" ", strip=True) != "Статус лота: " + _ACTIVE_STATUS):
-        raise _error("lot status differs from active procedure")
-    prices = card.select(".fs36.light")
-    if len(prices) != 1 or not prices[0].select_one(".mdi-currency-rub"):
-        raise _error("individual displayed ruble amount not verified")
-    amount = re.sub(r"\s+", "", prices[0].get_text(" ", strip=True))
-    if not re.fullmatch(r"[0-9]+\.[0-9]{2}", amount) or not 0 < float(amount) < 1e15:
-        raise _error("individual displayed amount invalid")
 
+def _normalize(
+    procedure: ProcedureDetail, lot: ProcedureLot, title: str,
+    *, initial_price: float | None = None, property_type: str | None = None,
+    individual_verified: bool = False,
+) -> NormalizedLot:
     from bankrotai.extractors import extract_cadastral_numbers
     from bankrotai.services.lot_location_documents import asset_address
 
     cadastres = extract_cadastral_numbers(title)
     category = classify_etp_category(title)
+    if property_type is not None:
+        structured = classify_etp_category(property_type)
+        if structured != "other" and category != structured:
+            raise _error("individual structured type contradicts asset description")
     if category == "other":
         raise _error("individual lot category unresolved")
+    area_match = re.search(r"площад(?:ь|ью)\s*:?\s*(\d+(?:[,.]\d+)?)\s*(?:кв\.?\s*м|м[²2])", title, re.I)
+    area = float(area_match.group(1).replace(",", ".")) if area_match else None
     return NormalizedLot(
-        external_id=f"{SOURCE}:oaof-{procedure}-{match.group(1)}",
+        external_id=f"{SOURCE}:{procedure.route}-{procedure.procedure}-{lot.native_id}",
         source="electro-torgi", source_system=SOURCE, title=title[:500],
         description=title[:5000], category=category, region_slug=None, region_name=None,
         address=asset_address(title), cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
-        vin=None, area=None, start_price=None, current_price=float(amount),
-        auction_status="active", lot_url=lot_url, source_url=url, detail_level="list",
+        vin=None, area=area, start_price=initial_price, current_price=lot.displayed_price,
+        auction_status="active", lot_url=lot.url, source_url=lot.url if individual_verified else procedure.url,
+        detail_level="detail" if individual_verified else "list",
         raw_data={
-            "procedure_number": procedure, "lot_number": "1", "individual_lot_identity_verified": True,
-            "individual_lot_page_verified": False, "displayed_ruble_amount": float(amount),
+            "procedure_number": procedure.procedure, "lot_number": lot.number,
+            "individual_lot_identity_verified": True,
+            "individual_lot_page_verified": individual_verified,
+            "displayed_ruble_amount": lot.displayed_price, "source_property_type": property_type,
             "complete_source_inventory": False, "safe_for_archival": False, "reconcile_missing": False,
         },
         platform_name="Электро-торги", platform_code="electrotorgi",
-        procedure_number=procedure, application_start_at=start, application_deadline=deadline,
-        auction_at=auction, auction_timezone="Europe/Moscow",
-        auction_type="Открытый аукцион с открытой формой представления предложений о цене",
+        procedure_number=procedure.procedure, application_start_at=procedure.application_start,
+        application_deadline=procedure.application_end, auction_at=procedure.auction,
+        auction_timezone="Europe/Moscow", auction_type=procedure.form,
     )
+
+
+def parse_single_auction_procedure(
+    html: str | bytes, *, url: str, expected: ProcedureObservation,
+) -> NormalizedLot:
+    """Compatibility audit: procedure observation only, never individual proof."""
+    if expected.lot_count != 1 or not expected.identity.startswith("/oaof/"):
+        raise _error("single open auction procedure contract unverified")
+    procedure = parse_procedure(html, url=url, expected=expected)
+    lot = procedure.lots[0]
+    return _normalize(procedure, lot, lot.title)
+
+
+def parse_individual_lot(
+    html: str | bytes, *, url: str, procedure: ProcedureDetail,
+) -> NormalizedLot:
+    """Prove the exact individual detail card with explicit identity and labels.
+
+    OAOF individual layout is observed. Public offer procedures are observed;
+    an individual public-offer card must independently match this contract.
+    """
+    matches = [lot for lot in procedure.lots if lot.url == url]
+    form_info = _FORMS.get(procedure.route)
+    if len(matches) != 1 or form_info is None or procedure.form != form_info[2]:
+        raise _error("individual URL or auction detail form unverified")
+    lot = matches[0]
+    abbreviation = form_info[0]
+    soup = BeautifulSoup(html, "html.parser")
+    headers = [span for span in soup.select("span.black-text")
+               if re.fullmatch(rf"Лот №\s*{lot.number}\s*\(торги №\s*{procedure.procedure}[–-]{abbreviation}\)",
+                               span.get_text(" ", strip=True))]
+    if len(headers) != 1:
+        raise _error("individual breadcrumb does not confirm lot and procedure number")
+    backlinks = headers[0].select("a.backlink[href]")
+    if len(backlinks) != 1 or urljoin(url, str(backlinks[0].get("href", ""))) != procedure.url:
+        raise _error("individual breadcrumb links another procedure")
+    content = soup.select(".tab-cnt.white.p20")
+    if len(content) != 1:
+        raise _error("individual detail container missing")
+    root = content[0]
+    fields = _labels(root, _DATE_LABELS | {
+        "Статус торгов по лоту", "Наименование лота", "Тип имущества",
+        "Начальная цена продажи имущества",
+    })
+    status = fields.get("Статус торгов по лоту")
+    if status is None or not status.select_one(".lot-status-text-3") or status.get_text(" ", strip=True).casefold() != _ACTIVE_STATUS.casefold():
+        raise _error("individual active lot status not proven")
+    dates = _schedule(fields, procedure.form)
+    if dates != (procedure.application_start, procedure.application_end, procedure.auction):
+        raise _error("individual schedule differs from exact procedure")
+    title_field = fields.get("Наименование лота")
+    type_field = fields.get("Тип имущества")
+    initial_field = fields.get("Начальная цена продажи имущества")
+    if title_field is None or type_field is None or initial_field is None:
+        raise _error("individual name, type or initial price missing")
+    title = title_field.get_text(" ", strip=True)
+    property_type = type_field.get_text(" ", strip=True)
+    if not title or not property_type or (lot.title != title and
+            not (lot.title.endswith(("...", "…")) and title.startswith(lot.title.rstrip(".…")))):
+        raise _error("individual name differs from procedure lot")
+    if not initial_field.get_text(" ", strip=True).endswith("руб."):
+        raise _error("individual initial price currency missing")
+    initial = _amount(initial_field.get_text(" ", strip=True))
+    displayed = root.select("div.right-align > .fs36.light")
+    if len(displayed) != 1 or not displayed[0].select_one(".mdi-currency-rub"):
+        raise _error("individual ruble price display not proven")
+    parent = displayed[0].parent
+    if not isinstance(parent, Tag):
+        raise _error("individual price label missing")
+    label = parent.select_one("small.grey-text")
+    if label is None or label.get_text(" ", strip=True) != "Начальная цена продажи":
+        raise _error("individual price display not labelled as initial price")
+    if initial != _amount(displayed[0].get_text(" ", strip=True)) or initial != lot.displayed_price:
+        raise _error("individual price sources contradict each other")
+    return _normalize(procedure, lot, title, initial_price=initial,
+                      property_type=property_type, individual_verified=True)
 
 
 def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]:
