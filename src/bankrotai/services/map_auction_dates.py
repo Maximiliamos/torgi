@@ -320,11 +320,8 @@ def source_access_error(session, source: str) -> str | None:
         return automatic_access_error(session)
     status = source_resilience_status(session, source)
     if status.get("provider_access_hold"):
-        if source == "electro-torgi.ru":
-            from bankrotai.services.electro_torgi_access import HOLD as ELECTRO_HOLD
-            return ELECTRO_HOLD
-        from bankrotai.services.torgi_russia_access import HOLD
-        return HOLD
+        from bankrotai.services.source_resilience import provider_access_hold_reason
+        return provider_access_hold_reason(source)
     if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)
