@@ -292,3 +292,24 @@ def test_guarded_full_adapter_mock_exact_source_chain() -> None:
         lot = asyncio.run(connector.fetch_lot(page.items[0].external_id))
         assert lot.lot_url == lot_url
         assert get.call_count == 5
+
+
+@pytest.mark.parametrize("route,abbreviation,form_name,kind", [
+    ("oacf", "ОАЗФ", "Открытый аукцион с закрытой формой представления предложений о цене", "sealed_bids"),
+    ("ocof", "ОКОФ", "Открытый конкурс с открытой формой представления предложений о цене", "competition"),
+])
+def test_alternative_observed_route_requires_explicit_detail_form_and_clock(
+    route: str, abbreviation: str, form_name: str, kind: str,
+) -> None:
+    # Only route/abbreviation and form options are observed for these two
+    # shapes. This fixture proves the conditional contract, not live detail.
+    expected = replace(_observed(), identity=f"/{route}/43115")
+    url = f"https://bankrotstvo.electro-torgi.ru{expected.identity}"
+    raw = _PROCEDURE_HTML.replace("/oaof/", f"/{route}/").replace("ОАОФ", abbreviation)
+    raw = raw.replace("Открытый аукцион с открытой формой представления предложений о цене", form_name)
+    procedure = parse_procedure(raw, url=url, expected=expected)
+    assert procedure.form == kind and procedure.auction == datetime(2026, 12, 28, 10)
+    with pytest.raises(ElectroCatalogueError):
+        parse_procedure(raw.replace(form_name, "Неподтвержденная форма"), url=url, expected=expected)
+    with pytest.raises(ElectroCatalogueError):
+        parse_procedure(raw.replace("Дата проведения торгов", "Дата подведения итогов"), url=url, expected=expected)
