@@ -84,7 +84,7 @@ class ElectroTorgiConnector(HtmlEtpConnector):
 
     def _fetch_exact(self, external_id: str) -> NormalizedLot:
         self._require_access()
-        match = re.fullmatch(r"electro-torgi\.ru:(oaof|otpp|ztpp)-([0-9]+)-([0-9]+)", external_id)
+        match = re.fullmatch(r"electro-torgi\.ru:(oaof|otpp|ztpp|oacf|ocof)-([0-9]+)-([0-9]+)", external_id)
         if match is None:
             raise SourceSchemaError("Electro-torgi: unsupported external lot identity")
         route, procedure_id, lot_id = match.groups()
