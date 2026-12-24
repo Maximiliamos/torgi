@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from bankrotai.connectors.etp_sources.common import EtpSourceProfile
+from bankrotai.connectors.etp_sources.electro_torgi import LISTING_URL as ELECTRO_LISTING_URL
 
 
 def _profile(source_id: str, name: str, code: str, listing: str, pattern: str, **kwargs: Any) -> EtpSourceProfile:
@@ -30,5 +31,5 @@ PROFILES = (
     _profile("etp-profit.ru", "Профит", "profit", "https://etp-profit.ru/lots?status_id=3", r"etp-profit\.ru/(oaof|otpp)/(\d+)/lots/(\d+)(?:[/?#]|$)", page_parameter="page", supports_get_pagination=True, allowed_hosts=("etp-profit.ru",), detail_url_template="https://etp-profit.ru/{profit_kind}/{profit_trade_id}/lots/{profit_lot_id}"),
     _profile("ausib.ru", "Аукционы Сибири", "ausib", "https://ausib.ru/etp/trade/list.html", r"ausib\.ru/trade/view/purchase/general\.html\?[^#]*\bid=(\d+)", page_parameter="page", supports_get_pagination=True, allowed_hosts=("ausib.ru",), detail_url_template="https://ausib.ru/trade/view/purchase/general.html?id={identity}"),
     _profile("utender.ru", "uTender", "utender", "http://utender.ru/public/purchases-all/", r"utender\.ru/public/(auctions|contests|public-offers)/lots/view/(\d+)/", allowed_hosts=("utender.ru",), detail_url_template="http://utender.ru/public/{sale_type}/lots/view/{lot_id}/", postback_pagination=True, blocked_reason="Public acceptance pilot: trusted live detail and full catalogue proof required before production writes"),
-    _profile("electro-torgi.ru", "Электро-торги", "electrotorgi", "https://bankrotstvo.electro-torgi.ru/lots", r"electro-torgi\.ru/.+/(\d+)", status="blocked", allowed_hosts=("bankrotstvo.electro-torgi.ru",), blocked_reason="2026-11-02: official navigation points to /lots; HTTP 429 prevents verifying public catalogue and per-lot pagination"),
+    _profile("electro-torgi.ru", "Электро-торги", "electrotorgi", ELECTRO_LISTING_URL, r"electro-torgi\.ru/.+/(\d+)", status="blocked", allowed_hosts=("bankrotstvo.electro-torgi.ru",), blocked_reason="2026-12-24: active status=4 catalogue and one exact individual auction detail verified from supplied HTML; live HTTP 429 browser check and unproven full live pass prevent ingestion"),
 )
