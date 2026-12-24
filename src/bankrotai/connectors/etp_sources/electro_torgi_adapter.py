@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import requests
@@ -16,7 +18,13 @@ from bankrotai.connectors.etp_sources.electro_torgi import (
     HOST, LISTING_URL, SOURCE, ElectroCatalogueError, parse_catalogue_page,
     parse_individual_lot, parse_procedure,
 )
+from bankrotai.connectors.etp_sources.electro_torgi_browser import (
+    BrowserDocument, ElectroBrowserTransport, browser_mode,
+)
 from bankrotai.domain import NormalizedLot
+
+
+Reader = Callable[[str], requests.Response | BrowserDocument]
 
 
 class ElectroTorgiConnector(HtmlEtpConnector):
@@ -38,22 +46,36 @@ class ElectroTorgiConnector(HtmlEtpConnector):
             raise SourceAccessError(f"{SOURCE}: expected exact public GET")
         return response
 
+    @contextmanager
+    def _reader(self) -> Iterator[tuple[Reader, str]]:
+        self._require_access()
+        if browser_mode():
+            # No fallback to HTTP when the selected browser capability fails.
+            with ElectroBrowserTransport(timeout=self.timeout) as browser:
+                yield browser.read, "browser"
+        else:
+            yield self._read_exact, "http"
+
     def _search_page(self, page: int) -> ConnectorPage:
+        with self._reader() as (read, transport):
+            return self._collect_page(page, read, transport)
+
+    def _collect_page(self, page: int, read: Reader, transport: str) -> ConnectorPage:
         self._require_access()
         url = LISTING_URL if page == 1 else f"{LISTING_URL}&page={page}"
-        response = self._read_exact(url)
+        response = read(url)
         try:
             catalogue = parse_catalogue_page(response.content, url=response.url, page=page)
             result: list[NormalizedLot] = []
             seen: set[str] = set()
             for observation in catalogue.procedures:
                 procedure_url = f"https://{HOST}{observation.identity}"
-                procedure_response = self._read_exact(procedure_url)
+                procedure_response = read(procedure_url)
                 procedure = parse_procedure(
                     procedure_response.content, url=procedure_response.url, expected=observation,
                 )
                 for item in procedure.lots:
-                    individual = self._read_exact(item.url)
+                    individual = read(item.url)
                     lot = parse_individual_lot(individual.content, url=individual.url, procedure=procedure)
                     if lot.external_id in seen:
                         raise ElectroCatalogueError("repeated individual identity on page")
@@ -72,7 +94,7 @@ class ElectroTorgiConnector(HtmlEtpConnector):
             metadata={
                 "source": SOURCE, "page": page, "items_on_page": len(result),
                 "catalogue_procedures": len(catalogue.procedures),
-                "body_sha256": hashlib.sha256(response.content).hexdigest(),
+                "body_sha256": hashlib.sha256(response.content).hexdigest(), "transport": transport,
                 "catalogue_pagination": "terminal" if catalogue.terminal_proven else "more",
                 "terminal_page_proven": catalogue.terminal_proven,
                 "complete_source_inventory": False, "safe_for_archival": False,
@@ -86,6 +108,10 @@ class ElectroTorgiConnector(HtmlEtpConnector):
         return await asyncio.to_thread(self._search_page, max(1, int(cursor or normalized.page)))
 
     def _fetch_exact(self, external_id: str) -> NormalizedLot:
+        with self._reader() as (read, _transport):
+            return self._collect_exact(external_id, read)
+
+    def _collect_exact(self, external_id: str, read: Reader) -> NormalizedLot:
         self._require_access()
         match = re.fullmatch(r"electro-torgi\.ru:(oaof|otpp|ztpp|oacf|ocof)-([0-9]+)-([0-9]+)", external_id)
         if match is None:
@@ -94,11 +120,11 @@ class ElectroTorgiConnector(HtmlEtpConnector):
         procedure_url = f"https://{HOST}/{route}/{procedure_id}"
         individual_url = f"{procedure_url}/lots/{lot_id}"
         try:
-            response = self._read_exact(procedure_url)
+            response = read(procedure_url)
             procedure = parse_procedure(response.content, url=response.url)
             if not any(item.url == individual_url for item in procedure.lots):
                 raise ElectroCatalogueError("requested lot is not in exact procedure")
-            individual = self._read_exact(individual_url)
+            individual = read(individual_url)
             lot = parse_individual_lot(individual.content, url=individual.url, procedure=procedure)
             if lot.external_id != external_id:
                 raise ElectroCatalogueError("exact lot identity differs from requested ID")
