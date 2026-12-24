@@ -610,82 +610,16 @@ jobs:
 
       - name: Refuse production redeploy while nationwide ingestion is active
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $existingWorker = docker ps --filter 'name=^/bankrotai-home-ingestion-worker$' --format '{{.Names}}'
-          if ($existingWorker -ne 'bankrotai-home-ingestion-worker') {
-            throw 'Cannot prove nationwide ingestion is idle: canonical worker unavailable'
-          }
-          # Query durable active states before migration or worker replacement;
-          # stale active leases require explicit recovery, not forced restart.
-          $probe = @'
-          import json
-          from sqlalchemy import select
-          from bankrotai.db import LotSyncRun, LotSyncSourceRun, SessionLocal
-          with SessionLocal() as session:
-              active = list(session.scalars(
-                  select(LotSyncRun.id).where(LotSyncRun.status.in_(("queued", "running")))
-              ))
-              if active:
-                  payload = []
-                  for run_id in active:
-                      run = session.get(LotSyncRun, run_id)
-                      sources = list(session.scalars(
-                          select(LotSyncSourceRun)
-                          .where(LotSyncSourceRun.sync_run_id == run_id)
-                          .order_by(LotSyncSourceRun.id)
-                      ))
-                      payload.append({
-                          "run_id": run_id,
-                          "status": run.status if run else "unknown",
-                          "started_at": str(run.started_at) if run and run.started_at else None,
-                          "heartbeat_at": str(run.heartbeat_at) if run and run.heartbeat_at else None,
-                          "lease_expires_at": str(run.lease_expires_at) if run and run.lease_expires_at else None,
-                          "sources": [{
-                              "source_system": row.source_system,
-                              "status": row.status,
-                              "complete_source_run": row.complete_source_run,
-                              "pages_scanned": row.pages_scanned,
-                              "items_seen": row.items_seen,
-                              "items_inserted": row.items_inserted,
-                              "items_updated": row.items_updated,
-                              "items_unchanged": row.items_unchanged,
-                              "items_failed": row.items_failed,
-                              "progress_at": str(row.progress_at) if row.progress_at else None,
-                              "pages_per_second": (row.checkpoint_json or {}).get("pages_per_second"),
-                              "rows_per_second": (row.checkpoint_json or {}).get("rows_per_second"),
-                              "catalogue_candidates": (row.checkpoint_json or {}).get("catalogue_candidates"),
-                              "catalogue_observations": (row.checkpoint_json or {}).get("catalogue_observations"),
-                              "property_hint_candidates": (row.checkpoint_json or {}).get("property_hint_candidates"),
-                              "verified_property_lots": (row.checkpoint_json or {}).get("verified_property_lots"),
-                              "details_rejected": (row.checkpoint_json or {}).get("details_rejected"),
-                              "detail_rejection_reasons": (row.checkpoint_json or {}).get("detail_rejection_reasons"),
-                              "detail_attempts": (row.checkpoint_json or {}).get("detail_attempts"),
-                              "detail_skipped_unchanged": (row.checkpoint_json or {}).get("detail_skipped_unchanged"),
-                              "detail_cache_hit_rate": (row.checkpoint_json or {}).get("detail_cache_hit_rate"),
-                              "retry_count": (row.checkpoint_json or {}).get("retry_count"),
-                              "eta_seconds": (row.checkpoint_json or {}).get("eta_seconds"),
-                          } for row in sources],
-                      })
-                  print("ACTIVE_NATIONWIDE_INGESTION=" + json.dumps(payload, ensure_ascii=False))
-                  raise SystemExit("Active nationwide ingestion; refuse worker replacement")
-          print("NATIONWIDE_INGESTION_IDLE")
-          '@
-          $previousPreference = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          try {
-            $output = @($probe | docker exec -i bankrotai-home-ingestion-worker python - 2>&1)
-            $status = $LASTEXITCODE
-          } finally {
-            $ErrorActionPreference = $previousPreference
-          }
-          if ($status -ne 0 -or -not ($output -contains 'NATIONWIDE_INGESTION_IDLE')) {
-            $output | ForEach-Object { Write-Output $_ }
-            throw 'Production redeploy blocked until durable nationwide ingestion is terminal'
-          }
+          # Wait only for the initially observed live run; every later gate is strict.
+          & .\scripts\home-ingestion-deploy-guard.ps1 -WaitSeconds 1500 -RecordIdentity
 
       - name: Backup and migrate database schema before replacing production containers
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -814,6 +748,8 @@ jobs:
               "${env:IMAGE_NAME}:${env:GITHUB_SHA}",
               'python','-m','alembic','upgrade','head'
             )
+            # Backup may have taken minutes. Never migrate if a new durable run appeared.
+            & .\scripts\home-ingestion-deploy-guard.ps1 -WaitSeconds 0
             $migrationExit = Invoke-BoundedDockerCommand -Arguments $migrationArgs -TimeoutSeconds 600 -Label 'Alembic schema migration' -EphemeralContainerName $migrationContainer
             if ($migrationExit -ne 0) {
               if ($migrationExit -eq -1) {
@@ -839,6 +775,8 @@ jobs:
 
       - name: Start private queue and replace API and trusted ingestion worker
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $redis = docker ps -a --filter "name=^/${env:REDIS_CONTAINER}$" --format '{{.Names}}'
           if ($redis -ne $env:REDIS_CONTAINER) {
@@ -862,6 +800,8 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "Private Redis did not become ready" }
 
+          # Recheck after schema/Redis preparation, before any API or worker replacement.
+          & .\scripts\home-ingestion-deploy-guard.ps1 -WaitSeconds 0
           $existing = docker ps -a --filter "name=^/${env:CONTAINER_NAME}$" --format '{{.Names}}'
           if ($existing -eq $env:CONTAINER_NAME) {
             docker rm --force $env:CONTAINER_NAME | Out-Null
@@ -887,6 +827,10 @@ jobs:
           )
           foreach ($spec in $workerSpecs) {
             $existingWorker = docker ps -a --filter "name=^/$($spec.Name)$" --format '{{.Names}}'
+            if ($spec.Name -eq $env:WORKER_CONTAINER) {
+              # Strict final guard; never wait again or clear a newly active lease.
+              & .\scripts\home-ingestion-deploy-guard.ps1 -WaitSeconds 0
+            }
             if ($existingWorker -eq $spec.Name) {
               docker rm --force $spec.Name | Out-Null
             }

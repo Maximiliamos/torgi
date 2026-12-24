@@ -70,6 +70,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $worker = 'bankrotai-home-ingestion-worker'
+          # Wait only for an existing durable run. Never stop or clear it.
+          # Recheck the release and image after waiting, before any source request.
+          & docker.exe exec $worker python -m bankrotai.services.fogsoft_targeted_refresh --source $env:FOGSOFT_SOURCE --wait-only --wait-for-idle-seconds 1500
+          if ($LASTEXITCODE -ne 0) { throw 'Targeted refresh idle window not available' }
           $head = (Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/branches/main" -Headers @{Authorization="Bearer $env:GH_TOKEN";Accept="application/vnd.github+json"}).commit.sha
           if ($head -ne $env:GITHUB_SHA) { throw 'Main advanced; dispatch the new exact release' }
           $image = (docker inspect --format '{{.Config.Image}}' $worker).Trim()
