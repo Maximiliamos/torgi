@@ -474,6 +474,9 @@ def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]
     try:
         response = requests.get(LISTING_URL, timeout=timeout_seconds, allow_redirects=False,
                                 headers={"User-Agent": "BankrotAI-source-health/1.0"})
+        from bankrotai.services.electro_torgi_access import check_429
+
+        check_429(response)
         if response.status_code != 200:
             raise RuntimeError(f"{SOURCE}: HTTP {response.status_code} from public GET")
         parsed = parse_catalogue_page(response.content, url=response.url, page=1)
