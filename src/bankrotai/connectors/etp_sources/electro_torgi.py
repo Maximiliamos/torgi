@@ -281,6 +281,9 @@ def parse_procedure(
         raise _error("procedure form detail contract unverified")
     abbreviation, description, form = form_info
     soup = BeautifulSoup(html, "html.parser")
+    canonical = soup.select("link[rel~=canonical][href]")
+    if len(canonical) != 1 or urljoin(url, str(canonical[0].get("href", ""))) != url:
+        raise _error("procedure canonical URL not confirmed")
     main = soup.select("#main-info")
     lots_tab = soup.select("ul.tabs a[href='#lots']")
     lots = soup.select("#lots")
@@ -411,6 +414,9 @@ def parse_individual_lot(
     lot = matches[0]
     abbreviation = form_info[0]
     soup = BeautifulSoup(html, "html.parser")
+    canonical = soup.select("link[rel~=canonical][href]")
+    if len(canonical) != 1 or urljoin(url, str(canonical[0].get("href", ""))) != url:
+        raise _error("individual canonical URL not confirmed")
     headers = [span for span in soup.select("span.black-text")
                if re.fullmatch(rf"Лот №\s*{lot.number}\s*\(торги №\s*{procedure.procedure}[–-]{abbreviation}\)",
                                span.get_text(" ", strip=True))]
