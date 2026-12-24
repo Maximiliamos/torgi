@@ -217,6 +217,10 @@ _FORMS = {
     "oaof": ("ОАОФ", "Открытый аукцион с открытой формой представления предложений о цене", "auction"),
     "otpp": ("ОТПП", "Открытые торги посредством публичного предложения", "public_offer"),
     "ztpp": ("ЗТПП", "Закрытые торги посредством публичного предложения", "public_offer"),
+    # Route/number and exact form labels observed in the selected catalogue.
+    # Detail must independently repeat them and prove a named auction date.
+    "oacf": ("ОАЗФ", "Открытый аукцион с закрытой формой представления предложений о цене", "sealed_bids"),
+    "ocof": ("ОКОФ", "Открытый конкурс с открытой формой представления предложений о цене", "competition"),
 }
 _DATE_LABELS = {"Начало приема заявок", "Окончание приема заявок", "Дата проведения торгов"}
 
