@@ -25,6 +25,7 @@ from bankrotai.db import (
 )
 from bankrotai.dto import DataQualityDTO, SourceHealthDTO
 from bankrotai.services.source_resilience import source_resilience_status
+from bankrotai.services.selected_catalogue_health import acceptance_catalogue
 
 
 def data_quality_snapshot(session: Session) -> DataQualityDTO:
@@ -117,7 +118,7 @@ def operational_quality_report(session: Session, *, stale_days: int = 7, problem
         for row in session.execute(problem_query)
     ]
     current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)))
-    last_run = session.scalar(select(LotSyncRun).order_by(LotSyncRun.started_at.desc()).limit(1))
+    last_run = session.scalar(select(LotSyncRun).where(LotSyncRun.trigger_type != "scheduled_pause").order_by(LotSyncRun.started_at.desc()).limit(1))
     source_without_processed = session.scalar(
         select(func.count()).select_from(SourceLot).where(SourceLot.processed_lot_id.is_(None))
     ) or 0
@@ -703,6 +704,7 @@ def list_source_health(
             .order_by(LotSyncSourceRun.finished_at.desc(), LotSyncSourceRun.id.desc())
             .limit(1)
         )
+        acceptance_at, acceptance_fresh, manual_configured = acceptance_catalogue(session, name, latest, now, _source_age_seconds)
         state = states.get(name)
         resilience_metadata = dict(state.metadata_json or {}) if state is not None else {}
         resilience = source_resilience_status(session, name, now=now)
@@ -745,6 +747,9 @@ def list_source_health(
             freshness_status = "delayed"
         else:
             freshness_status = "stale"
+
+        if acceptance_fresh and not current_failure:
+            freshness_status = "fresh"
 
         if complete_age is None:
             coverage_status = "missing"
@@ -815,6 +820,9 @@ def list_source_health(
                 complete_snapshot_age_seconds=complete_age,
                 last_duration_ms=latest.duration_ms if latest is not None else None,
                 last_complete_source_run=bool(latest.complete_source_run) if latest is not None else False,
+                acceptance_catalogue_at=acceptance_at,
+                acceptance_catalogue_fresh=acceptance_fresh and not current_failure,
+                manual_catalogue_configured=manual_configured,
                 last_pages_scanned=int(latest.pages_scanned) if latest is not None else 0,
                 last_items_inserted=int(latest.items_inserted) if latest is not None else 0,
                 last_items_updated=int(latest.items_updated) if latest is not None else 0,

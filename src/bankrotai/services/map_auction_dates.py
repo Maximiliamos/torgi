@@ -320,8 +320,8 @@ def source_access_error(session, source: str) -> str | None:
         return automatic_access_error(session)
     status = source_resilience_status(session, source)
     if status.get("provider_access_hold"):
-        from bankrotai.services.torgi_russia_access import HOLD
-        return HOLD
+        from bankrotai.services.source_resilience import provider_access_hold_reason
+        return provider_access_hold_reason(source)
     if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)
@@ -847,12 +847,12 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 geo_fields: dict[str, int] = {}
                 with self.session_factory() as session:
                     check_facts = bool(self.refresh_card_facts and self.refresh_closures
-                                       and row.source_system == "bidexpert.ru")
+                                       and row.source_system in {"bidexpert.ru", "roseltorg.ru"})
                     changes = apply_dates(session, source_id=source_id, detail=detail, fetched_at=fetched_at,
                                           run_id=run_id, check_card_facts=check_facts)
                     if check_facts:
-                        from bankrotai.services.bidexpert_exact_card_facts import apply_bidexpert_card_facts
-                        card_facts = apply_bidexpert_card_facts(
+                        from bankrotai.services.roseltorg_exact_card_facts import apply_requested_card_facts
+                        card_facts = apply_requested_card_facts(
                             session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id)
                     if self.refresh_closures:
                         from bankrotai.services.publication_closure import apply_observed_closure
@@ -880,7 +880,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 self.restored_publications += restored
                 self.closed_publications += closed
                 self.geo_inputs_filled += geo_updated
-                self.bidexpert_card_facts.update(card_facts)
+                self.bidexpert_card_facts.update(card_facts if row.source_system == "bidexpert.ru" else ())
                 if row.source_system == "bidexpert.ru" and self.scheduled:
                     payload = detail.raw_data or {}
                     self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1

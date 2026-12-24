@@ -312,6 +312,7 @@ def test_approved_etp_sources_have_recovery_probe_urls():
     ("message", "category"),
     [
         ("Source paused; automatic date refresh deferred", "manual_pause"),
+        ("Catalogue paused; scheduled date refresh deferred", "manual_pause"),
         ("Global source network circuit; date refresh deferred", "global_circuit_cooldown"),
         ("Provider circuit cooldown; date refresh deferred", "source_circuit_cooldown"),
         ("Provider retry delay; date refresh deferred", "retry_cooldown"),
@@ -389,13 +390,17 @@ def test_fedresurs_access_approval_gate_does_not_count_as_a_provider_failure():
     assert after["last_gate_block_category"] == "access_limited"
 
 
-def test_retry_decision_blocks_manual_pause_without_scheduling_a_request():
+@pytest.mark.parametrize("message", [
+    "Source paused; automatic date refresh deferred",
+    "Catalogue paused; scheduled date refresh deferred",
+])
+def test_retry_decision_blocks_manual_pause_without_scheduling_a_request(message):
     factory = _sessions()
     with factory() as session:
         decision = source_retry_decision(
             session,
             "bidexpert.ru",
-            error="Source paused; automatic date refresh deferred",
+            error=message,
         )
 
     assert decision["schedule"] is False
@@ -502,3 +507,27 @@ def test_fedresurs_retry_after_gate_is_not_counted_as_a_second_provider_429(monk
     assert after["last_error_category"] == "http_429"
     assert after["last_gate_block_category"] == "retry_cooldown"
     assert after["next_retry_at"] == first["next_retry_at"]
+
+
+@pytest.mark.parametrize("recorder", [record_source_outcome, record_source_probe])
+def test_catalogue_pause_across_sources_cannot_open_an_outage_circuit(recorder):
+    factory = _sessions()
+    error = "Catalogue paused; scheduled date refresh deferred"
+    with factory() as session:
+        for source in ("bidexpert.ru", "lot-online.ru"):
+            for _ in range(3):
+                state = recorder(session, source, success=False, error=error)
+            assert state["circuit_state"] == "closed"
+            assert state["consecutive_operational_failures"] == 0
+            assert state["operational_failure"] is False
+            assert state["last_gate_block_category"] == "manual_pause"
+            assert state["last_error_category"] is None
+        assert source_global_network_state(session)["circuit_open"] is False
+
+        # A local hold cannot erase an independent real network observation.
+        original = record_source_outcome(session, "bidexpert.ru", success=False, error="HTTP 503 upstream unavailable")
+        paused = recorder(session, "bidexpert.ru", success=False, error=error)
+        assert paused["last_error_category"] == original["last_error_category"] == "http_5xx"
+        assert paused["consecutive_operational_failures"] == original["consecutive_operational_failures"] == 1
+        assert paused["last_operational_failure_at"] == original["last_operational_failure_at"]
+        assert source_global_network_state(session)["circuit_open"] is False

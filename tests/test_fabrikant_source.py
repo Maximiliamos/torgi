@@ -160,6 +160,7 @@ def test_fabrikant_detail_reads_lot_price_status_and_property_fields() -> None:
     assert lot.address == "Тестовая область, г. Тест, ул. Проверочная, д. 1"
     assert lot.application_deadline.isoformat() == "2026-08-12T10:00:00"
     assert lot.auction_at.isoformat() == "2026-08-13T11:00:00"
+    assert lot.auction_type is None
     assert lot.raw_data["detail_start_price_verified"] is True
     assert lot.raw_data["detail_status_verified"] is True
 
@@ -175,6 +176,63 @@ def test_fabrikant_public_offer_schedule_does_not_replace_lot_initial_price() ->
     )
     assert lot.start_price == 45_000
     assert lot.current_price is None
+    assert lot.auction_type == "Публичное предложение"
+    assert lot.auction_at is None
+
+
+def test_exact_public_offer_fetch_proves_no_separate_auction():
+    from bankrotai.services.source_auction_facts import (
+        auction_timing_kind, has_public_offer_period, needs_date_refresh,
+    )
+
+    external_id = "fabrikant.ru:PUBLIC-OFFER:LOT-1"
+    detail_url = "https://www.fabrikant.ru/v2/trades/procedure/lot/view/PUBLIC-OFFER/LOT-1"
+    # Exact template shape observed on a native lot 2026-12-24: the
+    # reduction schedule continues across several consecutive periods.
+    html = """<h2>Публичное предложение продавца №5598679-1</h2>
+      <div>Публичное предложение продавца</div>
+      <div>Название процедуры на ЭТП</div>
+      <h2>Лот №1. Земельный участок - Прием заявок</h2>
+      <div>Этап понижения</div><div>Номер этапа</div>"""
+    boundaries = ("19.11.2026", "26.11.2026", "03.12.2026", "10.12.2026",
+                  "17.12.2026", "24.12.2026", "11.01.2027", "18.01.2027")
+    for start, end in zip(boundaries, boundaries[1:]):
+        html += (f"<div>Дата начала этапа приема заявок {start} 12:00</div>"
+                 f"<div>Дата завершения этапа приема заявок {end} 12:00</div>")
+    session = RouteSession({detail_url: FakeResponse(html.encode(), detail_url)})
+    lot = asyncio.run(IsolatedFabrikantConnector(session=session).fetch_lot(external_id))
+    assert session.requested_urls == [detail_url]
+    assert lot.external_id == external_id
+    assert lot.auction_type == "Публичное предложение"
+    assert lot.application_start_at == datetime(2026, 11, 19, 12)
+    assert lot.application_deadline == datetime(2027, 1, 18, 12)
+    assert lot.auction_at is None
+    assert auction_timing_kind(lot) == "public_offer"
+    assert has_public_offer_period(lot)
+    assert not needs_date_refresh(lot)
+
+
+@pytest.mark.parametrize("html", [
+    "<div>Дата начала этапа приема заявок 03.11.2026 09:00</div>"
+    "<div>Дата завершения этапа приема заявок 10.11.2026 09:00</div>",
+    "<h3>Этап понижения</h3><div>Дата начала этапа приема заявок 03.11.2026 09:00</div>",
+    "<h3>Этап понижения</h3><div>Дата начала этапа приема заявок 03.11.2026 09:00</div>"
+    "<div>Дата завершения этапа приема заявок 10.11.2026 09:00</div>"
+    "<div>Дата и время начала аукциона не указана</div>",
+    "<div>Описание: этап понижения согласно документам</div>"
+    "<div>Дата начала этапа приема заявок 03.11.2026 09:00</div>"
+    "<div>Дата завершения этапа приема заявок 10.11.2026 09:00</div>",
+])
+def test_unproven_or_conflicting_offer_stage_remains_unknown(html):
+    from bankrotai.services.source_auction_facts import needs_date_refresh
+
+    lot = parse_detail_lot(
+        FABRIKANT_PROFILE, "<h2>Лот №1. Земельный участок - Прием заявок</h2>" + html,
+        detail_url="https://www.fabrikant.ru/v2/trades/procedure/lot/view/PUBLIC-OFFER/LOT-1",
+    )
+    assert lot.auction_type is None
+    assert lot.auction_at is None
+    assert needs_date_refresh(lot)
 
 
 def test_fabrikant_ended_status_is_explicit_not_application_date_inference() -> None:

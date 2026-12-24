@@ -2,7 +2,7 @@
 from bankrotai.connectors.transient_http import request_with_retries
 
 SOURCES = {"rus-on.ru", "sistematorg.com", "ausib.ru", "etpu.ru",
-           "centerr.ru", "arbbitlot.ru", "utpl.ru", "zakazrf.ru"}
+           "centerr.ru", "arbbitlot.ru", "utpl.ru", "zakazrf.ru", "utender.ru"}
 LABEL = "Прием заявок"
 
 
@@ -12,7 +12,7 @@ def configure(connector, source):
     if source == "etpu.ru" and hasattr(connector, "client"):
         from bankrotai.connectors.etp_sources.etpu import EtpuStatusFilter
         connector.client.status_filter = EtpuStatusFilter("7", LABEL)
-    elif source in {"sistematorg.com", "zakazrf.ru"} and hasattr(connector, "client"):
+    elif source in {"sistematorg.com", "zakazrf.ru", "utender.ru"} and hasattr(connector, "client"):
         connector.client.acceptance_only = True
     else:
         connector.acceptance_only = True

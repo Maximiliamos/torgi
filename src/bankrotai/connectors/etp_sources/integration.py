@@ -474,6 +474,7 @@ class UtplConnector(HtmlEtpConnector):
         from bankrotai.connectors.etp_sources.utpl_contract import (
             UtplLotSchemaError,
             parse_utpl_detail,
+            verify_detail_identity,
         )
 
         match = re.fullmatch(
@@ -493,6 +494,7 @@ class UtplConnector(HtmlEtpConnector):
             allow_redirects=False,
         )
         try:
+            verify_detail_identity(response.url or detail_url, external_id)
             fields = parse_utpl_detail(
                 detail_url,
                 response.content,
@@ -523,6 +525,8 @@ class UtplConnector(HtmlEtpConnector):
                 "utpl_classifier": fields["classifier"],
                 "utpl_property_kinds": list(fields["property_kinds"]),
                 "structured_classifier_verified": fields["structured_classifier_verified"],
+                "detail_identity_verified": True,
+                "detail_external_id": external_id,
                 "property_classification_verified": fields["property_classification_verified"],
                 "safe_for_archival": False,
                 "reconcile_missing": False,
@@ -533,6 +537,7 @@ class UtplConnector(HtmlEtpConnector):
             application_start_at=fields["application_start"],
             application_deadline=fields["application_deadline"],
             auction_at=fields["auction_at"],
+            auction_type=fields["auction_type"],
         )
 
     async def enrich_lot(self, lot: NormalizedLot) -> NormalizedLot:
@@ -569,6 +574,7 @@ class AukcionCenterConnector(HtmlEtpConnector):
     async def search(self, filters: Any, cursor: str | None = None) -> ConnectorPage:
         from bankrotai.connectors.etp_sources.aukcioncenter import (
             has_next_page,
+            has_verified_terminal_pager,
             parse_listing,
         )
 
@@ -577,11 +583,17 @@ class AukcionCenterConnector(HtmlEtpConnector):
         lots = parse_listing(cast(Any, self.profile), response.content, page=page, active_filter=True)
         if not lots:
             raise SourceSchemaError("aukcioncenter.ru: no verified individual lots")
+        next_cursor = str(page + 1) if has_next_page(response.content, page) else None
+        pagination = (
+            "terminal" if next_cursor is None and has_verified_terminal_pager(
+                response.content, page=page, response_url=response.url,
+            ) else page_evidence(self.source_id, response.content, page, next_cursor, None, len(lots))
+        )
         return ConnectorPage(
             items=lots,
-            next_cursor=str(page + 1) if has_next_page(response.content, page) else None,
+            next_cursor=next_cursor,
             metadata={
-                "catalogue_pagination": page_evidence(self.source_id, response.content, page, str(page+1) if has_next_page(response.content, page) else None, None, len(lots)),
+                "catalogue_pagination": pagination,
                 "source": self.source_id,
                 "page": page,
                 "items_on_page": len(lots),
@@ -726,6 +738,10 @@ class SistematorgConnector(AuctionConnector):
                 "page": page,
                 "items_on_page": len(lots),
                 "catalogue_rejects": dict(parsed.rejects),
+                # Rejects count malformed procedure rows, not their unknowable lots.
+                "quarantined_records": sum(parsed.rejects.values()),
+                "quarantine_reasons": {f"sistematorg_{reason}": count for reason, count in parsed.rejects.items()},
+                "raw_ids": [item.external_id for procedure in parsed.procedures for item in procedure.lots],
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,
@@ -870,14 +886,16 @@ def build_source_overrides(
     from bankrotai.connectors.etp_sources.alfalot import AlfalotConnector
     from bankrotai.connectors.etp_sources.ausib import AusibConnector
     from bankrotai.connectors.etp_sources.fabrikant import FabrikantConnector
+    from bankrotai.connectors.etp_sources.electro_torgi_adapter import ElectroTorgiConnector
     from bankrotai.connectors.etp_sources.vertrades import connector_type as vertrades_type
-    from bankrotai.connectors.etp_sources.zakazrf import ZakazRfConnector
+    from bankrotai.connectors.etp_sources.zakazrf import ZakazRfConnector, UtenderConnector
 
     by_id = _profile_map(profiles)
 
     CenterRConnector.profile = by_id["centerr.ru"]
     AusibConnector.profile = by_id["ausib.ru"]
     UtplConnector.profile = by_id["utpl.ru"]
+    ElectroTorgiConnector.profile = by_id["electro-torgi.ru"]
     AukcionCenterConnector.profile = by_id["aukcioncenter.ru"]
     SberbankAstConnector.profile = by_id["sberbank-ast.ru"]
 
@@ -895,11 +913,13 @@ def build_source_overrides(
 
     return {
         "ausib.ru": AusibConnector,
+        "electro-torgi.ru": ElectroTorgiConnector,
         "alfalot.ru": IntegratedAlfalotConnector,
         "centerr.ru": CenterRConnector,
         "arbbitlot.ru": ArbbitlotConnector,
         "etpu.ru": EtpuConnector,
         "zakazrf.ru": ZakazRfConnector,
+        "utender.ru": UtenderConnector,
         "utpl.ru": UtplConnector,
         "aukcioncenter.ru": AukcionCenterConnector,
         "fabrikant.ru": IntegratedFabrikantConnector,

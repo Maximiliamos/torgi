@@ -35,7 +35,7 @@ def test_search_submission_before_parsing(source):
     c = connector_registry.create(source)
     configure(c, source)
     client = getattr(c, "client", c)
-    html = (f'<form method="post"><input name="{SEARCH_BUTTON_FIELD}" type="submit">'
+    html = (f'<form method="post"><input name="{SEARCH_BUTTON_FIELD}" type="submit" value="Искать торги">'
             f'<select name="{STATUS_FILTER_FIELD}"><option value="7">{LABEL}</option></select></form>')
     client.session.get = Mock(return_value=reply(html))
     client.session.post = Mock(return_value=reply(html.replace("option value", "option selected value")))

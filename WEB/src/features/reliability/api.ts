@@ -35,6 +35,9 @@ export type ReliabilitySource = SourceHealth & {
   readiness_checked_at?: string | null;
   readiness_evidence?: Record<string, ReadinessEvidence>;
   last_attempt_status?: string;
+  acceptance_catalogue_at?: string | null;
+  acceptance_catalogue_fresh?: boolean;
+  manual_catalogue_configured?: boolean;
   last_full_snapshot_at?: string | null;
   last_full_snapshot_age_seconds?: number | null;
   snapshot_completeness_status?: string;
@@ -180,5 +183,7 @@ export type SalesSnapshot = {
   error: boolean;
   run_at: string | null;
   run_status: string | null;
-  items: Array<{ source: string; run_at?: string | null; trigger?: string | null; status: string; complete?: boolean; catalogue_scanned?: boolean; rejected?: number | null; quarantined?: number | null; last_complete: string | null; pages: number | null; added: number | null; seen: number | null; errors: number | null; counts: SaleCounts | null }>;
+  scheduled_pause_at?: string | null;
+  scheduled_pause_reason?: string | null;
+  items: Array<{ source: string; run_at?: string | null; trigger?: string | null; status: string; complete?: boolean; catalogue_scanned?: boolean; acceptance_catalogue_complete?: boolean; rejected?: number | null; quarantined?: number | null; last_complete: string | null; pages: number | null; added: number | null; seen: number | null; errors: number | null; counts: SaleCounts | null }>;
 };

@@ -220,11 +220,14 @@ def sales_quality(session: Session) -> dict[str, Any]:
     runs = LotSyncRun
     catalogue = runs.trigger_type.in_((
         "scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
-        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr",
+        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr", "manual_fogsoft",
     ))
     order = (runs.created_at.desc(), runs.id.desc())
     run = session.execute(select(runs.created_at, runs.status, runs.trigger_type, runs.id, runs.checkpoint_json)
                           .where(catalogue).order_by(*order).limit(1)).first()
+    # Separate schedule-attempt evidence from the actual catalogue parent and all per-source KPIs.
+    pause = session.execute(select(runs.created_at, runs.result_json).where(runs.trigger_type == "scheduled_pause",
+        runs.status == "skipped").order_by(*order).limit(1)).first()
     checkpoint = history.checkpoint_json
     quarantine = checkpoint["quarantined_records"].as_integer()
     successes = dict(session.execute(
@@ -243,6 +246,8 @@ def sales_quality(session: Session) -> dict[str, Any]:
                history.pages_scanned, history.items_inserted, history.complete_source_run,
                runs.created_at, runs.id.label("run_id"), runs.trigger_type, runs.status.label("parent"),
                checkpoint["catalogue_end_reached"].as_boolean().label("reached"),
+               checkpoint["source_scope"].as_string().label("source_scope"),
+               checkpoint["catalogue_walk_complete"].as_boolean().label("walk_complete"),
                checkpoint["phase"].as_string().label("phase"),
                checkpoint["resume_cursor"].as_string().label("cursor"),
                checkpoint["progress_current"].as_integer().label("current"),
@@ -290,6 +295,8 @@ def sales_quality(session: Session) -> dict[str, Any]:
                       "run_at": attempt.created_at if attempt else None,
                       "trigger": attempt.trigger_type if attempt else None,
                       "complete": complete, "catalogue_scanned": catalogue_scanned(record),
+                      "acceptance_catalogue_complete": bool(record and record.source_scope == "fogsoft_acceptance_v1"
+                          and record.walk_complete is True and catalogue_scanned(record)),
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,
                       "last_complete": successes.get(source),
@@ -300,4 +307,6 @@ def sales_quality(session: Session) -> dict[str, Any]:
                       "counts": snapshot["counts"].get(source) if snapshot else None})
     return {"items": items, "refreshing": refreshing, "error": error,
             "as_of": snapshot["as_of"] if snapshot else None,
-            "run_at": run.created_at if run else None, "run_status": run.status if run else None}
+            "run_at": run.created_at if run else None, "run_status": run.status if run else None,
+            "scheduled_pause_at": pause.created_at if pause else None,
+            "scheduled_pause_reason": (pause.result_json or {}).get("reason") if pause else None}

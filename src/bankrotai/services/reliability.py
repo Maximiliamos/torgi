@@ -310,10 +310,12 @@ def _source_status(item: Any, *, paused: bool = False, retry_overdue: bool = Fal
         return "degraded"
     if item.status == "failed" or _current_error(item):
         return "failed"
+    if item.circuit_state in {"open", "half_open"} or retry_overdue:
+        return "degraded"
+    if getattr(item, "acceptance_catalogue_fresh", False) and item.freshness_status == "fresh":
+        return "healthy"
     if (
-        item.circuit_state in {"open", "half_open"}
-        or retry_overdue
-        or item.status == "partial"
+        item.status == "partial"
         or item.freshness_status != "fresh"
         or item.coverage_status != "fresh"
     ):
@@ -449,6 +451,8 @@ def reliability_sources(session: Session) -> dict[str, Any]:
     result = _legacy_reliability_sources(session)
     rows = {row["canonical_id"]: row for row in result["items"]}
     configured = {spec.source_id for spec in default_source_specs()}
+    scheduled = set(configured)
+    configured.update(source_id for source_id, row in rows.items() if row.get("manual_catalogue_configured") and source_id in {"utender.ru"})
     registered = set(connector_registry.source_ids())
     inventory = {profile.source_id for profile in PROFILES}
 
@@ -539,12 +543,12 @@ def reliability_sources(session: Session) -> dict[str, Any]:
 
         row["discovered"] = source_id in inventory
         row["configured"] = source_id in configured
-        row["scheduled"] = source_id in configured
+        row["scheduled"] = source_id in scheduled
         row["effective_scheduled"] = (
-            source_id in configured and source_id not in paused and source_id not in retired
+            source_id in scheduled and source_id not in paused and source_id not in retired
         )
         row["registered"] = source_id in registered
-        row["pilot"] = source_id in registered and source_id not in configured
+        row["pilot"] = source_id in registered and source_id not in scheduled
         row["historical_only"] = (
             source_id not in configured
             and source_id not in registered
@@ -560,7 +564,8 @@ def reliability_sources(session: Session) -> dict[str, Any]:
         row["last_full_snapshot_age_seconds"] = row.get("full_snapshot_age_seconds")
         last_status = str(row.get("status") or "")
         row["snapshot_completeness_status"] = (
-            last_status
+            "acceptance_complete" if row.get("acceptance_catalogue_fresh")
+            else last_status
             if last_status in {"partial", "failed", "running", "queued"}
             else "complete"
             if row.get("last_complete_source_run")

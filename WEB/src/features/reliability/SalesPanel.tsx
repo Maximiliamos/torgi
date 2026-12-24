@@ -26,7 +26,12 @@ const labels: Record<string, string> = {
   preflight_failed: "Сбой предварительной проверки", unknown: "Нет данных", skipped: "Пропущена",
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
+function acceptedCatalogue(row: Item) {
+  return ["zakazrf.ru", "utender.ru"].includes(row.source) && row.status === "success"
+    && row.acceptance_catalogue_complete && row.catalogue_scanned && !row.complete && !row.errors && !row.quarantined;
+}
 function value(row: Item, key: Key) {
+  if (key === "coverage" && acceptedCatalogue(row)) return "Приём заявок: пройден";
   if (key === "coverage" && row.catalogue_scanned && !row.complete) return "Обход без сверки";
   if (key === "coverage") return row.complete ? "Подтверждена" : row.status === "running" ? "Проверяется" : "Не подтверждена";
   if (key === "rejected" || key === "quarantined") return row[key] ?? null;
@@ -34,7 +39,7 @@ function value(row: Item, key: Key) {
   if (key === "trigger") return row.trigger ? ({
     scheduled_incr: "Плановый", scheduled_retry: "Повтор", scheduled_full: "Плановый полный",
     scheduled_fast: "Плановый быстрый", manual_full: "Ручной полный", manual_fast: "Ручной быстрый",
-    manual_source_full: "По площадке · полный", manual_source_incr: "По площадке · обновление",
+    manual_source_full: "По площадке · полный", manual_source_incr: "По площадке · обновление", manual_fogsoft: "FogSoft · приём заявок",
   } as Record<string, string>)[row.trigger] || row.trigger : null;
   if (key === "run_at") return row.run_at ? moscowTimestamp(row.run_at) : null;
   if (key === "last_complete") return row.last_complete ? moscowTimestamp(row.last_complete) : null;
@@ -93,6 +98,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <button className="rel-action" type="button" disabled={!rows.length || !ready} onClick={() => download(rows)}><Download size={15}/>Скачать CSV</button>
     </div>
     <p>Срез на {snapshot.as_of ? moscowTimestamp(snapshot.as_of) : "стадии расчёта"} · Последний запуск каталога {moscowTimestamp(snapshot.run_at)} · {labels[snapshot.run_status || "unknown"] || "Нет данных"}</p>
+    {snapshot.scheduled_pause_at && <p>Последняя пропущенная плановая попытка: {moscowTimestamp(snapshot.scheduled_pause_at)} · {snapshot.scheduled_pause_reason === "catalogue_discovery_paused" ? "из-за паузы поиска новых лотов" : "из-за паузы обхода каталогов"}</p>}
     {snapshot.as_of && Date.now() - timestampEpoch(snapshot.as_of) > 600_000 &&
       <p className="rel-textWarn" role="status">Срез продаж устарел. С момента расчёта прошло более 10 минут.</p>}
     <p>Для каждой площадки показан её последний запуск каталога. Проверки отдельных карточек сюда не входят.</p>
@@ -134,7 +140,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
         </th>)}</tr></thead>
         <tbody>{rows.map(row => <tr key={row.source}>{visible.map(([key]) => {
           const v = value(row, key);
-          return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : ""}>
+          return <td key={key} className={key === "status" && trouble.has(row.status) ? "sales-alert" : key === "coverage" && acceptedCatalogue(row) ? "sales-catalogue-ok" : ""}>
             {typeof v === "number" ? number.format(v) : v ?? (!row.counts && metrics.some(([metric]) => metric === key) ? (snapshot.error ? "Нет данных" : "Расчёт…") : "—")}</td>;
         })}</tr>)}</tbody>
       </table>

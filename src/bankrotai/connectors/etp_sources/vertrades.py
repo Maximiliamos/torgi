@@ -360,6 +360,8 @@ def _parse_div_catalogue(
         if trade_node is None:
             continue
         if trade_node.select_one("a[href*='showTrades']") is None:
+            if any(_PROPERTY.search(node.get_text(" ", strip=True)) for node in row.select(".contests_lot")):
+                raise VertradesCardError("missing_div_procedure_url_for_property")
             continue
         procedures.append(row)
     if not procedures:
@@ -552,19 +554,17 @@ def parse_catalogue_page(
             + cells[0].select("a[href]")
             + cells[1].select("a[href]")
         )
-        detail_url = None
-        provider_id = None
+        candidates: dict[str, str] = {}
         for anchor in links:
             try:
                 candidate = _safe_url(str(anchor.get("href") or ""))
                 candidate_provider = _provider_id(candidate)
             except VertradesCardError:
                 continue
-            detail_url = candidate
-            provider_id = candidate_provider
-            break
-        if not detail_url or not provider_id:
-            continue
+            candidates[candidate_provider] = candidate
+        if len(candidates) != 1:
+            raise VertradesCardError("missing_or_ambiguous_legacy_property_identity")
+        provider_id, detail_url = next(iter(candidates.items()))
         trade = f"{trade_match.group(1)}-{trade_match.group(2).upper()}"
         external_id = f"{SOURCE_ID}:{provider_id}:{int(lot_text)}"
         if external_id in seen:

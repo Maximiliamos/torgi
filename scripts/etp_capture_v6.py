@@ -33,7 +33,6 @@ START_OVERRIDES = {
     "lot-online.ru": "https://catalog.lot-online.ru/",
     "cdtrf.ru": "https://torgi.cdtrf.ru/?Declare=true&RecieveReq=true",
     "arbbitlot.ru": "https://torgi.arbbitlot.ru/public/purchases-all/",
-    "electro-torgi.ru": "https://bankrotstvo.electro-torgi.ru/lots",
     "roseltorg.ru": "https://www.roseltorg.ru/search/sale?sale=2&currency=all&status%5B%5D=1&status%5B%5D=0&status%5B%5D=5",
     "etp-profit.ru": "https://etp-profit.ru/lots",
     "ausib.ru": "https://ausib.ru/etp/trade/list.html",
@@ -299,6 +298,11 @@ def attempt_page_two(page, before: set[str], source: str, host: str, events: lis
 
 
 def scan(page, profile, base: Path, max_details: int, challenge_timeout: int) -> dict:
+    if profile.source_id == "electro-torgi.ru":
+        return {"source": profile.source_id, "status": "blocked_provider_policy",
+                "first_page_links": 0, "page_two_distinct": False, "detail_pages_saved": 0,
+                "complete_catalogue_verified": False, "production_ready": False,
+                "can_reconcile_missing": False}
     host = urlsplit(profile.catalogue_url).hostname
     folder = base / profile.source_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -436,6 +440,15 @@ def main() -> int:
             for source_index, source in enumerate(selected, 1):
                 start_percent = int((source_index - 1) * 100 / total_sources)
                 print(f"[{start_percent:3d}%] START {source_index}/{total_sources}: {source}", flush=True)
+                if source == "electro-torgi.ru":
+                    # Raw evidence capture is not permitted by the scoped
+                    # browser policy and would evade shared page accounting.
+                    outcomes.append({"source": source, "status": "blocked_provider_policy",
+                                     "first_page_links": 0, "page_two_distinct": False,
+                                     "detail_pages_saved": 0, "complete_catalogue_verified": False,
+                                     "production_ready": False, "can_reconcile_missing": False})
+                    print("SKIP Electro: use only separately authorized quota-controlled browser", flush=True)
+                    continue
                 ctx = browser.new_context(ignore_https_errors=False, accept_downloads=False)
                 page = ctx.new_page()
                 try:
