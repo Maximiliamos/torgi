@@ -85,6 +85,8 @@ def test_native_terminal_page_requires_disabled_next() -> None:
     (listing().replace("status_id=4", "status_id=3"), LISTING_URL),
     (listing(), BASE),
     (listing(cards=card() + card()), LISTING_URL),
+    (listing(cards=card() + '<li class="collection-item">malformed</li>'), LISTING_URL),
+    (listing().replace(f'href="{LISTING_URL}&page=3"', f'href="{LISTING_URL}&page=4"'), LISTING_URL),
     (listing(cards=""), LISTING_URL),
     (listing().replace("Начало приема заявок", "Дата проведения"), LISTING_URL),
 ])
