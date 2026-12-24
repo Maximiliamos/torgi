@@ -13,7 +13,11 @@ from urllib.request import Request, urlopen
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from bankrotai.db import SourceHealthState, utc_now
+from bankrotai.db import AppSetting, SourceHealthState, utc_now
+from bankrotai.services.electro_torgi_access import (
+    SOURCE as ELECTRO_TORGI, HOLD as ELECTRO_HOLD, HOLD_KEY as ELECTRO_HOLD_KEY,
+    browser_hold as electro_browser_hold, browser_verification_observed,
+)
 from bankrotai.services.torgi_russia_access import HOLD, REFUSAL_KEY, SOURCE as TORGI_RUSSIA, access_hold, refusal_status, refused_at
 
 
@@ -172,6 +176,10 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
         )
     ):
         return SourceFailureClassification("parser_contract", False, True, raw[:1000], status)
+    if browser_verification_observed(error):
+        return SourceFailureClassification(
+            "access_limited", False, False, raw[:1000], 429, _retry_after_seconds(raw),
+        )
     if status == 429 or "rate limit" in message or "too many requests" in message:
         return SourceFailureClassification(
             "http_429",
@@ -356,7 +364,7 @@ def source_resilience_status(
         circuit_state = "half_open"
     return {
         "source_system": source_system,
-        "provider_access_hold": access_hold(state, now=current),
+        "provider_access_hold": access_hold(state, now=current) or electro_browser_hold(state, now=current),
         "circuit_state": circuit_state,
         "circuit_open_until": open_until,
         "next_retry_at": _parse_timestamp(metadata.get("next_retry_at")),
@@ -426,6 +434,8 @@ def record_source_outcome(
     if (historic_refusal := refused_at(state)) is not None:
         metadata.setdefault(REFUSAL_KEY, historic_refusal.isoformat())
 
+    if success and electro_browser_hold(state, now=now):
+        return source_resilience_status(session, source_system, now=now)
     if success:
         for key in ("last_gate_block_at", "last_gate_block_category", "last_gate_block_reason"):
             metadata.pop(key, None)
@@ -454,6 +464,9 @@ def record_source_outcome(
     classification = classify_source_error(error)
     if source_system == TORGI_RUSSIA and refusal_status(error) is not None:
         metadata[REFUSAL_KEY] = now.isoformat()
+    electro_challenge = source_system == ELECTRO_TORGI and browser_verification_observed(error)
+    if electro_challenge:
+        metadata[ELECTRO_HOLD_KEY] = now.isoformat()
     if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
         metadata["fedresurs_access_refused_at"] = now.isoformat()
 
@@ -498,7 +511,7 @@ def record_source_outcome(
         now + timedelta(
             seconds=(
                 max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, delay or 0)
-                if source_system == "fedresurs.ru"
+                if source_system in {"fedresurs.ru", ELECTRO_TORGI}
                 else SOURCE_CIRCUIT_COOLDOWN_SECONDS
             )
         )
@@ -512,6 +525,9 @@ def record_source_outcome(
         open_until = candidate_open_until
     circuit_open = open_until is not None and open_until > now
     next_retry = open_until or (now + timedelta(seconds=delay) if delay is not None else None)
+    if electro_challenge and classification.retry_after_seconds is not None:
+        provider_delay = now + timedelta(seconds=classification.retry_after_seconds)
+        next_retry = max(next_retry or provider_delay, provider_delay)
 
     metadata.update(
         {
@@ -659,6 +675,14 @@ def sources_due_for_probe(session: Session, *, now: datetime | None = None) -> l
         if state.source_system == "tbankrot.ru":
             continue
         status = source_resilience_status(session, state.source_system, now=current)
+        if state.source_system == ELECTRO_TORGI:
+            if status["provider_access_hold"] or (status["next_retry_at"] and status["next_retry_at"] > current):
+                continue
+            # A renewed operator approval may authorize a single normal probe
+            # of the previously observed challenge; never retry the held state.
+            if (state.metadata_json or {}).get(ELECTRO_HOLD_KEY) and status["last_error_category"] == "access_limited":
+                values.add(state.source_system)
+                continue
         if not status["provider_access_hold"] and (
             status["circuit_state"] == "half_open" or state.source_system in globally_degraded
         ):
@@ -685,9 +709,30 @@ def probe_source_endpoint(source_system: str, *, timeout_seconds: float = 5.0) -
                     "message": health.message, "error": None if health.status == "healthy" else health.message}
         finally:
             connector.session.close()
-    if source_system == "electro-torgi.ru":
+    if source_system == ELECTRO_TORGI:
         from bankrotai.connectors.etp_sources.electro_torgi import probe_public_catalogue
+        from bankrotai.db import read_session_scope
 
+        try:
+            with read_session_scope() as session:
+                state = source_resilience_status(session, source_system)
+                paused = session.scalar(select(AppSetting.value).where(
+                    AppSetting.key == f"source_paused:{source_system}"))
+                now = utc_now().replace(tzinfo=None)
+                if str(paused).strip().casefold() in {"1", "true", "yes", "on"}:
+                    error = "Source paused; Electro-torgi probe deferred"
+                elif state["provider_access_hold"]:
+                    error = ELECTRO_HOLD
+                elif state["circuit_state"] == "open" or (
+                    state["next_retry_at"] is not None and state["next_retry_at"] > now
+                ):
+                    error = "Provider retry delay; Electro-torgi probe deferred"
+                else:
+                    error = None
+        except Exception:
+            error = "source_access_guard_unavailable"
+        if error is not None:
+            return {"success": False, "source_system": source_system, "error": error}
         return probe_public_catalogue(timeout_seconds=timeout_seconds)
     if source_system == "ausib.ru":
         from bankrotai.connectors.etp_sources.ausib import probe_public_catalogue
@@ -766,6 +811,8 @@ def record_source_probe(
         metadata.pop(key, None)
     metadata["last_probe_at"] = now.isoformat()
     metadata["network_fingerprint"] = source_network_fingerprint()
+    if success and electro_browser_hold(state, now=now):
+        return source_resilience_status(session, source_system, now=now)
     if success:
         metadata.update(
             {
@@ -777,7 +824,7 @@ def record_source_probe(
                 "operational_failure": False,
             }
         )
-        if source_system == TORGI_RUSSIA and not access_hold(state, now=now):
+        if (source_system == TORGI_RUSSIA and not access_hold(state, now=now)) or source_system == ELECTRO_TORGI:
             metadata["last_error_category"] = None
     else:
         assert classification is not None
@@ -785,6 +832,12 @@ def record_source_probe(
             metadata[REFUSAL_KEY] = now.isoformat()
         if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
             metadata["fedresurs_access_refused_at"] = now.isoformat()
+        if source_system == ELECTRO_TORGI and browser_verification_observed(error):
+            metadata[ELECTRO_HOLD_KEY] = now.isoformat()
+            if classification.retry_after_seconds is not None:
+                provider_delay = now + timedelta(seconds=classification.retry_after_seconds)
+                existing_retry = _parse_timestamp(metadata.get("next_retry_at"))
+                metadata["next_retry_at"] = max(existing_retry or provider_delay, provider_delay).isoformat()
         metadata.update(
             {
                 "last_error_category": classification.category,
@@ -795,7 +848,7 @@ def record_source_probe(
         if classification.operational:
             cooldown = (
                 max(SOURCE_CIRCUIT_COOLDOWN_SECONDS, classification.retry_after_seconds or 0)
-                if source_system == "fedresurs.ru"
+                if source_system in {"fedresurs.ru", ELECTRO_TORGI}
                 else SOURCE_CIRCUIT_COOLDOWN_SECONDS
             )
             open_until = now + timedelta(seconds=cooldown)
