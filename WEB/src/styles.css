@@ -1067,3 +1067,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .lotPhotoViewer .mapPreviewCounter { pointer-events:none; }
 .lotPhotoViewer button:hover { background:#334155; }
 .lotPhotoViewer .mapPreviewCounter { right:50%; transform:translateX(50%); bottom:18px; font-size:14px; padding:6px 12px; }
+
+.yandexAddressLink { display: inline-flex; align-items: center; gap: 6px; margin: 8px 0; font-size: 13px; font-weight: 500; }
+.yandexAddressActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.yandexAddressActions button.yandexAddressLink { cursor: pointer; }

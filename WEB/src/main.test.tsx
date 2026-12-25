@@ -148,6 +148,10 @@ describe("App states", () => {
     const mapFrame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     expect(mapFrame.srcdoc).toContain("legacyManager=new ymaps.ObjectManager({clusterize:true");
     expect(mapFrame.srcdoc).toContain("tileManager=new ymaps.ObjectManager({clusterize:false");
+    expect(mapFrame.srcdoc).toContain("'searchControl'");
+    expect(mapFrame.srcdoc).toContain("searchControlProvider:'yandex#map'");
+    expect(mapFrame.srcdoc).toContain("searchControlUseMapBounds:false");
+    expect(mapFrame.srcdoc).toContain("searchControlNoSuggestPanel:true");
   });
 });
 

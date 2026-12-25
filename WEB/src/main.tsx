@@ -13,6 +13,7 @@ import {
   saveSearch, SearchSource, SortMode, splitLot, StatsResponse, toggleWatchlist
 } from "./lib/api";
 import { MapView } from "./features/map/MapView";
+import { YandexAddressLink } from "./features/map/YandexAddressLink";
 import { TBankrotView } from "./features/tbankrot/TBankrotView";
 import { ReliabilityView } from "./features/reliability/ReliabilityView";
 import "./styles.css";
@@ -96,7 +97,7 @@ function DetailPanel({ detail, loading, onClose, onOpenDeal }: { detail: LotDeta
         <div><dt>Источник</dt><dd>{detail.source_system}</dd></div><div><dt>Категория</dt><dd>{label(CATEGORIES, detail.category)}</dd></div>
         <div><dt>Адрес</dt><dd>{detail.address || "—"}</dd></div><div><dt>Кадастр</dt><dd>{detail.cadastral_number || "—"}</dd></div>
         <div><dt>Площадь</dt><dd>{number(detail.building_area || detail.area, " м²")}</dd></div><div><dt>Участок</dt><dd>{number(detail.land_area, " м²")}</dd></div>
-      </dl></section>
+      </dl><YandexAddressLink address={detail.address} /></section>
       <section className="detailSection"><h3>AI-анализ</h3><p>{detail.ai_recommendation || "Оценка ещё не выполнена. Все расчёты требуют проверки специалистом."}</p></section>
       {procedure && <section className="detailSection"><h3>Процедура торгов</h3><dl>{Object.entries(procedure).filter(([, value]) => value != null && value !== "" && !Array.isArray(value)).slice(0, 12).map(([key, value]) => <div key={key}><dt>{key.split("_").join(" ")}</dt><dd>{String(value)}</dd></div>)}</dl></section>}
       {detail.geo && <section className="detailSection"><h3>Геоданные</h3>{detail.geo.confidence === "locality" ? <p>Примерное расположение · Центр населённого пункта. Точное место объекта неизвестно.</p> : <p>{detail.geo.source}, {detail.geo.confidence}: {detail.geo.centroid_lat.toFixed(6)}, {detail.geo.centroid_lon.toFixed(6)}</p>}</section>}
