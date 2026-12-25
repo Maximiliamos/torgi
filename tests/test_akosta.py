@@ -224,3 +224,29 @@ def test_global_deposit_deadline_is_not_an_earlier_interval_deadline():
     if lot.current_price==411370:assert lot.deposit_deadline is None
     wrong=common.replace("30 852.75 Руб.</td><td>27.01.2027 13:00","30 852.75 Руб.</td><td>26.01.2027 13:00")
     with pytest.raises(SourceSchemaError):a.parse_lot(soup(wrong),soup(notice(True)),URL)
+
+
+
+def test_exact_asset_conflict_quarantined_but_network_and_identity_errors_stop(monkeypatch):
+    rows=a.filtered_catalogue(soup(listing(total=2)))[2]
+    accepted=a.parse_lot(soup(detail()),soup(notice()),URL,rows[0])
+    def make_reader(error):
+        c=connector_registry.create(a.SOURCE)
+        c._total=2
+        monkeypatch.setattr(c,"_page",lambda page:rows)
+        def read(row):
+            if row.number==2:
+                raise error
+            return accepted
+        monkeypatch.setattr(c,"_read_row",read)
+        return c
+    conflict_id=f"{a.SOURCE}:{rows[1].notice}:2:{TOKEN}"
+    c=make_reader(a.AkostaAssetConflict(conflict_id))
+    page=c._read_page(1)
+    assert len(page.items)==1 and page.metadata["progress_current"]==2
+    assert page.metadata["detail_attempts"]==2 and page.metadata["quarantined_records"]==1
+    assert page.metadata["quarantine_samples"][0]["external_id"]==conflict_id
+    assert page.metadata["safe_for_archival"] is False
+    for error in (requests.ConnectionError("offline"), SourceSchemaError("identity mismatch")):
+        with pytest.raises(type(error)):
+            make_reader(error)._read_page(1)

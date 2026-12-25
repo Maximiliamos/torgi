@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from hashlib import sha256
 from datetime import datetime
 from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -42,6 +43,14 @@ _CAD = re.compile(r"(?<!\d)\d{2}:\d{1,3}:\d{5,9}:\d{1,9}(?!\d)")
 _TOKEN = re.compile(r"[0-9A-Fa-f]{24,128}")
 _LOCK = threading.RLock()
 _last_request = 0.0
+
+
+class AkostaAssetConflict(SourceSchemaError):
+    """An exact individual card has mutually inconsistent asset classes."""
+
+    def __init__(self, external_id: str):
+        super().__init__(f"{SOURCE}: asset classifier contradicts exact lot description")
+        self.external_id = external_id
 
 
 def fail(reason: str) -> NoReturn:
@@ -298,7 +307,7 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
             category="land"
             classification_correction="native_vehicle_label_contradicted_by_exact_land_and_cadastre"
         else:
-            fail("asset classifier contradicts exact lot description")
+            raise AkostaAssetConflict(ident)
     lot_form=field(doc,"Вид торгов",required=True)
     notice_form=field(notice_doc,"Вид торгов",required=True)
     form=kind(lot_form)
@@ -695,16 +704,34 @@ class AkostaConnector(HtmlEtpConnector):
         return recovered
 
     def _read_page(self,page):
+        from bankrotai.services.ingestion_quarantine import MAX_QUARANTINED_RECORDS_PER_PAGE
+        rejected: list[dict[str, Any]] = []
+        reason = "akosta_exact_asset_classifier_conflict"
+
+        def read_row(connector, row):
+            try:
+                return connector._read_row(row)
+            except AkostaAssetConflict as exc:
+                # Only this exact content contradiction is isolated. Transport,
+                # identity and other schema failures still stop the traversal.
+                rejected.append({"external_id": exc.external_id, "reason": reason,
+                    "record_sha256": sha256(exc.external_id.encode("utf-8")).hexdigest(),
+                    "recovery_failure": None})
+                if len(rejected) > MAX_QUARANTINED_RECORDS_PER_PAGE:
+                    fail("systemic exact asset classifier conflicts")
+                return None
+
         rows=self._page(page)
-        lots=self._accept_rows(rows,self._read_row)
+        observed=self._accept_rows(rows,lambda row:read_row(self,row))
         terminal=page*PAGE_SIZE>=self._total
         if terminal:
-            lots.extend(self._recover_missing())
+            observed.extend(self._recover_missing(reader=read_row))
             if len(self._seen)!=self._total:fail("unique catalogue identities do not reconcile with native total")
         self._next=page+1
         from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+        lots=[lot for lot in observed if lot is not None]
         property_count=sum(is_sale_real_estate_lot(lot) for lot in lots)
-        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(lots),"items_on_page":len(lots),"detail_attempts":len(lots),"property_hint_candidates":property_count,"verified_property_lots":property_count,"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
+        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(observed),"items_on_page":len(observed),"detail_attempts":len(observed),"property_hint_candidates":property_count+len(rejected),"verified_property_lots":property_count,"details_rejected":len(rejected),"quarantined_records":len(rejected),"quarantine_reasons":{reason:len(rejected)} if rejected else {},"quarantine_samples":rejected,"rejection_codes":{reason:len(rejected)} if rejected else {},"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
 
     async def search(self,filters,cursor=None):
         f=filters if isinstance(filters,EtpSearchFilters) else EtpSearchFilters(**(filters or {}))
