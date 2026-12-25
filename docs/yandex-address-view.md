@@ -27,6 +27,8 @@ with separate key, contractual limits and result-retention policy; verify
 house, city, region and precision against source evidence; reject ambiguous
 or street/locality results; preserve cadastral-first and publication guards.
 
+The explicitly dispatched `Native map address canary` workflow tests a single known public building in the current production WEB using the existing reader test account, and requires the exact deployed SHA. It never writes a lot or changes the GEO database.
+
 Manual acceptance: in the embedded map's native search type
 г. Тверь, ул. Дарвина, д. 4, корп. 2 and submit; select the correct native
 result. If the existing key is not entitled or network fails, the external

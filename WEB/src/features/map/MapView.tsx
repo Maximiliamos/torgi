@@ -64,6 +64,7 @@ import type { MapFilterState, MapSourceOption } from "./MapFiltersPanel";
 import { EtpQaPanel, useEtpQa } from "./EtpQaPanel";
 import { LotIssueReport } from "./LotIssueReport";
 import { YandexAddressLink } from "./YandexAddressLink";
+import { useYandexAddressPreview } from "./useYandexAddressPreview";
 export { mapFilterUiState } from "./MapFiltersPanel";
 import type { TileCoordinate } from "./mapGeometry";
 // Keep the existing MapView public exports for all downstream imports.
@@ -566,17 +567,7 @@ function YandexDesktopMap({
     return () => { addressPreviewRef.current = null; };
   }, [addressPreviewRef, postCommand]);
 
-  const consumedAddressPreview = React.useRef<typeof addressPreview>(null);
-  React.useEffect(() => {
-    if (!active || !addressPreview || consumedAddressPreview.current === addressPreview) return;
-    if (readyRevision) {
-      consumedAddressPreview.current = addressPreview;
-      postCommand("preview-address", { address: addressPreview.address });
-    } else {
-      const timeout = window.setTimeout(onAddressSearchError, 15_000);
-      return () => window.clearTimeout(timeout);
-    }
-  }, [active, addressPreview, readyRevision, postCommand, onAddressSearchError]);
+  useYandexAddressPreview(active, addressPreview, readyRevision, postCommand, onAddressSearchError);
 
   const groupListener = React.useRef(onPublicationGroups);
   React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
