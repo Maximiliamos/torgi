@@ -510,7 +510,7 @@ class AkostaConnector(HtmlEtpConnector):
         rows=indexed_period_rows(body.find_all("tr",recursive=False),first=0,maximum=size,seen=seen)
         if len(rows)!=size:fail("truncated first price schedule page")
         periods=parse_period_rows(rows)
-        totals=[]
+        totals: list[int]=[]
         for script in doc.select("script"):
             code=script.get_text()
             if len(code)<20000 and re.search(r'id\s*:\s*["\']formMain:dataRSList["\']',code):
