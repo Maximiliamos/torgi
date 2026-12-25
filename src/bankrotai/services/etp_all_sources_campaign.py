@@ -29,6 +29,10 @@ RUN_TRIGGER_TYPE = "manual_etp_campaign"
 
 ALL_SOURCE_IDS = tuple(profile.source_id for profile in PROFILES)
 BLOCKED = {profile.source_id: profile.blocked_reason for profile in PROFILES if profile.blocked_reason}
+# The first full per-lot live canary and independent operator acceptance are
+# still pending for this new source; do not silently expand the reviewed
+# manual production campaign allowlist merely because a connector exists.
+BLOCKED["akosta.info"] = "Independent full per-lot canary acceptance pending"
 RUNNABLE = tuple(source for source in ALL_SOURCE_IDS if source not in BLOCKED)
 
 

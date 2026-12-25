@@ -82,7 +82,7 @@ def test_invalid_coordinates_and_unsupported_geo_provenance_fail():
 def test_complete_batch_lists_all_missing_sources():
     batch = evaluate_batch({"sources": [_evidence()]})
     assert batch["accepted"] == 1
-    assert len(batch["missing_sources"]) == 21
+    assert len(batch["missing_sources"]) == 22
     assert batch["writes_to_production"] is False
 
 

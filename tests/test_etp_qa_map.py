@@ -111,16 +111,16 @@ def test_all_source_batch_cannot_claim_production_import(monkeypatch, capsys):
         pages=1, per_page=1, geo_limit=0
     ))
     assert report["source_count"] == len(etp_qa_map.SUPPORTED)
-    assert report["source_count"] == 21
+    assert report["source_count"] == 22
     assert report["database_writes"] == 0
     assert report["production_map_writes"] == 0
     assert report["archival_enabled"] is False
     assert report["complete_source_inventory"] is False
     progress = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert len(progress) == 21
+    assert len(progress) == 22
     assert progress[0]["completed_sources"] == 1
-    assert progress[0]["total_sources"] == 21
-    assert progress[-1]["completed_sources"] == 21
+    assert progress[0]["total_sources"] == 22
+    assert progress[-1]["completed_sources"] == 22
     assert progress[-1]["percent"] == 100.0
 
 
