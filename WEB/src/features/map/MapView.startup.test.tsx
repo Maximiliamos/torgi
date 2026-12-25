@@ -553,7 +553,7 @@ describe("tile marker review updates", () => {
     expect(screen.getByText(/Цена актуальна на/)).toBeInTheDocument();
     expect(screen.getByText("Минимальная цена:")).toBeInTheDocument();
     expect(screen.getByText("Следующая цена:")).toBeInTheDocument();
-    expect(fetchMapLotDetail).toHaveBeenCalledWith(1);
+    expect(fetchMapLotDetail).toHaveBeenCalledWith(1, expect.any(AbortSignal));
     const tileCalls = vi.mocked(fetchMapTile).mock.calls.length;
 
     await act(async () => screen.getByRole("button", { name: "Интересен" }).click());
@@ -928,8 +928,10 @@ describe("visible tile resilience", () => {
     expect(screen.getByLabelText("Карточка выбранного лота")).toHaveTextContent("Первый совпадающий лот");
     await act(async () => panel.querySelector<HTMLButtonElement>('[data-lot-id="72"]')?.click());
     expect(screen.getByLabelText("Карточка выбранного лота")).toHaveTextContent("Второй совпадающий лот");
-    expect(fetchMapLotDetail).toHaveBeenNthCalledWith(1, 71);
-    expect(fetchMapLotDetail).toHaveBeenNthCalledWith(2, 72);
+    expect(fetchMapLotDetail).toHaveBeenNthCalledWith(1, 71, expect.any(AbortSignal));
+    expect(fetchMapLotDetail).toHaveBeenNthCalledWith(2, 72, expect.any(AbortSignal));
+    expect(vi.mocked(fetchMapLotDetail).mock.calls[0][1]?.aborted).toBe(true);
+    expect(vi.mocked(fetchMapLotDetail).mock.calls[1][1]?.aborted).toBe(false);
   });
 
   it("opens a visible loading card immediately while full details are pending", async () => {

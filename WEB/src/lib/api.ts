@@ -252,7 +252,7 @@ export type SourceHealth = {
   last_items_failed: number;
 };
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
-const RETRYABLE_READ_STATUSES = new Set([502, 503, 504]);
+const RETRYABLE_READ_STATUSES = new Set([429, 502, 503, 504]);
 const READ_RETRY_DELAY_MS = 250;
 const TEMPORARY_UNAVAILABLE_MESSAGE =
   "Сервис временно недоступен. Повторите попытку через несколько секунд.";
@@ -268,13 +268,28 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-async function waitForReadRetry(signal?: AbortSignal) {
+function retryDelayMs(response: Response): number {
+  const retryAfter = response.headers.get("Retry-After");
+  if (!retryAfter) return READ_RETRY_DELAY_MS;
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const retryAt = Date.parse(retryAfter);
+  return Number.isNaN(retryAt) ? READ_RETRY_DELAY_MS : Math.max(0, retryAt - Date.now());
+}
+
+async function waitForRetryDelay(delayMs: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (delayMs <= 0) return;
   await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(resolve, READ_RETRY_DELAY_MS);
-    signal?.addEventListener("abort", () => {
+    const onAbort = () => {
       window.clearTimeout(timer);
-      reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
-    }, { once: true });
+      reject(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+    };
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -284,6 +299,8 @@ async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = 
   let lastError: unknown;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    let delayMs = READ_RETRY_DELAY_MS;
+    init.signal?.throwIfAborted();
     try {
       const headers = new Headers(init.headers);
       if (attempt < attempts - 1) headers.set("X-Production-Retry-Probe", "1");
@@ -291,15 +308,16 @@ async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = 
       if (!RETRYABLE_READ_STATUSES.has(response.status) || attempt === attempts - 1) {
         return response;
       }
+      delayMs = retryDelayMs(response);
       await response.body?.cancel();
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (init.signal?.aborted || isAbortError(error)) throw error;
       lastError = error;
       if (attempt === attempts - 1) {
         throw new ApiError(TEMPORARY_UNAVAILABLE_MESSAGE);
       }
     }
-    await waitForReadRetry(init.signal ?? undefined);
+    await waitForRetryDelay(delayMs, init.signal ?? undefined);
   }
 
   throw lastError instanceof Error
@@ -736,8 +754,8 @@ export const fetchMapSourceOptions = () =>
   }> }>("/api/map/sources");
 export const fetchMapLots = (query: MapViewportQuery = {}) =>
   requestJson<MapLotsResponse>("/api/map/lots", query);
-export const fetchMapLotDetail = (lotId: number) =>
-  requestJson<MapLot>(`/api/map/lots/${lotId}`);
+export const fetchMapLotDetail = (lotId: number, signal?: AbortSignal) =>
+  requestJson<MapLot>(`/api/map/lots/${lotId}`, undefined, { signal });
 export const fetchMapReviewStatuses = (ids: number[]) =>
   requestJson<{ items: Array<{ id: number; review_status: string | null; inactive?: boolean }> }>(
     "/api/map/review-statuses",
