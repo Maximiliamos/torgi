@@ -643,6 +643,15 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     if (row.source_system in {"cdtrf.ru", "m-ets.ru"} and detail_raw.get("price_periods")
             and detail.auction_type in {"Публичный голландский аукцион", "Аукцион «Своя цена»"}):
         raw["price_periods"] = detail_raw["price_periods"]
+    if row.source_system == "akosta.info":
+        # The result meeting is a separate native fact, not an auction clock.
+        # Retain only the fresh exact-publication proof bound to stored dates.
+        if (auction_timing_kind(detail) == "sealed_bids" and not row.auction_at
+                and to_moscow_datetime(row.application_start_at) == observed.get("application_start_at")
+                and to_moscow_datetime(row.application_deadline) == observed.get("application_deadline")):
+            raw["akosta_sealed_timing_v1"] = detail_raw["akosta_sealed_timing_v1"]
+        else:
+            raw.pop("akosta_sealed_timing_v1", None)
     raw["verified_source_fields"] = proofs
     outcome = clock_outcome(detail, observed)
     conflicts = _date_conflicts(detail)

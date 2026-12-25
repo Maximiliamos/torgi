@@ -177,6 +177,14 @@ def kind(value: str) -> str:
     fail("unknown sale form")
 
 
+def sealed_form(value: str) -> bool:
+    # Native A-KOSTA catalogue and notice labels, not arbitrary title text.
+    return norm(value) in {
+        "открытый аукцион с закрытой формой подачи предложений",
+        "продажа имущества банкротов. открытый аукцион с закрытой формой подачи предложений, закрытый по форме подачи предложений по цене.",
+    }
+
+
 def parse_periods(doc) -> list[dict[str, Any]]:
     required = ["дата начала действия периода","дата окончания действия периода","стоимость","сумма задатка","дата окончания приема задатка"]
     tables = [t for t in doc.find_all("table") if [norm(txt(x)) for x in t.select(":scope > thead > tr > th")] == required]
@@ -231,18 +239,36 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
     if category=="other": category=inferred
     elif inferred not in ("other",category) and not ({category,inferred}<={"real_estate","land","parking"}):
         fail("asset classifier contradicts exact lot description")
-    form=kind(field(doc,"Вид торгов",required=True))
+    lot_form=field(doc,"Вид торгов",required=True)
+    notice_form=field(notice_doc,"Вид торгов",required=True)
+    form=kind(lot_form)
     if expected and kind(expected.kind)!=form: fail("listing sale form mismatch")
-    if kind(field(notice_doc,"Вид торгов",required=True))!=form: fail("notice sale form mismatch")
+    if kind(notice_form)!=form: fail("notice sale form mismatch")
+    sealed = sealed_form(lot_form) and sealed_form(notice_form)
+    if expected and sealed_form(expected.kind)!=sealed:
+        fail("listing and detail closed-bid form differ")
     start,end=None,None
     dates=clocks(field(notice_doc,"Период приема заявок"))
     if len(dates)==2 and dates[0]<=dates[1]: start,end=dates
-    elif dates: fail("ambiguous application period")
+    else: fail("missing or ambiguous application period")
     auction=None
+    sealed_timing=None
     if form=="auction":
-        dates=clocks(field(notice_doc,"Дата и время начала аукциона",required=True))
-        if len(dates)!=1 or start is None or end is None or dates[0]<end: fail("invalid auction timing")
-        auction=dates[0]
+        auction_field=field(notice_doc,"Дата и время начала аукциона")
+        dates=clocks(auction_field)
+        if sealed and not auction_field:
+            result=clocks(field(notice_doc,"Дата и время подведения итогов",required=True))
+            if (not notice.endswith("-ОАЗФ") or start is None or end is None or start>=end
+                    or len(result)!=1 or result[0]<end or (expected and expected.auction is not None)):
+                fail("closed-bid result is not independently proven")
+            # The results meeting is not a separate bidding start.
+            sealed_timing={"external_id":ident,"native_notice":notice,"native_lot":number,
+                           "lot_form":lot_form,"notice_form":notice_form,"start":start.isoformat(),
+                           "deadline":end.isoformat(),"result_at":result[0].isoformat()}
+            form="sealed_bids"
+        else:
+            if len(dates)!=1 or start is None or end is None or dates[0]<end: fail("invalid auction timing")
+            auction=dates[0]
     if expected and expected.start and start and expected.start!=start: fail("catalogue start contradicts notice")
     if expected and form=="auction" and expected.auction and expected.auction!=auction: fail("catalogue auction contradicts notice")
     periods=parse_periods(doc) if form=="public_offer" else None
@@ -282,7 +308,7 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
         description=description[:5000],category=category,region_slug=None,region_name=region,
         address=address,cadastral_number=cad[0] if len(cad)==1 else None,vin=None,area=area,
         start_price=amount,current_price=current,auction_status="active" if active else _status(status),
-        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"public_offer_schedule":periods},
+        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"public_offer_schedule":periods,"akosta_sealed_timing_v1":sealed_timing},
         platform_name="А-КОСТА",platform_code="akosta",procedure_number=notice,notice_number=notice,
         application_start_at=start,application_deadline=end,auction_at=auction,auction_type=form,
         auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=current_deposit,

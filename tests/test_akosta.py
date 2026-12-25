@@ -154,3 +154,20 @@ def test_truncated_public_offer_schedule_cannot_claim_all_periods():
 def test_native_single_page_schedule_template():
     wrapped='<div class="ui-datatable"><span class="ui-paginator-current">(1 of 1)</span><a class="ui-paginator-next ui-state-disabled"></a><a class="ui-paginator-last ui-state-disabled"></a><a class="ui-paginator-page ui-state-active">1</a>'+period_table()+'</div>'
     assert len(a.parse_periods(soup(wrapped)))==2
+
+
+def test_native_sealed_bids_do_not_substitute_result_for_auction():
+    from dataclasses import replace
+    from bankrotai.services.source_auction_facts import auction_timing_kind
+    label="Продажа имущества банкротов. Открытый аукцион с закрытой формой подачи предложений, закрытый по форме подачи предложений по цене."
+    native="8959-ОАЗФ"
+    row=replace(a.filtered_catalogue(soup(listing()))[2][0],notice=native,kind="Открытый аукцион с закрытой формой подачи предложений",auction=None)
+    lot_doc=detail().replace(NUMBER,native).replace("Открытый аукцион",label)
+    n=notice().replace(NUMBER,native).replace("Открытый аукцион",label).replace("Дата и время начала аукциона","Дата и время подведения итогов")
+    lot=a.parse_lot(soup(lot_doc),soup(n),URL,row)
+    assert lot.auction_type=="sealed_bids" and lot.auction_at is None
+    assert lot.raw_data["akosta_sealed_timing_v1"]["result_at"]=="2027-02-15T13:00:00"
+    assert auction_timing_kind(lot)=="sealed_bids"
+    assert auction_timing_kind(replace(lot,raw_data={}))=="unknown"
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n),URL,replace(row,auction=datetime(2027,2,15,13)))
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n.replace("15.02.2027 13:00","10.02.2027 13:00")),URL,row)
