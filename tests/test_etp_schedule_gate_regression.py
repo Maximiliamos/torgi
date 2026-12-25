@@ -16,9 +16,9 @@ def test_scheduled_nistp_detail_cap_matches_deployed_readonly_gate() -> None:
     specs = {spec.source_id: spec for spec in default_source_specs()}
     wanted = {"m-ets.ru", "cdtrf.ru", "nistp.ru", "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru", "etp-profit.ru", "roseltorg.ru",
               "centerr.ru", "etpu.ru", "fabrikant.ru", "rus-on.ru", "sberbank-ast.ru",
-              "sistematorg.com", "utpl.ru", "vertrades.ru", "zakazrf.ru"}
+              "sistematorg.com", "utpl.ru", "vertrades.ru", "zakazrf.ru", "akosta.info"}
     assert wanted <= set(specs)
-    assert len(specs) == len(default_source_specs()) == 24
+    assert len(specs) == len(default_source_specs()) == 25
     assert specs["fedresurs.ru"].filters.full_catalogue is True
     assert specs["fedresurs.ru"].require_source_end is True
     assert specs["fedresurs.ru"].reconcile_missing is False
@@ -47,7 +47,7 @@ def test_home_checklist_preserves_failure_and_prints_native_diagnostics() -> Non
     ).read_text(encoding="utf-8")
     verify = workflow.split(
         "- name: Verify deployed 09:00/21:00 ETP schedule and NISTP safety caps"
-    )[1].split("- name: Diagnose all 22 ETP sources", 1)[0]
+    )[1].split("- name: Diagnose all 23 ETP sources", 1)[0]
     assert "max_detail_attempts_per_page is None" in verify
     assert "$previousPreference = $ErrorActionPreference" in verify
     assert "$ErrorActionPreference = 'Continue'" in verify

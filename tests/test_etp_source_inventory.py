@@ -19,8 +19,8 @@ def test_sanitized_inventory_covers_all_22_profiles_without_pii(monkeypatch):
         }
     monkeypatch.setattr(module, "batch_probe", fake_probe)
     report = module.run_inventory(session=Mock())
-    assert report["registered_profile_count"] == 22
-    assert report["probed_source_count"] == 22
+    assert report["registered_profile_count"] == 23
+    assert report["probed_source_count"] == 23
     assert report["production_database_writes"] == 0
     assert report["complete_source_inventory"] is False
     assert report["archival_allowed"] is False
@@ -75,7 +75,7 @@ def test_readiness_is_not_conflated_with_production_import(monkeypatch):
     assert stages["cdtrf.ru"]["next_required_action"] == "verify_detail_identity_cadastral_price_and_status"
     assert all(x["production_ingestion_enabled_by_inventory"] is False for x in report["sources"])
     assert "PRIVATE DETAILS" not in str(report)
-    assert sum(report["source_status_counts"].values()) == 22
+    assert sum(report["source_status_counts"].values()) == 23
 
 
 def test_dynamic_gate_state_is_not_counted_as_a_provider_probe(monkeypatch):

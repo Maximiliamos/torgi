@@ -58,6 +58,7 @@ _SOURCE_PROBE_URLS = {
     "utpl.ru": "https://bankrupt.utpl.ru/public/purchases-all/",
     "vertrades.ru": "https://arest.vertrades.ru/bidding",
     "zakazrf.ru": "https://bankrot.zakazrf.ru/public/purchases-all/",
+    "akosta.info": "https://www.akosta.info/akosta/lots.xhtml",
 }
 
 

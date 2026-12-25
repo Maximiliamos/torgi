@@ -47,6 +47,7 @@ _SOURCE_DISPLAY_RU = {
     "nistp.ru": "НИСТП",
     "sberbank-ast.ru": "Сбербанк-АСТ",
     "vertrades.ru": "Vertrades",
+    "akosta.info": "А-КОСТА",
 }
 
 

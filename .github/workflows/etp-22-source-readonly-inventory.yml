@@ -1,4 +1,4 @@
-name: ETP 22-source read-only inventory
+name: ETP 23-source read-only inventory
 on:
   workflow_dispatch:
   workflow_run:
@@ -55,7 +55,7 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'etp-22-source-readonly-inventory.json'
           $report | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $dest -Encoding utf8
           Write-Output ('ETP readiness: probed {0} of {1}; none certified for ingestion' -f $report.probed_source_count, $report.registered_profile_count)
-      - name: Retain sanitized 22-source evidence for readiness review
+      - name: Retain sanitized 23-source evidence for readiness review
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

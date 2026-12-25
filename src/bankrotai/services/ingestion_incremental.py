@@ -190,6 +190,8 @@ def apply_page_metadata(result: Any, metadata: dict[str, Any], next_cursor: str 
             result.source_scope = metadata["source_scope"]
     if result.source_system in {"zakazrf.ru", "utender.ru"} and metadata.get("source_scope") == "fogsoft_acceptance_v1":
         result.source_scope = "fogsoft_acceptance_v1"
+    if result.source_system == "akosta.info" and metadata.get("source_scope") == "akosta_acceptance_v1":
+        result.source_scope = "akosta_acceptance_v1"
     if result.source_system == "alfalot.ru" and metadata.get("source_scope") == "alfalot_gd_sale_v1":
         result.source_scope = "alfalot_gd_sale_v1"
     result.detail_attempts += int(metadata.get("detail_attempts") or 0)

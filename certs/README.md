@@ -44,3 +44,7 @@ Before inclusion, `openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt`
 validated the intermediate in the existing production container. Loading it
 alongside the existing root bundle gave HTTP 200 from `/lots` with hostname
 verification and CERT_REQUIRED. No new root or disabled verification is used.
+
+## Missing GlobalSign intermediate on www.akosta.info
+
+Verified Windows chain identifies GlobalSign GCC R3 DV TLS CA 2020, issued by the existing GlobalSign Root CA R3. Official certificate: https://secure.globalsign.com/cacert/gsgccr3dvtlsca2020.crt (DER SHA-256 `762538439509c411c437d3c567563e1378671281fc4a1464add031870843676e`, expires 2029-03-18). The existing Debian CA bundle verified the intermediate; a temporary combined bundle returned HTTP 200 on the named public listing and 404 for robots.txt with full TLS and hostname validation. No new root or disabled validation.

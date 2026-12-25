@@ -1,4 +1,4 @@
-"""Evidence-backed lifecycle stages for the 22-source ETP inventory.
+"""Evidence-backed lifecycle stages for the 23-source ETP inventory.
 
 A source being configured or having a registered connector is not, by itself,
 proof that its catalogue, detail parser, canary or production acceptance works.
@@ -224,7 +224,7 @@ def build_source_readiness(
         checked_at = None
     else:
         stage = None
-        reason = "Источник отсутствует в реестре 22 ETP-профилей."
+        reason = "Источник отсутствует в реестре ETP-профилей."
         checked_at = None
 
     next_action = NEXT.get(stage or "")

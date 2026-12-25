@@ -882,6 +882,7 @@ class SberbankAstConnector(HtmlEtpConnector):
 def build_source_overrides(
     profiles: tuple[EtpSourceProfile, ...],
 ) -> dict[str, type[AuctionConnector]]:
+    from bankrotai.connectors.etp_sources.akosta import AkostaConnector
     from bankrotai.connectors.etp_sources.arbbitlot import ArbbitlotConnector
     from bankrotai.connectors.etp_sources.alfalot import AlfalotConnector
     from bankrotai.connectors.etp_sources.ausib import AusibConnector
@@ -892,6 +893,7 @@ def build_source_overrides(
 
     by_id = _profile_map(profiles)
 
+    AkostaConnector.profile = by_id["akosta.info"]
     CenterRConnector.profile = by_id["centerr.ru"]
     AusibConnector.profile = by_id["ausib.ru"]
     UtplConnector.profile = by_id["utpl.ru"]
@@ -912,6 +914,7 @@ def build_source_overrides(
     IntegratedAlfalotConnector.profile = by_id["alfalot.ru"]
 
     return {
+        "akosta.info": AkostaConnector,
         "ausib.ru": AusibConnector,
         "electro-torgi.ru": ElectroTorgiConnector,
         "alfalot.ru": IntegratedAlfalotConnector,

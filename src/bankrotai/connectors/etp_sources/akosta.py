@@ -1,0 +1,451 @@
+"""A-KOSTA public JSF catalogue and exact card parser.
+
+Only the anonymous, selected application-reception catalogue is walked.
+A native card and its linked notice are required for auction timing.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+from xml.etree import ElementTree as ET
+from zoneinfo import ZoneInfo
+
+from bs4 import BeautifulSoup
+import requests
+
+from bankrotai.connectors.base import ConnectorHealth, ConnectorPage
+from bankrotai.connectors.etp_sources.common import EtpSearchFilters, HtmlEtpConnector, SourceAccessError, SourceSchemaError
+from bankrotai.connectors.etp_sources.asset_classification import classify_etp_category
+from bankrotai.domain import NormalizedLot
+from bankrotai.connectors.etp_sources.status_normalization import _status
+
+SOURCE = "akosta.info"
+HOST = "www.akosta.info"
+LISTING = f"https://{HOST}/akosta/lots.xhtml"
+CARD = f"https://{HOST}/akosta/lotCard.xhtml"
+SCOPE = "akosta_acceptance_v1"
+PAGE_SIZE = 50
+GAP_SECONDS = 3.0
+TABLE = "formMain:lotListTable"
+ACTIVE = "идет прием заявок"
+_CLOCK = re.compile(r"\b\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}(?::\d{2})?\b")
+_NOTICE = re.compile(r"\d{1,9}-[А-ЯЁ]{3,5}")
+_CAD = re.compile(r"(?<!\d)\d{2}:\d{1,3}:\d{5,9}:\d{1,9}(?!\d)")
+_TOKEN = re.compile(r"[0-9A-Fa-f]{24,128}")
+_LOCK = threading.RLock()
+_last_request = 0.0
+
+
+def fail(reason: str):
+    raise SourceSchemaError(f"{SOURCE}: {reason}")
+
+
+def norm(text: str) -> str:
+    return " ".join(text.casefold().replace("ё", "е").split())
+
+
+def txt(node) -> str:
+    return " ".join(node.get_text(" ", strip=True).split())
+
+
+def clock(value: str) -> datetime:
+    value = " ".join(value.split())
+    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M"):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            pass
+    fail("invalid source date")
+
+
+def clocks(value: str) -> list[datetime]:
+    return [clock(x) for x in _CLOCK.findall(value)]
+
+
+def money(value: str) -> float | None:
+    m = re.search(r"(\d[\d\s]*[.,]\d{2})\s*руб", value, re.I)
+    return float(re.sub(r"\s+", "", m[1]).replace(",", ".")) if m else None
+
+
+def source_url(value: str, expected: str) -> str:
+    p = urlsplit(value)
+    if p.scheme != "https" or p.hostname != HOST or p.username or p.password or p.port not in (443, None) or p.fragment:
+        raise SourceAccessError(f"{SOURCE}: unsafe public navigation")
+    if ";" in p.path and not re.fullmatch(re.escape(expected)+r";jsessionid=[A-Za-z0-9._-]+",p.path):
+        fail("unrecognized session path suffix")
+    if p.path.split(";")[0] != expected:
+        raise SourceAccessError(f"{SOURCE}: unexpected public navigation")
+    if expected in ("/akosta/lotCard.xhtml", "/akosta/auctionCard.xhtml"):
+        q = parse_qs(p.query, strict_parsing=True)
+        if set(q) != {"parm"} or len(q["parm"]) != 1 or not _TOKEN.fullmatch(q["parm"][0]):
+            fail("invalid public card identity")
+        return f"https://{HOST}{expected}?{urlencode({'parm':q['parm'][0]})}"
+    if p.query:
+        fail("unexpected catalogue parameters")
+    return f"https://{HOST}{expected}"
+
+
+@dataclass(frozen=True)
+class Row:
+    notice: str
+    number: int
+    title: str
+    kind: str
+    start: datetime | None
+    auction: datetime | None
+    price: float | None
+    link: str
+
+    @property
+    def key(self):
+        return self.notice, self.number
+
+
+def rows_from(nodes, *, first: int, total: int) -> list[Row]:
+    result = []
+    for row in nodes:
+        cells = row.find_all("td", recursive=False)
+        if len(cells) != 10 or row.get("data-ri") != str(first + len(result)):
+            fail("catalogue row index or schema mismatch")
+        t = [txt(x) for x in cells]
+        if not _NOTICE.fullmatch(t[0]) or not t[3].isdigit() or int(t[3]) < 1 or norm(t[8]) != ACTIVE:
+            fail("catalogue row identity/status differs from selected filter")
+        link = cells[4].select_one("a[id$=':lotOpenCardLink']")
+        if not link or link.get("id") != f"{TABLE}:{first+len(result)}:lotOpenCardLink":
+            fail("exact row detail link unavailable")
+        result.append(Row(t[0], int(t[3]), t[4], t[2], clock(t[5]) if t[5] else None,
+                          clock(t[6]) if t[6] else None, money(t[7]), link["id"]))
+    if len(result) != min(PAGE_SIZE, max(0, total-first)) or len({r.key for r in result}) != len(result):
+        fail("catalogue count or duplicate identity")
+    return result
+
+
+def filtered_catalogue(doc):
+    f = doc.select_one("form#formMain")
+    if not f:
+        fail("catalogue form absent")
+    selected = [norm(txt(x)) for x in f.select("[id$='stateTable_data'] > tr") if x.select_one("input[checked]")]
+    if selected != [ACTIVE]:
+        fail("application-reception filter not proven")
+    table = f.select_one(f"[id='{TABLE}']")
+    if table is None:
+        fail("catalogue table absent")
+    current = table.select_one(".ui-paginator-current")
+    if current is None:
+        fail("native paginator absent")
+    m = re.fullmatch(r"\(Отображается\s+(\d+)\s*-\s*(\d+)\s+из\s+(\d+),\s*Страница:\s*(\d+)/(\d+)\)", txt(current))
+    if not m:
+        fail("unrecognized native total")
+    first,end,total,page,pages = map(int,m.groups())
+    if page != 1 or pages != max(1,(total+PAGE_SIZE-1)//PAGE_SIZE) or first != (1 if total else 0) or end != min(total,PAGE_SIZE):
+        fail("native initial page disagrees with total")
+    body = table.select_one(f"tbody[id='{TABLE}_data']")
+    if body is None:
+        fail("native catalogue body absent")
+    if total == 0:
+        if not body.select_one("tr.ui-datatable-empty-message"):
+            fail("zero result is not explicitly proven")
+        return f,total,[]
+    return f,total,rows_from(body.find_all("tr",recursive=False), first=0,total=total)
+
+
+def field(doc, label: str, *, required=False) -> str:
+    labels = [x for x in doc.select(".form-item > label") if norm(txt(x)).rstrip(":")==norm(label).rstrip(":")]
+    if len(labels) != 1:
+        if required or labels:
+            fail("missing or ambiguous labeled detail field")
+        return ""
+    # No scripts or unrelated blocks enter the normalized record.
+    parent = BeautifulSoup(str(labels[0].parent),"html.parser")
+    for x in parent.select("label,script,style"): x.decompose()
+    return txt(parent)
+
+
+def kind(value: str) -> str:
+    value = norm(value)
+    if "публичного предложения" in value: return "public_offer"
+    if "аукцион" in value: return "auction"
+    if "конкурс" in value: return "competition"
+    fail("unknown sale form")
+
+
+def parse_periods(doc) -> list[dict]:
+    required = ["дата начала действия периода","дата окончания действия периода","стоимость","сумма задатка","дата окончания приема задатка"]
+    tables = [t for t in doc.find_all("table") if [norm(txt(x)) for x in t.select(":scope > thead > tr > th")] == required]
+    if len(tables) != 1:
+        fail("public-offer price schedule absent or ambiguous")
+    t=tables[0]
+    periods=[]
+    for r in t.select(":scope > tbody > tr"):
+        cols=[txt(x) for x in r.find_all("td",recursive=False)]
+        if len(cols)!=5: fail("malformed public-offer period")
+        b,e,p,dep,dd=clock(cols[0]),clock(cols[1]),money(cols[2]),money(cols[3]),clock(cols[4])
+        if b>=e or dd<b or dd>e or p is None or dep is None or (periods and b<datetime.fromisoformat(periods[-1]["ends_at"])):
+            fail("invalid or overlapping public-offer period")
+        periods.append({"starts_at":b.isoformat(),"ends_at":e.isoformat(),"price":p,"deposit_amount":dep,"deposit_deadline":dd.isoformat()})
+    if not periods: fail("empty public-offer schedule")
+    return periods
+
+
+def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id: str | None=None):
+    url=source_url(url,"/akosta/lotCard.xhtml")
+    token=parse_qs(urlsplit(url).query)["parm"][0]
+    h=doc.select_one(".header-block-title")
+    m=re.fullmatch(r"Лот №\s*(\d+)\s*\(извещение №\s*(\d+-[А-ЯЁ]{3,5})\)",txt(h)) if h else None
+    if not m: fail("native individual lot header missing")
+    number,notice=int(m[1]),m[2]
+    ident=f"{SOURCE}:{notice}:{number}:{token}"
+    if external_id and ident!=external_id: fail("native detail identity mismatch")
+    if expected and expected.key!=(notice,number): fail("listing and detail identity mismatch")
+    header=notice_doc.select_one(".header-block-title")
+    if not header or not re.match(r"Извещение №\s*"+re.escape(notice)+r"(?:\s|$)",txt(header)):
+        fail("linked notice identity mismatch")
+    title=field(doc,f"Лот № {number}",required=True)
+    description=field(doc,"Предмет торгов (полностью)",required=True)
+    classifier=field(doc,"Классификатор товара, работ, услуг",required=True)
+    category=classify_etp_category(classifier)
+    inferred=classify_etp_category(title+" "+description)
+    if category=="other": category=inferred
+    elif inferred not in ("other",category) and not ({category,inferred}<={"real_estate","land","parking"}):
+        fail("asset classifier contradicts exact lot description")
+    form=kind(field(doc,"Вид торгов",required=True))
+    if expected and kind(expected.kind)!=form: fail("listing sale form mismatch")
+    if kind(field(notice_doc,"Вид торгов",required=True))!=form: fail("notice sale form mismatch")
+    start,end=None,None
+    dates=clocks(field(notice_doc,"Период приема заявок"))
+    if len(dates)==2 and dates[0]<=dates[1]: start,end=dates
+    elif dates: fail("ambiguous application period")
+    auction=None
+    if form=="auction":
+        dates=clocks(field(notice_doc,"Дата и время начала аукциона",required=True))
+        if len(dates)!=1 or start is None or end is None or dates[0]<end: fail("invalid auction timing")
+        auction=dates[0]
+    if expected and expected.start and start and expected.start!=start: fail("catalogue start contradicts notice")
+    if expected and form=="auction" and expected.auction and expected.auction!=auction: fail("catalogue auction contradicts notice")
+    periods=parse_periods(doc) if form=="public_offer" else None
+    if periods and start and datetime.fromisoformat(periods[0]["starts_at"])<start: fail("period before application window")
+    if periods and end and datetime.fromisoformat(periods[-1]["ends_at"])>end: fail("period after application window")
+    region=field(doc,"Место нахождения имущества, поставки товаров и услуг") or None
+    cad=list(dict.fromkeys(_CAD.findall(title+" "+description)))
+    amount=money(field(doc,"Начальная стоимость",required=True))
+    if amount is None: fail("initial price unavailable")
+    address=None
+    maddr=re.search(r"\bадрес\s*:\s*([^;\n]+)",description,re.I)
+    if maddr: address=maddr[1][:500]
+    area=None
+    ma=re.search(r"площад[ьюи]*\s*[:=]?\s*(\d[\d ]*(?:[.,]\d+)?)\s*(?:кв\.?\s*м|м²)",description,re.I)
+    if ma: area=float(ma[1].replace(" ","").replace(",","."))
+    status=norm(txt(h.parent))
+    active=ACTIVE in status
+    if expected and not active: fail("listing/detail acceptance status changed")
+    current=None
+    next_price=next_at=None
+    if periods:
+        now=datetime.now(ZoneInfo("Europe/Moscow")).replace(tzinfo=None)
+        for period in periods:
+            if datetime.fromisoformat(period["starts_at"])<=now<datetime.fromisoformat(period["ends_at"]):
+                current=period["price"];break
+        upcoming=next((x for x in periods if datetime.fromisoformat(x["starts_at"])>now),None)
+        if upcoming: next_price,next_at=upcoming["price"],datetime.fromisoformat(upcoming["starts_at"])
+    else: current=amount
+    return NormalizedLot(external_id=ident,source="akosta",source_system=SOURCE,title=title[:500],
+        description=description[:5000],category=category,region_slug=None,region_name=region,
+        address=address,cadastral_number=cad[0] if len(cad)==1 else None,vin=None,area=area,
+        start_price=amount,current_price=current,auction_status="active" if active else _status(status),
+        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"public_offer_schedule":periods},
+        platform_name="А-КОСТА",platform_code="akosta",procedure_number=notice,notice_number=notice,
+        application_start_at=start,application_deadline=end,auction_at=auction,auction_type=form,
+        auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=money(field(doc,"Сумма задатка")),
+        deposit_deadline=(clocks(field(notice_doc,"Дата и время окончания приема задатка")) or [None])[0],
+        auction_step_amount=money(field(doc,"Шаг аукциона")))
+
+
+def form_data(form, selected: str | None=None):
+    d={}
+    for el in form.select("input[name],select[name],textarea[name]"):
+        if el.has_attr("disabled"): continue
+        name=el["name"];t=el.get("type","").lower()
+        if t in {"submit","button","file","reset","image"}:continue
+        if t in {"checkbox","radio"} and not el.has_attr("checked") and name!=selected:continue
+        if el.name=="select":
+            option=el.select_one("option[selected]") or el.select_one("option")
+            d[name]=option.get("value",txt(option)) if option else ""
+        elif el.name=="textarea":d[name]=el.get_text()
+        else:d[name]=el.get("value","on" if t in {"checkbox","radio"} else "")
+    if not d.get("javax.faces.ViewState"): fail("fresh JSF view state missing")
+    return d
+
+
+class AkostaConnector(HtmlEtpConnector):
+    safe_for_reconciliation=False
+    capabilities=frozenset({"search","fetch_lot","healthcheck"})
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._robots=None
+        self._form=None
+        self._total=None
+        self._next=1
+        self._seen=set()
+        self._notices={}
+
+    def _request_public(self, method, url, *, data=None, ajax=False, referer=None, allow_status=()):
+        global _last_request
+        if self.profile.blocked_reason: raise SourceAccessError(self.profile.blocked_reason)
+        # JSF form actions may contain only a fresh server-issued session suffix;
+        # never persist such URLs or form tokens. All requests stay on this host.
+        p=urlsplit(url)
+        path=p.path.split(";")[0]
+        if path not in {"/robots.txt","/akosta/lots.xhtml","/akosta/lotCard.xhtml","/akosta/auctionCard.xhtml"}: fail("unexpected request path")
+        source_url(url,path)
+        with _LOCK:
+            if self._robots is not None and path!="/robots.txt" and not self._robots.can_fetch("BankrotAI",url):raise SourceAccessError(f"{SOURCE}: robots.txt denied public path")
+            time.sleep(max(0,GAP_SECONDS-(time.monotonic()-_last_request)))
+            headers={"User-Agent":"BankrotAI/1.0 (+https://github.com/Maximiliamos/torgi; public read-only connector)"}
+            if referer: headers["Referer"]=referer
+            if ajax:headers.update({"Faces-Request":"partial/ajax","X-Requested-With":"XMLHttpRequest"})
+            try:
+                response=self.session.request(method,url,data=data,headers=headers,timeout=self.timeout,allow_redirects=False)
+            finally: _last_request=time.monotonic()
+            if response.status_code not in allow_status:
+                self._check_response(response)
+            if len(response.content)>2_000_000: fail("public document exceeds size bound")
+            return response
+
+    def _policy(self):
+        if self._robots is not None:return
+        url=f"https://{HOST}/robots.txt"
+        r=self._request_public("get",url,allow_status=(404,))
+        parser=RobotFileParser(url)
+        if r.status_code==404: parser.parse(["User-agent: *","Disallow:"])
+        elif r.headers.get("content-type","").lower().startswith("text/plain"):
+            parser.parse(r.text.splitlines())
+        else: raise SourceAccessError(f"{SOURCE}: robots.txt unverified")
+        if (parser.crawl_delay("BankrotAI") or 0)>GAP_SECONDS or parser.request_rate("BankrotAI") is not None:
+            raise SourceAccessError(f"{SOURCE}: robots.txt requests stricter pacing")
+        self._robots=parser
+
+    def _get(self,url):
+        self._policy()
+        return BeautifulSoup(self._request_public("get",url).content,"html.parser")
+
+    def _post(self,form,referer,data,*,ajax):
+        self._policy()
+        action=urljoin(referer,form.get("action",""))
+        # Card form targets URL without parm but linked form ViewState is fresh.
+        p=urlsplit(action)
+        if p.path.split(";")[0]=="/akosta/lotCard.xhtml" and not p.query:
+            action=action+"?"+urlsplit(referer).query
+        response=self._request_public("post",action,data=data,ajax=ajax,referer=referer,allow_status=(302,303) if not ajax else ())
+        if ajax:
+            try: root=ET.fromstring(response.content)
+            except ET.ParseError:fail("invalid native AJAX response")
+            if root.tag!="partial-response" or root.find(".//error") is not None:fail("native AJAX error")
+            return root
+        return response
+
+    def _ajax_redirect(self,root,expected):
+        red=root.find(".//redirect")
+        if red is None or root.find(".//update") is not None:fail("expected native redirect absent")
+        return source_url(urljoin(LISTING,red.attrib.get("url","")),expected)
+
+    def _initial(self):
+        doc=self._get(LISTING)
+        f=doc.select_one("form#formMain")
+        if f is None: fail("initial catalogue form absent")
+        states=[x for x in f.select("[id$='stateTable_data'] > tr") if norm(txt(x))==ACTIVE]
+        if len(states)!=1 or not states[0].select_one("input[name]"): fail("native acceptance selector absent")
+        # Set exactly one status; do not carry any previously selected status.
+        for el in f.select("[id$='stateTable_data'] input, [id$='stateTable'] > div input"):
+            el.attrs.pop("checked",None)
+        checkbox=states[0].select_one("input[name]")["name"]
+        button=f.select_one("button[id$='cbLotFilterFindId']")
+        if button is None:fail("native filter button absent")
+        btn=button["id"]; d=form_data(f,checkbox)
+        d.update({"javax.faces.partial.ajax":"true","javax.faces.source":btn,"javax.faces.partial.execute":"@all","javax.faces.partial.render":"formMain",btn:btn})
+        root=self._post(f,LISTING,d,ajax=True)
+        self._form,self._total,rows=filtered_catalogue(self._get(self._ajax_redirect(root,"/akosta/lots.xhtml")))
+        return rows
+
+    def _page(self,page):
+        if page!=self._next: fail("nonsequential catalogue request cannot prove coverage")
+        if page==1:
+            self._seen.clear(); self._notices.clear()
+            return self._initial()
+        d=form_data(self._form)
+        d.update({"javax.faces.partial.ajax":"true","javax.faces.source":TABLE,"javax.faces.partial.execute":TABLE,"javax.faces.partial.render":TABLE,TABLE:TABLE,
+            TABLE+"_pagination":"true",TABLE+"_first":str((page-1)*PAGE_SIZE),TABLE+"_rows":str(PAGE_SIZE),TABLE+"_skipChildren":"true",TABLE+"_encodeFeature":"true"})
+        root=self._post(self._form,LISTING,d,ajax=True)
+        updates={x.get("id"):x.text for x in root.iter("update")}
+        if TABLE not in updates or root.find(".//redirect") is not None:fail("native page update absent")
+        state=[v for k,v in updates.items() if k and "javax.faces.ViewState" in k]
+        if len(state)!=1 or not state[0]:fail("fresh pagination view state absent")
+        self._form.select_one('input[name="javax.faces.ViewState"]')["value"]=state[0]
+        args=[x.text for x in root.iter("extension") if x.get("ln")=="primefaces" and x.get("type")=="args"]
+        if len(args)!=1 or json.loads(args[0]).get("totalRecords")!=self._total:fail("catalogue total changed during traversal")
+        body=BeautifulSoup(updates[TABLE],"html.parser")
+        return rows_from(body.select("tr"),first=(page-1)*PAGE_SIZE,total=self._total)
+
+    def _notice(self,doc,url):
+        f=doc.select_one("form#formMain")
+        links=[a for lab in doc.select(".form-item > label") if norm(txt(lab)).startswith("торги №") for a in lab.parent.select("a[onclick]")]
+        if f is None or len(links)!=1:fail("native linked notice unavailable")
+        m=re.fullmatch(r"mojarra\.jsfcljs\(document\.getElementById\('formMain'\),\{'(formMain:j_idt\d+)':'\1'\},''\);return false;?",links[0]["onclick"])
+        if not m:fail("unrecognized public notice action")
+        d=form_data(f);d[m[1]]=m[1]
+        r=self._post(f,url,d,ajax=False)
+        if r.status_code not in {302,303}:fail("notice redirect absent")
+        notice=source_url(urljoin(url,r.headers.get("Location","")),"/akosta/auctionCard.xhtml")
+        return self._get(notice)
+
+    def _detail(self,url,expected=None,external_id=None):
+        doc=self._get(url)
+        header=doc.select_one(".header-block-title")
+        match=re.fullmatch(r"Лот №\s*(\d+)\s*\(извещение №\s*(\d+-[А-ЯЁ]{3,5})\)",txt(header)) if header else None
+        if not match or (expected and expected.key!=(match[2],int(match[1]))):fail("card identity changed before notice lookup")
+        notice=self._notices.get(match[2])
+        if notice is None:
+            notice=self._notice(doc,url)
+            self._notices[match[2]]=notice
+        return parse_lot(doc,notice,url,expected,external_id)
+
+    def _read_page(self,page):
+        rows=self._page(page)
+        if self._seen.intersection(r.key for r in rows):fail("duplicate native lot across catalogue pages")
+        lots=[]
+        for row in rows:
+            d=form_data(self._form); d.update({"javax.faces.partial.ajax":"true","javax.faces.source":row.link,"javax.faces.partial.execute":row.link,row.link:row.link})
+            root=self._post(self._form,LISTING,d,ajax=True)
+            url=self._ajax_redirect(root,"/akosta/lotCard.xhtml")
+            lots.append(self._detail(url,row))
+        self._seen.update(r.key for r in rows)
+        terminal=page*PAGE_SIZE>=self._total
+        if terminal and len(self._seen)!=self._total:fail("unique catalogue identities do not reconcile with native total")
+        self._next=page+1
+        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(rows),"items_on_page":len(lots),"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
+
+    async def search(self,filters,cursor=None):
+        f=filters if isinstance(filters,EtpSearchFilters) else EtpSearchFilters(**(filters or {}))
+        if f.query or f.page_size not in (None,PAGE_SIZE):fail("unsupported catalogue filter")
+        return await asyncio.to_thread(self._read_page,int(cursor or f.page))
+
+    def _fetch(self,external_id):
+        m=re.fullmatch(r"akosta\.info:(\d+-[А-ЯЁ]{3,5}):(\d+):([0-9A-Fa-f]{24,128})",external_id)
+        if not m:fail("invalid exact Akosta lot ID")
+        return self._detail(CARD+"?"+urlencode({"parm":m[3]}),external_id=external_id)
+
+    async def fetch_lot(self,external_id):
+        return await asyncio.to_thread(self._fetch,external_id)
+
+    async def healthcheck(self):
+        try:
+            other=type(self)()
+            rows=await asyncio.to_thread(other._initial)
+            return ConnectorHealth("ok","Selected public catalogue verified; full pass not implied",{"source":SOURCE,"first_page":len(rows),"total":other._total})
+        except Exception as exc:return ConnectorHealth("degraded",str(exc),{"source":SOURCE})

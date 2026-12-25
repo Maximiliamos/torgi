@@ -52,8 +52,8 @@ MULTI = """
 
 
 def test_all_twenty_distinct_first_party_etps_have_canonical_url_and_plan():
-    assert len(PROFILES) == 22
-    assert len(PROFILE_BY_ID) == 22
+    assert len(PROFILES) == 23
+    assert len(PROFILE_BY_ID) == 23
     for profile in PROFILES:
         assert urlsplit(profile.catalogue_url).scheme == "https"
         assert urlsplit(profile.catalogue_url).hostname
@@ -191,7 +191,7 @@ def test_joint_probe_never_changes_database_or_proves_full_inventory(monkeypatch
         session=session, ids=("m-ets.ru", "etpu.ru", "nistp.ru", "ausib.ru"),
         delay_seconds=0.5,
     )
-    assert report["expected_source_count"] == 22
+    assert report["expected_source_count"] == 23
     assert report["queried_source_count"] == 4
     assert report["source_completeness_proven"] is False
     assert report["can_reconcile_missing_or_archive"] is False

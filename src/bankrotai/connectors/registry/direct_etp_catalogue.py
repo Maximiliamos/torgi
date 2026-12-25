@@ -99,6 +99,8 @@ PROFILES: tuple[EtpProfile, ...] = (
                "Public catalogue route not yet established"),
     EtpProfile("rus-on.ru", "RUSSIA OnLine", "https://rus-on.ru/bankrot/trade_list.php", "trade_rows",
                "Public bankruptcy trade register"),
+    EtpProfile("akosta.info", "А-КОСТА", "https://www.akosta.info/akosta/lots.xhtml", "research",
+               "Use the dedicated public JSF acceptance catalogue connector"),
     EtpProfile("electro-torgi.ru", "Electro-torgi", "https://bankrotstvo.electro-torgi.ru/", "research",
                "Confirm current public trade list route"),
     EtpProfile("zakazrf.ru", "ЗаказРФ (банкротство)", "https://bankrot.zakazrf.ru/public/purchases-all/", "table_lots",

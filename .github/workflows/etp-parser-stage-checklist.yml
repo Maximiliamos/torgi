@@ -61,7 +61,7 @@ jobs:
           }
           Write-Output 'Home exact-SHA worker: full selected catalogues with incremental M-ETS/CDTRF detail reuse; NISTP 2 verified details/page; Alfalot excluded'
 
-      - name: Diagnose all 22 ETP sources with exact failure stage
+      - name: Diagnose all 23 ETP sources with exact failure stage
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

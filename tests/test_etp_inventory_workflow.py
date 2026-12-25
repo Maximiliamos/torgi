@@ -29,6 +29,6 @@ def test_survey_report_is_preserved_without_raw_html_or_database_writes():
     assert "probed_source_count -ne 22" in YAML
     assert "production_database_writes -ne 0" in YAML
     assert "map_publication -ne $false" in YAML
-    assert "Retain sanitized 22-source evidence for readiness review" in YAML
+    assert "Retain sanitized 23-source evidence for readiness review" in YAML
     assert "actions/upload-artifact@" in YAML
     assert "retention-days: 30" in YAML

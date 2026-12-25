@@ -42,9 +42,9 @@ def test_reliability_inventory_contains_all_22_profiles_without_run_history(monk
     discovered = [item for item in result["items"] if item["discovered"]]
     discovered_ids = {item["canonical_id"] for item in discovered}
 
-    assert len(PROFILES) == 22
-    assert result["inventory_total"] == 22
-    assert len(discovered) == 22
+    assert len(PROFILES) == 23
+    assert result["inventory_total"] == 23
+    assert len(discovered) == 23
     assert discovered_ids == {profile.source_id for profile in PROFILES}
     assert len({item["canonical_id"] for item in result["items"]}) == len(result["items"])
     assert all(item["readiness_stage"] == "discovered" for item in discovered)

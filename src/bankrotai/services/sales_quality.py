@@ -295,7 +295,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
                       "run_at": attempt.created_at if attempt else None,
                       "trigger": attempt.trigger_type if attempt else None,
                       "complete": complete, "catalogue_scanned": catalogue_scanned(record),
-                      "acceptance_catalogue_complete": bool(record and record.source_scope == "fogsoft_acceptance_v1"
+                      "acceptance_catalogue_complete": bool(record and record.source_scope in {"fogsoft_acceptance_v1", "akosta_acceptance_v1"}
                           and record.walk_complete is True and catalogue_scanned(record)),
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,

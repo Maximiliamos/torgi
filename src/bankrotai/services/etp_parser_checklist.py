@@ -119,11 +119,11 @@ def _definitions() -> list[tuple[str, str, Any]]:
     profiles: list[tuple[str, str, EtpSourceProfile | None]] = [
         (p.source_id, p.listing_url, p) for p in DIRECT_PROFILES
     ]
-    # The 22-source inventory includes Lot-online as an existing first-party
+    # The 23-source inventory includes Lot-online as an existing first-party
     # production connector; it is deliberately not scraped by the direct ETP registry.
     profiles.append(("lot-online.ru", "https://lot-online.ru/", None))
-    if len(profiles) != 22 or len({p[0] for p in profiles}) != 22:
-        raise RuntimeError("unexpected_22_source_registry")
+    if len(profiles) != 23 or len({p[0] for p in profiles}) != 23:
+        raise RuntimeError("unexpected_23_source_registry")
     return profiles
 
 
@@ -639,7 +639,7 @@ async def diagnose_all(sources: tuple[str, ...], *, max_pages: int = 2,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--all", action="store_true", help="legacy 22-source ETP checklist")
+    selection.add_argument("--all", action="store_true", help="23-source ETP checklist")
     selection.add_argument("--registered", action="store_true", help="all registered parser IDs in order")
     selection.add_argument("--list-registered", action="store_true", help="inventory only; no requests")
     selection.add_argument("--source", choices=tuple(sorted(set(source_ids()) | set(registered_source_ids()))))
