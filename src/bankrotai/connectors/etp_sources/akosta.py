@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree as ET
@@ -43,7 +44,7 @@ _LOCK = threading.RLock()
 _last_request = 0.0
 
 
-def fail(reason: str):
+def fail(reason: str) -> NoReturn:
     raise SourceSchemaError(f"{SOURCE}: {reason}")
 
 
@@ -109,7 +110,7 @@ class Row:
 
 
 def rows_from(nodes, *, first: int, total: int) -> list[Row]:
-    result = []
+    result: list[Row] = []
     for row in nodes:
         cells = row.find_all("td", recursive=False)
         if len(cells) != 10 or row.get("data-ri") != str(first + len(result)):
@@ -176,13 +177,13 @@ def kind(value: str) -> str:
     fail("unknown sale form")
 
 
-def parse_periods(doc) -> list[dict]:
+def parse_periods(doc) -> list[dict[str, Any]]:
     required = ["дата начала действия периода","дата окончания действия периода","стоимость","сумма задатка","дата окончания приема задатка"]
     tables = [t for t in doc.find_all("table") if [norm(txt(x)) for x in t.select(":scope > thead > tr > th")] == required]
     if len(tables) != 1:
         fail("public-offer price schedule absent or ambiguous")
     t=tables[0]
-    periods=[]
+    periods: list[dict[str, Any]]=[]
     for r in t.select(":scope > tbody > tr"):
         cols=[txt(x) for x in r.find_all("td",recursive=False)]
         if len(cols)!=5: fail("malformed public-offer period")
@@ -262,7 +263,9 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
     if expected and not active: fail("listing/detail acceptance status changed")
     current=None
     current_deposit=money(field(doc,"Сумма задатка"))
-    deposit_deadline=(clocks(field(notice_doc,"Дата и время окончания приема задатка")) or [None])[0]
+    deposit_clocks=clocks(field(notice_doc,"Дата и время окончания приема задатка"))
+    if len(deposit_clocks)>1:fail("ambiguous deposit deadline")
+    deposit_deadline=deposit_clocks[0] if deposit_clocks else None
     next_price=next_at=None
     if periods:
         now=datetime.now(ZoneInfo("Europe/Moscow")).replace(tzinfo=None)
@@ -308,14 +311,14 @@ class AkostaConnector(HtmlEtpConnector):
     capabilities=frozenset({"search","fetch_lot","healthcheck"})
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._robots=None
-        self._form=None
-        self._total=None
+        self._robots: RobotFileParser | None=None
+        self._form: Any=None
+        self._total=0
         self._next=1
-        self._seen=set()
-        self._observed={}
-        self._overlap_notices=set()
-        self._notices={}
+        self._seen: set[tuple[str,int]]=set()
+        self._observed: dict[tuple[str,int],tuple[Any,...]]={}
+        self._overlap_notices: set[str]=set()
+        self._notices: dict[str,Any]={}
 
     def _request_public(self, method, url, *, data=None, ajax=False, referer=None, allow_status=()):
         global _last_request
@@ -349,7 +352,7 @@ class AkostaConnector(HtmlEtpConnector):
         elif r.headers.get("content-type","").lower().startswith("text/plain"):
             parser.parse(r.text.splitlines())
         else: raise SourceAccessError(f"{SOURCE}: robots.txt unverified")
-        if (parser.crawl_delay("BankrotAI") or 0)>GAP_SECONDS or parser.request_rate("BankrotAI") is not None:
+        if float(parser.crawl_delay("BankrotAI") or 0)>GAP_SECONDS or parser.request_rate("BankrotAI") is not None:
             raise SourceAccessError(f"{SOURCE}: robots.txt requests stricter pacing")
         self._robots=parser
 
@@ -504,7 +507,7 @@ class AkostaConnector(HtmlEtpConnector):
         # boundary. Reopen only affected notices by the exact public search
         # field and reconcile their unique identities. A repeated row is not
         # evidence of the missing row; a stable total alone is insufficient.
-        recovered=[]
+        recovered: list[Any]=[]
         if len(self._seen)==self._total:return recovered
         if not self._overlap_notices or len(self._overlap_notices)>50:
             fail("unexplained coverage gap in selected catalogue")
