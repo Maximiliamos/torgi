@@ -198,3 +198,29 @@ def test_multi_page_public_offer_schedule_reconciles_exact_rows(monkeypatch):
     assert doc.select_one('input[name="javax.faces.ViewState"]')["value"]=="next-test-state"
     for payload in (response(row(10,100)),response(row(9)),response(row(10),12)):
         with pytest.raises(SourceSchemaError):connector(payload)._period_schedule(soup(initial_doc),URL)
+
+
+def test_native_vehicle_classifier_overridden_only_by_exact_land_cadastre():
+    from dataclasses import replace
+    label="Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Автомобили"
+    row=replace(a.filtered_catalogue(soup(listing()))[2][0],title="Земельный участок")
+    doc=detail().replace("Земельные участки",label)
+    x=a.parse_lot(soup(doc),soup(notice()),URL,row)
+    assert x.category=="land" and x.raw_data["classification_correction"]
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc),soup(notice()),URL,replace(row,title="Автомобиль"))
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc.replace("34:02:110003:509","не указан")),soup(notice()),URL,row)
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc.replace("адрес:","автомобиль, адрес:")),soup(notice()),URL,row)
+
+
+def test_global_deposit_deadline_is_not_an_earlier_interval_deadline():
+    original=detail(True)
+    # The first period ends 26 Dec, but the platform repeats the final offer
+    # deposit cutoff 27 Jan in every row. Preserve this exact scope.
+    common=original.replace("41 137.00 Руб.</td><td>26.12.2026 13:00", "41 137.00 Руб.</td><td>27.01.2027 13:00")
+    lot=a.parse_lot(soup(common),soup(notice(True)),URL)
+    assert lot.raw_data["offer_deposit_deadline"]=="2027-01-27T13:00:00"
+    assert lot.public_offer_schedule[0]["deposit_deadline_scope"]=="offer"
+    assert lot.public_offer_schedule[0]["deposit_deadline"]=="2027-01-27T13:00:00"
+    if lot.current_price==411370:assert lot.deposit_deadline is None
+    wrong=common.replace("30 852.75 Руб.</td><td>27.01.2027 13:00","30 852.75 Руб.</td><td>26.01.2027 13:00")
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(wrong),soup(notice(True)),URL)

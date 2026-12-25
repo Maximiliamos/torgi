@@ -203,11 +203,27 @@ def parse_period_rows(rows, periods=None) -> list[dict[str, Any]]:
         cols=[txt(x) for x in r.find_all("td",recursive=False)]
         if len(cols)!=5: fail("malformed public-offer period")
         b,e,p,dep,dd=clock(cols[0]),clock(cols[1]),money(cols[2]),money(cols[3]),clock(cols[4])
-        if b>=e or dd<b or dd>e or p is None or dep is None or (periods and b<datetime.fromisoformat(periods[-1]["ends_at"])):
+        if b>=e or p is None or dep is None or (periods and b<datetime.fromisoformat(periods[-1]["ends_at"])):
             fail("invalid or overlapping public-offer period")
         periods.append({"starts_at":b.isoformat(),"ends_at":e.isoformat(),"price":p,"deposit_amount":dep,"deposit_deadline":dd.isoformat()})
     if not periods: fail("empty public-offer schedule")
     return periods
+
+
+def validate_period_deposit_scope(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Some native public offers repeat one final deposit cutoff on every row.
+
+    Never turn that global cutoff into a separate deadline for an earlier price
+    period. Accept only the exact common value equal to the final period end.
+    Any other outside-period value remains unproven.
+    """
+    if not periods:fail("empty public-offer schedule")
+    within=all(p["starts_at"]<=p["deposit_deadline"]<=p["ends_at"] for p in periods)
+    if within:return periods
+    final=periods[-1]["ends_at"]
+    if not all(p["deposit_deadline"]==final and p["starts_at"]<=final for p in periods):
+        fail("unproven price schedule deposit deadline scope")
+    return [{**p,"deposit_deadline_scope":"offer"} for p in periods]
 
 
 def parse_periods(doc) -> list[dict[str, Any]]:
@@ -227,7 +243,7 @@ def parse_periods(doc) -> list[dict[str, Any]]:
                 wrapper.select_one(".ui-paginator-page.ui-state-active") is not None)
             if not exact_count and not single_page:
                 fail("public-offer price schedule not exhausted")
-    return periods
+    return validate_period_deposit_scope(periods)
 
 
 def indexed_period_rows(rows, *, first: int, maximum: int, seen: set[str]):
@@ -240,6 +256,21 @@ def indexed_period_rows(rows, *, first: int, maximum: int, seen: set[str]):
             fail("price schedule row index or identity changed")
         seen.add(key)
     return rows
+
+
+def exact_land_overrides_vehicle_classifier(classifier: str, title: str, description: str, listing_title: str | None) -> bool:
+    """A native vehicle classifier can be wrong: require independent exact land evidence."""
+    from bankrotai.services.asset_category import explicit_nonproperty_category, primary_object_title
+    label="банкротство / материальные активы / средства транспортные / автомобили"
+    primary=norm(primary_object_title(title))
+    listed=norm(primary_object_title(listing_title)) if listing_title else primary
+    land=re.compile(r"^земельн\w*\s+участ(?:ок|ка)\b",re.I)
+    text=title+" "+description
+    return bool(norm(classifier)==label and land.search(primary) and land.search(listed)
+                and re.search(r"\bземельн\w*\s+участ(?:ок|ка)\b",description,re.I)
+                and classify_etp_category(title)==classify_etp_category(description)=="land"
+                and len(set(_CAD.findall(text)))==1 and not explicit_nonproperty_category(title)
+                and not re.search(r"\b(?:vin|автомобил\w*|транспортн\w*\s+средств\w*)\b",text,re.I))
 
 
 def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id: str | None=None, *, verified_periods: list[dict[str, Any]] | None=None):
@@ -260,9 +291,14 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
     classifier=field(doc,"Классификатор товара, работ, услуг",required=True)
     category=classify_etp_category(classifier)
     inferred=classify_etp_category(title+" "+description)
+    classification_correction=None
     if category=="other": category=inferred
     elif inferred not in ("other",category) and not ({category,inferred}<={"real_estate","land","parking"}):
-        fail("asset classifier contradicts exact lot description")
+        if category=="vehicle" and inferred=="land" and exact_land_overrides_vehicle_classifier(classifier,title,description,expected.title if expected else None):
+            category="land"
+            classification_correction="native_vehicle_label_contradicted_by_exact_land_and_cadastre"
+        else:
+            fail("asset classifier contradicts exact lot description")
     lot_form=field(doc,"Вид торгов",required=True)
     notice_form=field(notice_doc,"Вид торгов",required=True)
     form=kind(lot_form)
@@ -298,6 +334,11 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
     periods=(verified_periods if verified_periods is not None else parse_periods(doc)) if form=="public_offer" else None
     if periods and start and datetime.fromisoformat(periods[0]["starts_at"])<start: fail("period before application window")
     if periods and end and datetime.fromisoformat(periods[-1]["ends_at"])>end: fail("period after application window")
+    offer_deposit_deadline=None
+    if periods and periods[0].get("deposit_deadline_scope")=="offer":
+        offer_deposit_deadline=periods[0]["deposit_deadline"]
+        if end is None or datetime.fromisoformat(offer_deposit_deadline)!=end:
+            fail("global deposit cutoff disagrees with application window")
     region=field(doc,"Место нахождения имущества, поставки товаров и услуг") or None
     cad=list(dict.fromkeys(_CAD.findall(title+" "+description)))
     amount=money(field(doc,"Начальная стоимость",required=True))
@@ -323,7 +364,8 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
             if datetime.fromisoformat(period["starts_at"])<=now<datetime.fromisoformat(period["ends_at"]):
                 current=period["price"]
                 current_deposit=period["deposit_amount"]
-                deposit_deadline=datetime.fromisoformat(period["deposit_deadline"])
+                deposit_deadline=(None if period.get("deposit_deadline_scope")=="offer" and period["deposit_deadline"]>period["ends_at"]
+                                  else datetime.fromisoformat(period["deposit_deadline"]))
                 break
         upcoming=next((x for x in periods if datetime.fromisoformat(x["starts_at"])>now),None)
         if upcoming: next_price,next_at=upcoming["price"],datetime.fromisoformat(upcoming["starts_at"])
@@ -332,7 +374,7 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
         description=description[:5000],category=category,region_slug=None,region_name=region,
         address=address,cadastral_number=cad[0] if len(cad)==1 else None,vin=None,area=area,
         start_price=amount,current_price=current,auction_status="active" if active else _status(status),
-        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"public_offer_schedule":periods,"akosta_sealed_timing_v1":sealed_timing},
+        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"classification_correction":classification_correction,"offer_deposit_deadline":offer_deposit_deadline,"public_offer_schedule":periods,"akosta_sealed_timing_v1":sealed_timing},
         platform_name="А-КОСТА",platform_code="akosta",procedure_number=notice,notice_number=notice,
         application_start_at=start,application_deadline=end,auction_at=auction,auction_type=form,
         auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=current_deposit,
@@ -545,7 +587,7 @@ class AkostaConnector(HtmlEtpConnector):
             periods=parse_period_rows(rows,periods)
         if total is None or len(periods)!=total or len(seen)!=total:
             fail("price schedule native total not reconciled")
-        return periods
+        return validate_period_deposit_scope(periods)
 
     def _detail(self,url,expected=None,external_id=None):
         doc=self._get(url)
