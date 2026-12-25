@@ -301,7 +301,7 @@ def lookup(query: str, *, source_address: str, region_name: str | None,
     try:
         # Fixed HTTPS endpoint, no redirects, no logged URL or exception text.
         with requests.get(URL, params={"apikey": os.environ["YANDEX_GEOCODER_API_KEY"].strip(),
-                "geocode": query, "format": "json", "lang": "ru_RU", "results": MAX_RESULTS},
+                "geocode": query, "format": "json", "lang": "ru_RU", "results": str(MAX_RESULTS)},
                 timeout=(2, 5), allow_redirects=False, stream=True) as response:
             if response.status_code in (401, 403, 429):
                 from bankrotai.services.fedresurs_request_budget import retry_after_seconds
