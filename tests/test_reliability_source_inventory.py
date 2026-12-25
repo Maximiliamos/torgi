@@ -396,4 +396,4 @@ def test_akosta_only_clean_exact_native_scope_is_green(monkeypatch):
             assert row["last_complete_success_at"] is None
             assert row["coverage_status"]=="missing"
             sales=next(r for r in sales_quality(session)["items"] if r["source"]==source)
-            if expected:assert sales["acceptance_catalogue_complete"] is True
+            assert sales["acceptance_catalogue_complete"] is expected

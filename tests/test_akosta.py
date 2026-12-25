@@ -173,3 +173,28 @@ def test_native_sealed_bids_do_not_substitute_result_for_auction():
     assert auction_timing_kind(replace(lot,raw_data={}))=="unknown"
     with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n),URL,replace(row,auction=datetime(2027,2,15,13)))
     with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n.replace("15.02.2027 13:00","10.02.2027 13:00")),URL,row)
+
+
+def test_multi_page_public_offer_schedule_reconciles_exact_rows(monkeypatch):
+    from datetime import timedelta
+    monkeypatch.setattr(a,"GAP_SECONDS",0)
+    t=a.PERIOD_TABLE
+    initial=datetime(2026,12,21,13)
+    def row(i,key=None):
+        start=initial+timedelta(days=i);end=start+timedelta(hours=12)
+        cols=[start.strftime("%d.%m.%Y %H:%M"),end.strftime("%d.%m.%Y %H:%M"),f"{1000-i}.00 руб.","10.00 руб.",end.strftime("%d.%m.%Y %H:%M")]
+        return f'<tr data-ri="{i}" data-rk="{key if key is not None else 100+i}">'+''.join(f'<td>{x}</td>' for x in cols)+'</tr>'
+    header=period_table().split("<tbody>")[0]
+    wrapper=f'<div id="{t}" class="ui-datatable">'+header+f'<tbody id="{t}_data">'+''.join(row(i) for i in range(10))+'</tbody></table><span class="ui-paginator-current">(1 of 2)</span><a class="ui-paginator-page ui-state-active">1</a><a class="ui-paginator-next"></a><a class="ui-paginator-last"></a>'+f'<select name="{t}_rppDD"><option value="10" selected="selected">10</option></select></div>'
+    initial_doc=form(wrapper,"/akosta/lotCard.xhtml")
+    def response(data,total=11):
+        return f'<partial-response><changes><update id="{t}"><![CDATA[{data}]]></update><update id="javax.faces.ViewState"><![CDATA[next-test-state]]></update><extension ln="primefaces" type="args">{{"totalRecords":{total}}}</extension></changes></partial-response>'
+    def connector(payload):
+        c=connector_registry.create(a.SOURCE);c.session=FakeSession([(404,"",{}),(200,payload,{})]);return c
+    c=connector(response(row(10)))
+    doc=soup(initial_doc); periods=c._period_schedule(doc,URL)
+    assert len(periods)==11 and periods[-1]["price"]==990
+    assert c.session.calls[1][2]["data"][t+"_first"]=="10"
+    assert doc.select_one('input[name="javax.faces.ViewState"]')["value"]=="next-test-state"
+    for payload in (response(row(10,100)),response(row(9)),response(row(10),12)):
+        with pytest.raises(SourceSchemaError):connector(payload)._period_schedule(soup(initial_doc),URL)

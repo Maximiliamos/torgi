@@ -186,14 +186,20 @@ def sealed_form(value: str) -> bool:
     }
 
 
-def parse_periods(doc) -> list[dict[str, Any]]:
+PERIOD_TABLE = "formMain:dataRSList"
+
+
+def period_table(doc):
     required = ["дата начала действия периода","дата окончания действия периода","стоимость","сумма задатка","дата окончания приема задатка"]
     tables = [t for t in doc.find_all("table") if [norm(txt(x)) for x in t.select(":scope > thead > tr > th")] == required]
     if len(tables) != 1:
         fail("public-offer price schedule absent or ambiguous")
-    t=tables[0]
-    periods: list[dict[str, Any]]=[]
-    for r in t.select(":scope > tbody > tr"):
+    return tables[0]
+
+
+def parse_period_rows(rows, periods=None) -> list[dict[str, Any]]:
+    periods = [] if periods is None else list(periods)
+    for r in rows:
         cols=[txt(x) for x in r.find_all("td",recursive=False)]
         if len(cols)!=5: fail("malformed public-offer period")
         b,e,p,dep,dd=clock(cols[0]),clock(cols[1]),money(cols[2]),money(cols[3]),clock(cols[4])
@@ -201,15 +207,20 @@ def parse_periods(doc) -> list[dict[str, Any]]:
             fail("invalid or overlapping public-offer period")
         periods.append({"starts_at":b.isoformat(),"ends_at":e.isoformat(),"price":p,"deposit_amount":dep,"deposit_deadline":dd.isoformat()})
     if not periods: fail("empty public-offer schedule")
+    return periods
+
+
+def parse_periods(doc) -> list[dict[str, Any]]:
+    t=period_table(doc)
+    periods=parse_period_rows(t.select(":scope > tbody > tr"))
     wrapper=t.find_parent("div",class_="ui-datatable")
     if wrapper is not None:
         pager=wrapper.select_one(".ui-paginator-current")
         if pager is None and wrapper.select_one(".ui-paginator"):
             fail("unproven price schedule paginator")
         if pager is not None:
-            native=re.fullmatch(r"\(Отображается\s+(\d+)\s*-\s*(\d+)\s+из\s+(\d+),\s*Страница:\s*(\d+)/(\d+)\)",txt(pager))
+            native=re.fullmatch(r"\(отображение\s+(\d+)\s*-\s*(\d+)\s+из\s+(\d+),\s*страница:\s*(\d+)/(\d+)\)",norm(txt(pager)))
             exact_count=bool(native and tuple(map(int,native.groups()))==(1,len(periods),len(periods),1,1))
-            # The captured public lot uses PrimeFaces' "(1 of 1)" template.
             single_page=(txt(pager)=="(1 of 1)" and
                 wrapper.select_one(".ui-paginator-next.ui-state-disabled") is not None and
                 wrapper.select_one(".ui-paginator-last.ui-state-disabled") is not None and
@@ -219,7 +230,19 @@ def parse_periods(doc) -> list[dict[str, Any]]:
     return periods
 
 
-def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id: str | None=None):
+def indexed_period_rows(rows, *, first: int, maximum: int, seen: set[str]):
+    """The native schedule indexes and stable row keys must cover every period."""
+    if not 1<=len(rows)<=maximum:
+        fail("unexpected price schedule page size")
+    for index,row in enumerate(rows,first):
+        key=row.get("data-rk")
+        if row.get("data-ri")!=str(index) or not isinstance(key,str) or not re.fullmatch(r"[0-9]+",key) or key in seen:
+            fail("price schedule row index or identity changed")
+        seen.add(key)
+    return rows
+
+
+def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id: str | None=None, *, verified_periods: list[dict[str, Any]] | None=None):
     url=source_url(url,"/akosta/lotCard.xhtml")
     token=parse_qs(urlsplit(url).query)["parm"][0]
     h=doc.select_one(".header-block-title")
@@ -272,7 +295,7 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
             auction=dates[0]
     if expected and expected.start and start and expected.start!=start: fail("catalogue start contradicts notice")
     if expected and form=="auction" and expected.auction and expected.auction!=auction: fail("catalogue auction contradicts notice")
-    periods=parse_periods(doc) if form=="public_offer" else None
+    periods=(verified_periods if verified_periods is not None else parse_periods(doc)) if form=="public_offer" else None
     if periods and start and datetime.fromisoformat(periods[0]["starts_at"])<start: fail("period before application window")
     if periods and end and datetime.fromisoformat(periods[-1]["ends_at"])>end: fail("period after application window")
     region=field(doc,"Место нахождения имущества, поставки товаров и услуг") or None
@@ -462,16 +485,79 @@ class AkostaConnector(HtmlEtpConnector):
         notice=source_url(urljoin(url,r.headers.get("Location","")),"/akosta/auctionCard.xhtml")
         return self._get(notice)
 
+    def _period_schedule(self,doc,url):
+        table=period_table(doc)
+        wrapper=table.find_parent("div",class_="ui-datatable")
+        pager=wrapper.select_one(".ui-paginator-current") if wrapper else None
+        match=re.fullmatch(r"\(1 of (\d+)\)",txt(pager)) if pager else None
+        if not match or int(match[1])==1:
+            return parse_periods(doc)
+        pages=int(match[1])
+        f=doc.select_one("form#formMain")
+        if (not f or wrapper.get("id")!=PERIOD_TABLE or not 2<=pages<=100
+                or not wrapper.select_one(".ui-paginator-page.ui-state-active")
+                or txt(wrapper.select_one(".ui-paginator-page.ui-state-active"))!="1"
+                or not wrapper.select_one(".ui-paginator-next:not(.ui-state-disabled)")
+                or not wrapper.select_one(".ui-paginator-last:not(.ui-state-disabled)")):
+            fail("unverified native price schedule pagination")
+        size_element=wrapper.select_one(f'select[name="{PERIOD_TABLE}_rppDD"] option[selected]')
+        if size_element is None or size_element.get("value") not in {"10","20","50"}:
+            fail("unverified native price schedule page size")
+        size=int(size_element["value"])
+        body=table.select_one(f'tbody[id="{PERIOD_TABLE}_data"]')
+        if body is None:fail("native price schedule body absent")
+        seen: set[str]=set()
+        rows=indexed_period_rows(body.find_all("tr",recursive=False),first=0,maximum=size,seen=seen)
+        if len(rows)!=size:fail("truncated first price schedule page")
+        periods=parse_period_rows(rows)
+        totals=[]
+        for script in doc.select("script"):
+            code=script.get_text()
+            if len(code)<20000 and re.search(r'id\s*:\s*["\']formMain:dataRSList["\']',code):
+                totals.extend(int(n) for n in re.findall(r'\browCount\s*:\s*(\d+)',code))
+        if len(set(totals))>1:fail("contradictory native price schedule totals")
+        total=totals[0] if totals else None
+        for page in range(1,pages):
+            d=form_data(f)
+            d.update({"javax.faces.partial.ajax":"true","javax.faces.source":PERIOD_TABLE,
+                "javax.faces.partial.execute":PERIOD_TABLE,"javax.faces.partial.render":PERIOD_TABLE,PERIOD_TABLE:PERIOD_TABLE,
+                PERIOD_TABLE+"_pagination":"true",PERIOD_TABLE+"_first":str(page*size),PERIOD_TABLE+"_rows":str(size),
+                PERIOD_TABLE+"_skipChildren":"true",PERIOD_TABLE+"_encodeFeature":"true"})
+            root=self._post(f,url,d,ajax=True)
+            updates={x.get("id"):x.text for x in root.iter("update")}
+            states=[v for k,v in updates.items() if k and "javax.faces.ViewState" in k]
+            args=[x.text for x in root.iter("extension") if x.get("ln")=="primefaces" and x.get("type")=="args"]
+            if PERIOD_TABLE not in updates or len(states)!=1 or not states[0] or root.find(".//redirect") is not None or len(args)>1:
+                fail("native price schedule AJAX page absent")
+            if args:
+                native_total=json.loads(args[0] or "{}").get("totalRecords")
+                if native_total is not None:
+                    if type(native_total) is not int or (total is not None and total!=native_total):
+                        fail("price schedule total changed")
+                    total=native_total
+            if total is not None and not (pages-1)*size<total<=pages*size:
+                fail("native price schedule total disagrees with paginator")
+            f.select_one('input[name="javax.faces.ViewState"]')["value"]=states[0]
+            raw=BeautifulSoup(updates[PERIOD_TABLE],"html.parser")
+            body=raw.select_one(f'tbody[id="{PERIOD_TABLE}_data"]')
+            rows=indexed_period_rows(body.find_all("tr",recursive=False) if body else raw.find_all("tr"),first=page*size,maximum=size,seen=seen)
+            if page<pages-1 and len(rows)!=size:fail("truncated intermediate price schedule page")
+            periods=parse_period_rows(rows,periods)
+        if total is None or len(periods)!=total or len(seen)!=total:
+            fail("price schedule native total not reconciled")
+        return periods
+
     def _detail(self,url,expected=None,external_id=None):
         doc=self._get(url)
         header=doc.select_one(".header-block-title")
         match=re.fullmatch(r"Лот №\s*(\d+)\s*\(извещение №\s*(\d+-[А-ЯЁ]{3,5})\)",txt(header)) if header else None
         if not match or (expected and expected.key!=(match[2],int(match[1]))):fail("card identity changed before notice lookup")
+        periods=self._period_schedule(doc,url) if kind(field(doc,"Вид торгов",required=True))=="public_offer" else None
         notice=self._notices.get(match[2])
         if notice is None:
             notice=self._notice(doc,url)
             self._notices[match[2]]=notice
-        return parse_lot(doc,notice,url,expected,external_id)
+        return parse_lot(doc,notice,url,expected,external_id,verified_periods=periods)
 
     def _read_row(self,row):
         d=form_data(self._form)
