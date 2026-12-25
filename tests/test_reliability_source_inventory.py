@@ -42,9 +42,9 @@ def test_reliability_inventory_contains_all_22_profiles_without_run_history(monk
     discovered = [item for item in result["items"] if item["discovered"]]
     discovered_ids = {item["canonical_id"] for item in discovered}
 
-    assert len(PROFILES) == 22
-    assert result["inventory_total"] == 22
-    assert len(discovered) == 22
+    assert len(PROFILES) == 23
+    assert result["inventory_total"] == 23
+    assert len(discovered) == 23
     assert discovered_ids == {profile.source_id for profile in PROFILES}
     assert len({item["canonical_id"] for item in result["items"]}) == len(result["items"])
     assert all(item["readiness_stage"] == "discovered" for item in discovered)
@@ -363,3 +363,37 @@ def test_torgi_russia_date_success_cannot_mask_new_incomplete_catalogue(monkeypa
         row = next(r for r in reliability_sources(session)["items"] if r["canonical_id"] == source)
         assert row["overall_status"] != "healthy"
         assert row["acceptance_catalogue_fresh"] is False
+
+
+def test_akosta_only_clean_exact_native_scope_is_green(monkeypatch):
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_incremental import checkpoint_payload, apply_page_metadata
+    from bankrotai.services.sales_quality import sales_quality
+    source="akosta.info"
+    _isolate_source_registry(monkeypatch, configured=(source,), registered=(source,))
+    result=SourceSyncResult(source,status="success",catalogue_end_reached=True)
+    result.phase="complete";result.full_walk_requested=True;result.pages_scanned=5
+    result.progress_current=result.progress_total=223
+    apply_page_metadata(result,{"source_scope":"akosta_acceptance_v1","progress_current":223,"progress_total":223,"catalogue_lots":223,"detail_attempts":223},None)
+    receipt=checkpoint_payload(result)
+    assert receipt["source_scope"]=="akosta_acceptance_v1" and receipt["catalogue_walk_complete"] is True
+    assert not result.complete_source_run
+    for overrides, pages, age, status, expected in (
+        ({},5,0,"success",True), ({"progress_current":214},5,0,"success",False),
+        ({"review_pending":1},5,0,"success",False), ({"quarantined_records":1},5,0,"success",False),
+        ({"full_walk_requested":False},5,0,"success",False), ({"source_scope":"unproven"},5,0,"success",False),
+        ({"resumed_from_run_id":"previous"},5,0,"success",False), ({},4,0,"success",False),
+        ({},5,15,"success",False), ({},5,0,"failed",False),
+    ):
+        with _sessions()() as session:
+            now=utc_now()-timedelta(hours=age)
+            session.add(LotSyncRun(id="akosta",trigger_type="manual_source_full",status=status,created_at=now,started_at=now,finished_at=now));session.flush()
+            session.add(LotSyncSourceRun(sync_run_id="akosta",source_system=source,status=status,started_at=now,finished_at=now,pages_scanned=pages,complete_source_run=False,checkpoint_json={**receipt,**overrides}));session.commit()
+            health=reliability_sources(session)
+            row=next(r for r in health["items"] if r["canonical_id"]==source)
+            assert bool(health["healthy"]) is expected, overrides
+            assert row["acceptance_catalogue_fresh"] is expected
+            assert row["last_complete_success_at"] is None
+            assert row["coverage_status"]=="missing"
+            sales=next(r for r in sales_quality(session)["items"] if r["source"]==source)
+            assert sales["acceptance_catalogue_complete"] is expected

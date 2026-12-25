@@ -220,7 +220,7 @@ def sales_quality(session: Session) -> dict[str, Any]:
     runs = LotSyncRun
     catalogue = runs.trigger_type.in_((
         "scheduled_incr", "scheduled_retry", "scheduled_full", "scheduled_fast",
-        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr", "manual_fogsoft",
+        "manual_full", "manual_fast", "manual_source_full", "manual_source_incr", "manual_fogsoft", "manual_etp_campaign",
     ))
     order = (runs.created_at.desc(), runs.id.desc())
     run = session.execute(select(runs.created_at, runs.status, runs.trigger_type, runs.id, runs.checkpoint_json)
@@ -291,12 +291,20 @@ def sales_quality(session: Session) -> dict[str, Any]:
                 status = "interrupted"
         complete = bool(record and status == "success" and record.complete_source_run
                         and not record.items_failed and not record.quarantined)
+        selected_complete = bool(record and record.source_scope == "fogsoft_acceptance_v1"
+                                 and record.walk_complete is True and catalogue_scanned(record))
+        if source == "akosta.info" and record:
+            # The donut and sales panel must use one scoped, fresh receipt contract.
+            from bankrotai.services.quality import _source_age_seconds
+            from bankrotai.services.selected_catalogue_health import acceptance_catalogue
+            latest = session.scalar(select(history).where(history.source_system == source)
+                                    .order_by(history.started_at.desc(), history.id.desc()).limit(1))
+            _, selected_complete, _ = acceptance_catalogue(session, source, latest, utc_now(), _source_age_seconds)
         items.append({"source": source, "status": status,
                       "run_at": attempt.created_at if attempt else None,
                       "trigger": attempt.trigger_type if attempt else None,
                       "complete": complete, "catalogue_scanned": catalogue_scanned(record),
-                      "acceptance_catalogue_complete": bool(record and record.source_scope == "fogsoft_acceptance_v1"
-                          and record.walk_complete is True and catalogue_scanned(record)),
+                      "acceptance_catalogue_complete": selected_complete,
                       "rejected": record.rejected if record else None,
                       "quarantined": record.quarantined if record else None,
                       "last_complete": successes.get(source),

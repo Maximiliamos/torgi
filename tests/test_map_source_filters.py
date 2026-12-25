@@ -14,7 +14,7 @@ from bankrotai.services.map_source_filters import (
 def test_existing_and_pilot_source_choices_have_distinct_names():
     assert SOURCE_LABELS["lot-online.ru"] == "Lot-online / РАД"
     assert SOURCE_LABELS["rts-tender.ru"] == "РТС-тендер"
-    assert len(SOURCE_LABELS) == 27
+    assert len(SOURCE_LABELS) == 28
 
 
 def test_validated_sorted_any_of_selection_and_invalid_input():

@@ -10,7 +10,7 @@ from bankrotai.services.ingestion import SourceSyncSpec
 ADDITIONAL_ETP_SOURCE_IDS = (
     "alfalot.ru", "arbbitlot.ru", "aukcioncenter.ru", "ausib.ru", "etp-profit.ru", "roseltorg.ru", "centerr.ru", "etpu.ru",
     "fabrikant.ru", "nistp.ru", "rus-on.ru", "sberbank-ast.ru", "sistematorg.com",
-    "utpl.ru", "vertrades.ru", "zakazrf.ru",
+    "utpl.ru", "vertrades.ru", "zakazrf.ru", "akosta.info",
 )
 LARGE_ASPNET_SOURCE_IDS = frozenset({"arbbitlot.ru", "etpu.ru", "utpl.ru"})
 

@@ -59,8 +59,8 @@ class FakeConnector:
 
 def test_registry_exactly_22_including_lot_online():
     sources = checklist.source_ids()
-    assert len(sources) == 22
-    assert len(set(sources)) == 22
+    assert len(sources) == 23
+    assert len(set(sources)) == 23
     assert "lot-online.ru" in sources
 
 

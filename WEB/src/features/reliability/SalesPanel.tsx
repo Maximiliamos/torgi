@@ -27,7 +27,7 @@ const labels: Record<string, string> = {
 };
 const trouble = new Set(["blocked", "paused", "failed", "partial", "interrupted", "preflight_failed"]);
 function acceptedCatalogue(row: Item) {
-  return ["zakazrf.ru", "utender.ru"].includes(row.source) && row.status === "success"
+  return ["zakazrf.ru", "utender.ru", "akosta.info"].includes(row.source) && row.status === "success"
     && row.acceptance_catalogue_complete && row.catalogue_scanned && !row.complete && !row.errors && !row.quarantined;
 }
 function value(row: Item, key: Key) {

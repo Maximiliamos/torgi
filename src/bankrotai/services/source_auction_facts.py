@@ -117,6 +117,23 @@ def auction_timing_kind(source) -> str:
         return linked
     external_id = getattr(source, "external_id", None)
     form_receipt = exact_timing_form_receipt(source, raw)
+    if source.source_system == "akosta.info" and (form_receipt.get("observed_auction_type") or getattr(source, "auction_type", None)) == "sealed_bids":
+        from bankrotai.connectors.etp_sources.akosta import sealed_form
+        proof = raw.get("akosta_sealed_timing_v1")
+        identity = re.fullmatch(r"akosta\.info:(\d+-ОАЗФ):(\d+):[0-9A-Fa-f]{24,128}", external_id or "")
+        start = to_moscow_datetime(getattr(source, "application_start_at", None))
+        end = to_moscow_datetime(getattr(source, "application_deadline", None))
+        if (identity and isinstance(proof, dict) and proof.get("external_id") == external_id
+                and proof.get("native_notice") == identity[1] and proof.get("native_lot") == int(identity[2])
+                and sealed_form(str(proof.get("lot_form"))) and sealed_form(str(proof.get("notice_form")))
+                and not getattr(source, "auction_at", None) and not raw.get("date_conflicts")
+                and start and end and start < end
+                and start == to_moscow_datetime(proof.get("start"))
+                and end == to_moscow_datetime(proof.get("deadline"))):
+            result = to_moscow_datetime(proof.get("result_at"))
+            if result and result >= end:
+                return "sealed_bids"
+        return "unknown"
     if kind := _application_only(source, raw, original, form_receipt):
         return kind
     if source.source_system == GIS_SOURCE:
@@ -160,6 +177,18 @@ def auction_timing_kind(source) -> str:
     if not text.strip() and _utpl_verified_public_offer(source, raw):
         return "public_offer"
     return "auction" if "аукцион" in text or "auction" in compact or "конкурс" in text else "unknown"
+
+
+def update_akosta_sealed_timing(row, detail, detail_raw, observed, raw):
+    if row.source_system == "akosta.info":
+        # The result meeting is a separate native fact, not an auction clock.
+        # Retain only the fresh exact-publication proof bound to stored dates.
+        if (auction_timing_kind(detail) == "sealed_bids" and not row.auction_at
+                and to_moscow_datetime(row.application_start_at) == observed.get("application_start_at")
+                and to_moscow_datetime(row.application_deadline) == observed.get("application_deadline")):
+            raw["akosta_sealed_timing_v1"] = detail_raw["akosta_sealed_timing_v1"]
+        else:
+            raw.pop("akosta_sealed_timing_v1", None)
 
 
 def source_price_checked_at(source, field, displayed_value):

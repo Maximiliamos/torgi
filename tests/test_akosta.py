@@ -1,0 +1,252 @@
+from datetime import datetime
+import asyncio
+from html import escape
+from types import SimpleNamespace
+import pytest
+import requests
+from bs4 import BeautifulSoup
+from bankrotai.connectors.etp_sources import akosta as a
+from bankrotai.connectors.registry import connector_registry
+from bankrotai.connectors.etp_sources.common import SourceSchemaError, SourceAccessError
+from bankrotai.services.ingestion import default_source_specs
+
+TOKEN="707267682048474C573E6F727758716C672038353836403B"
+URL=a.CARD+"?parm="+TOKEN
+NOTICE=a.CARD.replace("lotCard","auctionCard")+"?parm="+TOKEN
+NUMBER="1234-ОАОФ"
+PUBLIC_NUMBER="1234-ОТПП"
+def soup(value):return BeautifulSoup(value,"html.parser")
+def item(label,value):return f'<div class="form-item"><label>{label}:</label> {value}</div>'
+def form(body,path="/akosta/lots.xhtml"):
+    return f'<form id="formMain" action="{path}"><input type="hidden" name="javax.faces.ViewState" value="fresh-test-only"/><input type="hidden" name="formMain" value="formMain"/>{body}</form>'
+def selection(checked=True):
+    return '<table><tbody id="formMain:stateTable_data"><tr><td><input type="checkbox" name="formMain:stateTable:2:j_idt86_input" '+('checked="checked"' if checked else '')+'/>Идет приём заявок</td></tr><tr><td><input type="checkbox" name="closed"/>Торги проведены</td></tr></tbody></table><button id="formMain:cbLotFilterFindId">Найти</button>'
+def listing_row(index=0,number=1,status="Идет приём заявок",notice=NUMBER):
+    cells=[notice,"", "Открытый аукцион с открытой формой подачи предложений",str(number),f'<a id="{a.TABLE}:{index}:lotOpenCardLink">Земельный участок</a>',"23.12.2026 09:00:00","15.02.2027 13:00:00","Начальная: 600 000.00 Руб.",status,""]
+    return f'<tr data-ri="{index}">'+''.join(f"<td>{x}</td>" for x in cells)+'</tr>'
+def listing(total=1,selected=True):
+    return form(selection(selected)+f'<div id="{a.TABLE}"><span class="ui-paginator-current">(Отображается 1 - {min(total,50)} из {total}, Страница: 1/{(total+49)//50})</span><table><tbody id="{a.TABLE}_data">'+''.join(listing_row(i,i+1) for i in range(min(total,50)))+'</tbody></table></div>')
+def period_table():
+    names=["Дата начала действия периода","Дата окончания действия периода","Стоимость","Сумма задатка","Дата окончания приема задатка"]
+    rows=[["21.12.2026 13:00","26.12.2026 13:00","411 370.00 Руб.","41 137.00 Руб.","26.12.2026 13:00"],
+          ["29.12.2026 13:00","27.01.2027 13:00","308 527.50 Руб.","30 852.75 Руб.","27.01.2027 13:00"]]
+    return "<table><thead><tr>"+''.join(f"<th>{x}</th>" for x in names)+"</tr></thead><tbody>"+''.join("<tr>"+''.join(f"<td>{x}</td>" for x in r)+"</tr>" for r in rows)+"</tbody></table>"
+def detail(public=False):
+    number=PUBLIC_NUMBER if public else NUMBER
+    trade="Продажа посредством публичного предложения" if public else "Открытый аукцион"
+    body='<h3><div class="header-block"><div class="header-block-title">Лот № 1 (извещение №'+number+')</div><div>Идет приём заявок</div></div></h3>'
+    body+=item("Вид торгов",trade)+item("Торги № "+number, '<a onclick="mojarra.jsfcljs(document.getElementById(\'formMain\'),{\'formMain:j_idt62\':\'formMain:j_idt62\'},\'\');return false">Объявление</a>')
+    body+=item("Лот № 1","Земельный участок")+item("Предмет торгов (полностью)","Земельный участок площадью 600 кв. м, кадастровый номер 34:02:110003:509, адрес: тестовый адрес")+item("Классификатор товара, работ, услуг","Земельные участки")+item("Начальная стоимость","411 370.00 Руб." if public else "600 000.00 Руб.")+item("Место нахождения имущества, поставки товаров и услуг","Волгоградская обл")
+    if public:body+="<table><tr><td>"+period_table()+"</td></tr></table>"
+    return form(body,"/akosta/lotCard.xhtml")
+def notice(public=False):
+    number=PUBLIC_NUMBER if public else NUMBER
+    body=f'<div class="header-block-title">Извещение №{number} от 22.12.2026</div>'+item("Вид торгов","Продажа посредством публичного предложения" if public else "Открытый аукцион")
+    body+=item("Период приема заявок","21.12.2026 13:00 - 27.01.2027 13:00" if public else "23.12.2026 09:00 - 12.02.2027 20:00")
+    if not public:body+=item("Дата и время начала аукциона","15.02.2027 13:00")
+    return body
+
+def test_registered_and_scheduled_nonreconciling():
+    c=connector_registry.create(a.SOURCE)
+    spec=next(x for x in default_source_specs() if x.source_id==a.SOURCE)
+    assert c.safe_for_reconciliation is False and spec.reconcile_missing is False and spec.require_source_end is True
+    assert "fetch_lot" in c.capabilities
+
+def test_exact_auction_notice_timing_and_identity():
+    row=a.filtered_catalogue(soup(listing()))[2][0]
+    x=a.parse_lot(soup(detail()),soup(notice()),URL,row)
+    assert x.application_start_at==datetime(2026,12,23,9)
+    assert x.application_deadline==datetime(2027,2,12,20)
+    assert x.auction_at==datetime(2027,2,15,13)
+    assert x.category=="land" and x.cadastral_number=="34:02:110003:509" and x.start_price==600000
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(detail()),soup(notice().replace(NUMBER,"1235-ОАОФ")),URL,row)
+
+def test_public_offer_has_exact_periods_and_no_fake_auction():
+    x=a.parse_lot(soup(detail(True)),soup(notice(True)),URL)
+    assert x.auction_at is None and x.auction_type=="public_offer"
+    assert x.application_deadline==datetime(2027,1,27,13)
+    assert len(x.public_offer_schedule)==2
+    assert x.public_offer_schedule[0]["starts_at"]=="2026-12-21T13:00:00"
+    assert x.public_offer_schedule[0]["ends_at"]=="2026-12-26T13:00:00"
+    assert x.public_offer_schedule[0]["price"]==411370
+    corrupt=detail(True).replace("29.12.2026 13:00","24.12.2026 13:00")
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(corrupt),soup(notice(True)),URL)
+
+def test_native_filter_requires_exact_checkbox_and_row_count():
+    with pytest.raises(SourceSchemaError):a.filtered_catalogue(soup(listing(selected=False)))
+    with pytest.raises(SourceSchemaError):a.filtered_catalogue(soup(listing().replace("data-ri=\"0\"","data-ri=\"1\"")))
+    with pytest.raises(SourceSchemaError):a.rows_from(soup(listing_row(0,status="Торги проведены")).select("tr"),first=0,total=1)
+    with pytest.raises(SourceSchemaError):a.rows_from(soup(listing_row(0)+listing_row(1)).select("tr"),first=0,total=2)
+
+class FakeSession:
+    def __init__(self,responses):
+        self.headers={};self.responses=iter(responses);self.calls=[]
+    def request(self,method,url,**kwargs):
+        self.calls.append((method,url,kwargs))
+        assert not kwargs["allow_redirects"]
+        status,body,headers=next(self.responses)
+        r=requests.Response();r.status_code=status;r.url=url;r._content=body.encode("utf8");r.headers.update(headers)
+        if "Content-Type" not in r.headers:r.headers["Content-Type"]="text/html; charset=utf-8"
+        return r
+def ajax_redirect(url):
+    return '<?xml version="1.0"?><partial-response><redirect url="'+escape(url,quote=True)+'"/></partial-response>'
+
+def test_selected_catalogue_to_exact_details_no_archive(monkeypatch):
+    monkeypatch.setattr(a,"GAP_SECONDS",0)
+    fake=FakeSession([(404,"",{}),(200,listing(selected=False),{}),(200,ajax_redirect(a.LISTING),{}),
+      (200,listing(),{}),(200,ajax_redirect(URL),{}),(200,detail(),{}),(302,"",{"Location":NOTICE}),(200,notice(),{})])
+    c=connector_registry.create(a.SOURCE);c.session=fake
+    page=asyncio.run(c.search({}))
+    assert page.next_cursor is None and page.metadata["terminal_page_proven"]
+    assert page.metadata["source_scope"]==a.SCOPE and page.metadata["progress_total"]==1
+    assert page.metadata["complete_source_inventory"] is False
+    assert page.metadata["detail_attempts"]==1
+    assert page.metadata["verified_property_lots"]==page.metadata["property_hint_candidates"]==1
+    assert page.items[0].application_deadline==datetime(2027,2,12,20)
+    payload=fake.calls[2][2]["data"]
+    assert payload["formMain:stateTable:2:j_idt86_input"]=="on" and "closed" not in payload
+    assert len(fake.calls)==8
+
+def test_provider_refusal_no_retry(monkeypatch):
+    monkeypatch.setattr(a,"GAP_SECONDS",0)
+    fake=FakeSession([(404,"",{}),(429,"Too Many Requests",{})])
+    c=connector_registry.create(a.SOURCE);c.session=fake
+    with pytest.raises(SourceAccessError,match="429"):asyncio.run(c.search({}))
+    assert len(fake.calls)==2
+
+def test_strict_external_urls():
+    for value in ["https://evil.example/akosta/lots.xhtml","https://www.akosta.info/akosta/lots.xhtml;foo=bar","http://www.akosta.info/akosta/lots.xhtml"]:
+        with pytest.raises((SourceAccessError,SourceSchemaError)):a.source_url(value,"/akosta/lots.xhtml")
+
+
+def test_notice_recovery_recovers_only_missing_rows(monkeypatch):
+    from dataclasses import replace
+    c=connector_registry.create(a.SOURCE)
+    original=a.filtered_catalogue(soup(listing()))[2][0]
+    second=replace(original,number=2,link="page2")
+    third=replace(original,number=3,link="partition")
+    c._total=3
+    assert len(c._accept_rows([original,second],lambda row:row.key))==2
+    assert c._accept_rows([replace(second,link="repeat")],lambda row:row.key)==[]
+    monkeypatch.setattr(c,"_partitions",lambda notice:iter([(None,[original,second,third],3)]))
+    assert c._recover_missing(reader=lambda part,row:row.key)==[third.key]
+    assert len(c._seen)==c._total==3
+
+def test_notice_recovery_refuses_incomplete_or_conflicting_partition(monkeypatch):
+    from dataclasses import replace
+    c=connector_registry.create(a.SOURCE)
+    row=a.filtered_catalogue(soup(listing()))[2][0]
+    c._total=3
+    c._accept_rows([row],lambda r:r.key)
+    c._accept_rows([replace(row,link="duplicate")],lambda r:r.key)
+    monkeypatch.setattr(c,"_partitions",lambda notice:iter([(None,[row],1)]))
+    with pytest.raises(SourceSchemaError,match="reconcile"):
+        c._recover_missing(reader=lambda part,r:r.key)
+    with pytest.raises(SourceSchemaError,match="changed"):
+        c._accept_rows([replace(row,title="different")],lambda r:r.key)
+
+
+def test_truncated_public_offer_schedule_cannot_claim_all_periods():
+    original=period_table()
+    wrapped='<div class="ui-datatable"><span class="ui-paginator-current">(Отображается 1 - 2 из 5, Страница: 1/3)</span>'+original+'</div>'
+    with pytest.raises(SourceSchemaError,match="not exhausted"):
+        a.parse_periods(soup(wrapped))
+
+
+def test_native_single_page_schedule_template():
+    wrapped='<div class="ui-datatable"><span class="ui-paginator-current">(1 of 1)</span><a class="ui-paginator-next ui-state-disabled"></a><a class="ui-paginator-last ui-state-disabled"></a><a class="ui-paginator-page ui-state-active">1</a>'+period_table()+'</div>'
+    assert len(a.parse_periods(soup(wrapped)))==2
+
+
+def test_native_sealed_bids_do_not_substitute_result_for_auction():
+    from dataclasses import replace
+    from bankrotai.services.source_auction_facts import auction_timing_kind
+    label="Продажа имущества банкротов. Открытый аукцион с закрытой формой подачи предложений, закрытый по форме подачи предложений по цене."
+    native="8959-ОАЗФ"
+    row=replace(a.filtered_catalogue(soup(listing()))[2][0],notice=native,kind="Открытый аукцион с закрытой формой подачи предложений",auction=None)
+    lot_doc=detail().replace(NUMBER,native).replace("Открытый аукцион",label)
+    n=notice().replace(NUMBER,native).replace("Открытый аукцион",label.split(",")[0]).replace("Дата и время начала аукциона","Дата и время подведения итогов")
+    lot=a.parse_lot(soup(lot_doc),soup(n),URL,row)
+    assert lot.auction_type=="sealed_bids" and lot.auction_at is None
+    assert lot.raw_data["akosta_sealed_timing_v1"]["result_at"]=="2027-02-15T13:00:00"
+    assert auction_timing_kind(lot)=="sealed_bids"
+    assert auction_timing_kind(replace(lot,raw_data={}))=="unknown"
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n),URL,replace(row,auction=datetime(2027,2,15,13)))
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(lot_doc),soup(n.replace("15.02.2027 13:00","10.02.2027 13:00")),URL,row)
+
+
+def test_multi_page_public_offer_schedule_reconciles_exact_rows(monkeypatch):
+    from datetime import timedelta
+    monkeypatch.setattr(a,"GAP_SECONDS",0)
+    t=a.PERIOD_TABLE
+    initial=datetime(2026,12,21,13)
+    def row(i,key=None):
+        start=initial+timedelta(days=i);end=start+timedelta(hours=12)
+        cols=[start.strftime("%d.%m.%Y %H:%M"),end.strftime("%d.%m.%Y %H:%M"),f"{1000-i}.00 руб.","10.00 руб.",end.strftime("%d.%m.%Y %H:%M")]
+        return f'<tr data-ri="{i}" data-rk="{key if key is not None else 100+i}">'+''.join(f'<td>{x}</td>' for x in cols)+'</tr>'
+    header=period_table().split("<tbody>")[0]
+    wrapper=f'<div id="{t}" class="ui-datatable">'+header+f'<tbody id="{t}_data">'+''.join(row(i) for i in range(10))+'</tbody></table><span class="ui-paginator-current">(1 of 2)</span><a class="ui-paginator-page ui-state-active">1</a><a class="ui-paginator-next"></a><a class="ui-paginator-last"></a>'+f'<select name="{t}_rppDD"><option value="10" selected="selected">10</option></select></div>'
+    initial_doc=form(wrapper,"/akosta/lotCard.xhtml")
+    def response(data,total=11):
+        return f'<partial-response><changes><update id="{t}"><![CDATA[{data}]]></update><update id="javax.faces.ViewState"><![CDATA[next-test-state]]></update><extension ln="primefaces" type="args">{{"totalRecords":{total}}}</extension></changes></partial-response>'
+    def connector(payload):
+        c=connector_registry.create(a.SOURCE);c.session=FakeSession([(404,"",{}),(200,payload,{})]);return c
+    c=connector(response(row(10)))
+    doc=soup(initial_doc); periods=c._period_schedule(doc,URL)
+    assert len(periods)==11 and periods[-1]["price"]==990
+    assert c.session.calls[1][2]["data"][t+"_first"]=="10"
+    assert doc.select_one('input[name="javax.faces.ViewState"]')["value"]=="next-test-state"
+    for payload in (response(row(10,100)),response(row(9)),response(row(10),12)):
+        with pytest.raises(SourceSchemaError):connector(payload)._period_schedule(soup(initial_doc),URL)
+
+
+def test_native_vehicle_classifier_overridden_only_by_exact_land_cadastre():
+    from dataclasses import replace
+    label="Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Автомобили"
+    row=replace(a.filtered_catalogue(soup(listing()))[2][0],title="Земельный участок")
+    doc=detail().replace("Земельные участки",label)
+    x=a.parse_lot(soup(doc),soup(notice()),URL,row)
+    assert x.category=="land" and x.raw_data["classification_correction"]
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc),soup(notice()),URL,replace(row,title="Автомобиль"))
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc.replace("34:02:110003:509","не указан")),soup(notice()),URL,row)
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(doc.replace("адрес:","автомобиль, адрес:")),soup(notice()),URL,row)
+
+
+def test_global_deposit_deadline_is_not_an_earlier_interval_deadline():
+    original=detail(True)
+    # The first period ends 26 Dec, but the platform repeats the final offer
+    # deposit cutoff 27 Jan in every row. Preserve this exact scope.
+    common=original.replace("41 137.00 Руб.</td><td>26.12.2026 13:00", "41 137.00 Руб.</td><td>27.01.2027 13:00")
+    lot=a.parse_lot(soup(common),soup(notice(True)),URL)
+    assert lot.raw_data["offer_deposit_deadline"]=="2027-01-27T13:00:00"
+    assert lot.public_offer_schedule[0]["deposit_deadline_scope"]=="offer"
+    assert lot.public_offer_schedule[0]["deposit_deadline"]=="2027-01-27T13:00:00"
+    if lot.current_price==411370:assert lot.deposit_deadline is None
+    wrong=common.replace("30 852.75 Руб.</td><td>27.01.2027 13:00","30 852.75 Руб.</td><td>26.01.2027 13:00")
+    with pytest.raises(SourceSchemaError):a.parse_lot(soup(wrong),soup(notice(True)),URL)
+
+
+
+def test_exact_asset_conflict_quarantined_but_network_and_identity_errors_stop(monkeypatch):
+    rows=a.filtered_catalogue(soup(listing(total=2)))[2]
+    accepted=a.parse_lot(soup(detail()),soup(notice()),URL,rows[0])
+    def make_reader(error):
+        c=connector_registry.create(a.SOURCE)
+        c._total=2
+        monkeypatch.setattr(c,"_page",lambda page:rows)
+        def read(row):
+            if row.number==2:
+                raise error
+            return accepted
+        monkeypatch.setattr(c,"_read_row",read)
+        return c
+    conflict_id=f"{a.SOURCE}:{rows[1].notice}:2:{TOKEN}"
+    c=make_reader(a.AkostaAssetConflict(conflict_id))
+    page=c._read_page(1)
+    assert len(page.items)==1 and page.metadata["progress_current"]==2
+    assert page.metadata["detail_attempts"]==2 and page.metadata["quarantined_records"]==1
+    assert page.metadata["quarantine_samples"][0]["external_id"]==conflict_id
+    assert page.metadata["safe_for_archival"] is False
+    for error in (requests.ConnectionError("offline"), SourceSchemaError("identity mismatch")):
+        with pytest.raises(type(error)):
+            make_reader(error)._read_page(1)

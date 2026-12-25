@@ -36,6 +36,7 @@ SOURCE_LABELS = {
     "rus-on.ru": "RUSSIA OnLine",
     "electro-torgi.ru": "Электро-Торги",
     "zakazrf.ru": "ЗаказРФ",
+    "akosta.info": "А-КОСТА",
     "roseltorg.ru": "Росэлторг",
     "utpl.ru": "Объединённая торговая площадка",
 }
