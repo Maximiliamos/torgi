@@ -112,3 +112,7 @@ exit "$MOCK_SCHEMA_EXIT"
     $env:PATH = $originalPath
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
+
+# The last case intentionally exits nonzero. All assertions and cleanup have
+# passed here; do not let the outer Actions wrapper propagate that test exit.
+exit 0
