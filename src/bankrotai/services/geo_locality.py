@@ -147,7 +147,8 @@ def resolve_with_locality(resolve, item):
     if not target or not PHOTON_GEOCODER.base_url:
         return resolve(item.cadastral_number, item.address, cadastral_numbers=item.cadastral_numbers,
                        title=item.title, description=item.description, region_name=item.region_name,
-                       region_code=item.region_code, bulk=True)
+                       region_code=item.region_code, bulk=True,
+                       property_category=getattr(item, "category", None))
     # There is no house or cadastre in this input. Do not spend the Photon
     # timeout budget on a street search before asking for a named place.
     from bankrotai.services.photon_search import region_bbox
