@@ -115,3 +115,42 @@ def test_provider_refusal_no_retry(monkeypatch):
 def test_strict_external_urls():
     for value in ["https://evil.example/akosta/lots.xhtml","https://www.akosta.info/akosta/lots.xhtml;foo=bar","http://www.akosta.info/akosta/lots.xhtml"]:
         with pytest.raises((SourceAccessError,SourceSchemaError)):a.source_url(value,"/akosta/lots.xhtml")
+
+
+def test_notice_recovery_recovers_only_missing_rows(monkeypatch):
+    from dataclasses import replace
+    c=connector_registry.create(a.SOURCE)
+    original=a.filtered_catalogue(soup(listing()))[2][0]
+    second=replace(original,number=2,link="page2")
+    third=replace(original,number=3,link="partition")
+    c._total=3
+    assert len(c._accept_rows([original,second],lambda row:row.key))==2
+    assert c._accept_rows([replace(second,link="repeat")],lambda row:row.key)==[]
+    monkeypatch.setattr(c,"_partitions",lambda notice:iter([(None,[original,second,third],3)]))
+    assert c._recover_missing(reader=lambda part,row:row.key)==[third.key]
+    assert len(c._seen)==c._total==3
+
+def test_notice_recovery_refuses_incomplete_or_conflicting_partition(monkeypatch):
+    from dataclasses import replace
+    c=connector_registry.create(a.SOURCE)
+    row=a.filtered_catalogue(soup(listing()))[2][0]
+    c._total=3
+    c._accept_rows([row],lambda r:r.key)
+    c._accept_rows([replace(row,link="duplicate")],lambda r:r.key)
+    monkeypatch.setattr(c,"_partitions",lambda notice:iter([(None,[row],1)]))
+    with pytest.raises(SourceSchemaError,match="reconcile"):
+        c._recover_missing(reader=lambda part,r:r.key)
+    with pytest.raises(SourceSchemaError,match="changed"):
+        c._accept_rows([replace(row,title="different")],lambda r:r.key)
+
+
+def test_truncated_public_offer_schedule_cannot_claim_all_periods():
+    original=period_table()
+    wrapped='<div class="ui-datatable"><span class="ui-paginator-current">(Отображается 1 - 2 из 5, Страница: 1/3)</span>'+original+'</div>'
+    with pytest.raises(SourceSchemaError,match="not exhausted"):
+        a.parse_periods(soup(wrapped))
+
+
+def test_native_single_page_schedule_template():
+    wrapped='<div class="ui-datatable"><span class="ui-paginator-current">(1 of 1)</span><a class="ui-paginator-next ui-state-disabled"></a><a class="ui-paginator-last ui-state-disabled"></a><a class="ui-paginator-page ui-state-active">1</a>'+period_table()+'</div>'
+    assert len(a.parse_periods(soup(wrapped)))==2

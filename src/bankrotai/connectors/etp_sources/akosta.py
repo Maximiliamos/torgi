@@ -191,6 +191,21 @@ def parse_periods(doc) -> list[dict]:
             fail("invalid or overlapping public-offer period")
         periods.append({"starts_at":b.isoformat(),"ends_at":e.isoformat(),"price":p,"deposit_amount":dep,"deposit_deadline":dd.isoformat()})
     if not periods: fail("empty public-offer schedule")
+    wrapper=t.find_parent("div",class_="ui-datatable")
+    if wrapper is not None:
+        pager=wrapper.select_one(".ui-paginator-current")
+        if pager is None and wrapper.select_one(".ui-paginator"):
+            fail("unproven price schedule paginator")
+        if pager is not None:
+            native=re.fullmatch(r"\(Отображается\s+(\d+)\s*-\s*(\d+)\s+из\s+(\d+),\s*Страница:\s*(\d+)/(\d+)\)",txt(pager))
+            exact_count=bool(native and tuple(map(int,native.groups()))==(1,len(periods),len(periods),1,1))
+            # The captured public lot uses PrimeFaces' "(1 of 1)" template.
+            single_page=(txt(pager)=="(1 of 1)" and
+                wrapper.select_one(".ui-paginator-next.ui-state-disabled") is not None and
+                wrapper.select_one(".ui-paginator-last.ui-state-disabled") is not None and
+                wrapper.select_one(".ui-paginator-page.ui-state-active") is not None)
+            if not exact_count and not single_page:
+                fail("public-offer price schedule not exhausted")
     return periods
 
 
@@ -240,18 +255,23 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
     maddr=re.search(r"\bадрес\s*:\s*([^;\n]+)",description,re.I)
     if maddr: address=maddr[1][:500]
     area=None
-    ma=re.search(r"площад[ьюи]*\s*[:=]?\s*(\d[\d ]*(?:[.,]\d+)?)\s*(?:кв\.?\s*м|м²)",description,re.I)
+    ma=re.search(r"площад[ьюи]*\s*[:=]?\s*(\d[\d ]*(?:[.,]\d+)?)(?:\s*\+\s*/\s*-\s*\d[\d ]*(?:[.,]\d+)?)?\s*(?:кв\.?\s*м|м²)",description,re.I)
     if ma: area=float(ma[1].replace(" ","").replace(",","."))
     status=norm(txt(h.parent))
     active=ACTIVE in status
     if expected and not active: fail("listing/detail acceptance status changed")
     current=None
+    current_deposit=money(field(doc,"Сумма задатка"))
+    deposit_deadline=(clocks(field(notice_doc,"Дата и время окончания приема задатка")) or [None])[0]
     next_price=next_at=None
     if periods:
         now=datetime.now(ZoneInfo("Europe/Moscow")).replace(tzinfo=None)
         for period in periods:
             if datetime.fromisoformat(period["starts_at"])<=now<datetime.fromisoformat(period["ends_at"]):
-                current=period["price"];break
+                current=period["price"]
+                current_deposit=period["deposit_amount"]
+                deposit_deadline=datetime.fromisoformat(period["deposit_deadline"])
+                break
         upcoming=next((x for x in periods if datetime.fromisoformat(x["starts_at"])>now),None)
         if upcoming: next_price,next_at=upcoming["price"],datetime.fromisoformat(upcoming["starts_at"])
     else: current=amount
@@ -262,8 +282,8 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
         lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"public_offer_schedule":periods},
         platform_name="А-КОСТА",platform_code="akosta",procedure_number=notice,notice_number=notice,
         application_start_at=start,application_deadline=end,auction_at=auction,auction_type=form,
-        auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=money(field(doc,"Сумма задатка")),
-        deposit_deadline=(clocks(field(notice_doc,"Дата и время окончания приема задатка")) or [None])[0],
+        auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=current_deposit,
+        deposit_deadline=deposit_deadline,
         auction_step_amount=money(field(doc,"Шаг аукциона")))
 
 
@@ -293,6 +313,8 @@ class AkostaConnector(HtmlEtpConnector):
         self._total=None
         self._next=1
         self._seen=set()
+        self._observed={}
+        self._overlap_notices=set()
         self._notices={}
 
     def _request_public(self, method, url, *, data=None, ajax=False, referer=None, allow_status=()):
@@ -355,7 +377,7 @@ class AkostaConnector(HtmlEtpConnector):
         if red is None or root.find(".//update") is not None:fail("expected native redirect absent")
         return source_url(urljoin(LISTING,red.attrib.get("url","")),expected)
 
-    def _initial(self):
+    def _initial(self, keyword=None):
         doc=self._get(LISTING)
         f=doc.select_one("form#formMain")
         if f is None: fail("initial catalogue form absent")
@@ -368,15 +390,21 @@ class AkostaConnector(HtmlEtpConnector):
         button=f.select_one("button[id$='cbLotFilterFindId']")
         if button is None:fail("native filter button absent")
         btn=button["id"]; d=form_data(f,checkbox)
+        if keyword is not None:
+            if not _NOTICE.fullmatch(keyword) or not f.select_one('input[name="formMain:inputKeyWordId"]'):
+                fail("native notice filter missing")
+            d["formMain:inputKeyWordId"]=keyword
         d.update({"javax.faces.partial.ajax":"true","javax.faces.source":btn,"javax.faces.partial.execute":"@all","javax.faces.partial.render":"formMain",btn:btn})
         root=self._post(f,LISTING,d,ajax=True)
         self._form,self._total,rows=filtered_catalogue(self._get(self._ajax_redirect(root,"/akosta/lots.xhtml")))
+        if keyword is not None:
+            if not rows or any(row.notice!=keyword for row in rows):fail("exact notice partition did not echo expected identity")
         return rows
 
     def _page(self,page):
         if page!=self._next: fail("nonsequential catalogue request cannot prove coverage")
         if page==1:
-            self._seen.clear(); self._notices.clear()
+            self._seen.clear(); self._observed.clear(); self._overlap_notices.clear(); self._notices.clear()
             return self._initial()
         d=form_data(self._form)
         d.update({"javax.faces.partial.ajax":"true","javax.faces.source":TABLE,"javax.faces.partial.execute":TABLE,"javax.faces.partial.render":TABLE,TABLE:TABLE,
@@ -415,20 +443,108 @@ class AkostaConnector(HtmlEtpConnector):
             self._notices[match[2]]=notice
         return parse_lot(doc,notice,url,expected,external_id)
 
+    def _read_row(self,row):
+        d=form_data(self._form)
+        d.update({"javax.faces.partial.ajax":"true","javax.faces.source":row.link,"javax.faces.partial.execute":row.link,row.link:row.link})
+        root=self._post(self._form,LISTING,d,ajax=True)
+        return self._detail(self._ajax_redirect(root,"/akosta/lotCard.xhtml"),row)
+
+    @staticmethod
+    def _fingerprint(row):
+        return (row.notice,row.number,row.title,row.kind,row.start,row.auction,row.price)
+
+    def _accept_rows(self,rows,reader):
+        result=[]
+        for row in rows:
+            fingerprint=self._fingerprint(row)
+            if row.key in self._seen:
+                if self._observed[row.key]!=fingerprint:
+                    fail("catalogue observation changed across pages")
+                self._overlap_notices.add(row.notice)
+                continue
+            result.append(reader(row))
+            self._seen.add(row.key)
+            self._observed[row.key]=fingerprint
+        return result
+
+    def _sort_partition(self):
+        # The public table exposes a sortable native lotNumber column. For a
+        # single notice the lot number is a unique order; never trust a
+        # single-column notice sort across procedure boundaries.
+        column=TABLE+":lotNumber"
+        th=self._form.select_one(f"th[id='{column}'].ui-sortable-column")
+        if th is None: fail("native lot-number sorting unavailable")
+        d=form_data(self._form)
+        d.update({"javax.faces.partial.ajax":"true","javax.faces.source":TABLE,"javax.faces.partial.execute":TABLE,"javax.faces.partial.render":TABLE,TABLE:TABLE,
+            TABLE+"_sorting":"true",TABLE+"_sortKey":column,TABLE+"_sortDir":"1",TABLE+"_encodeFeature":"true"})
+        root=self._post(self._form,LISTING,d,ajax=True)
+        updates={x.get("id"):x.text for x in root.iter("update")}
+        states=[v for k,v in updates.items() if k and "javax.faces.ViewState" in k]
+        args=[x.text for x in root.iter("extension") if x.get("ln")=="primefaces" and x.get("type")=="args"]
+        if TABLE not in updates or len(states)!=1 or not states[0] or len(args)!=1 or json.loads(args[0]).get("totalRecords")!=self._total:
+            fail("native notice sort not proven")
+        self._form.select_one('input[name="javax.faces.ViewState"]')["value"]=states[0]
+        return rows_from(BeautifulSoup(updates[TABLE],"html.parser").select("tr"),first=0,total=self._total)
+
+    def _partitions(self,notice):
+        partition=type(self)(timeout=self.timeout)
+        try:
+            rows=partition._initial(keyword=notice)
+            if partition._total>PAGE_SIZE:
+                rows=partition._sort_partition()
+            yield partition,rows,partition._total
+            for page in range(2,(partition._total+PAGE_SIZE-1)//PAGE_SIZE+1):
+                partition._next=page
+                yield partition,partition._page(page),partition._total
+        finally:
+            partition.session.close()
+
+    def _recover_missing(self,reader=None):
+        # Observed native ordering can repeat a subset of a notice at a page
+        # boundary. Reopen only affected notices by the exact public search
+        # field and reconcile their unique identities. A repeated row is not
+        # evidence of the missing row; a stable total alone is insufficient.
+        recovered=[]
+        if len(self._seen)==self._total:return recovered
+        if not self._overlap_notices or len(self._overlap_notices)>50:
+            fail("unexplained coverage gap in selected catalogue")
+        for notice in sorted(self._overlap_notices):
+            prior={key for key in self._seen if key[0]==notice}
+            observed=set()
+            previous_number=0
+            partition_total=None
+            for partition,rows,total in self._partitions(notice):
+                if partition_total is not None and partition_total!=total:fail("notice partition total changed")
+                partition_total=total
+                for row in rows:
+                    if row.notice!=notice or row.key in observed:
+                        fail("notice partition returned another or duplicate lot")
+                    if total>PAGE_SIZE and row.number<=previous_number:
+                        fail("notice lot-number sort is not strictly increasing")
+                    previous_number=row.number
+                    observed.add(row.key)
+                    if row.key in self._seen:
+                        if self._observed[row.key]!=self._fingerprint(row):fail("notice partition conflicts with earlier observation")
+                        continue
+                    if len(self._seen)>=self._total:fail("notice recovery exceeds global reported total")
+                    recovered.append(reader(partition,row) if reader else partition._read_row(row))
+                    self._seen.add(row.key)
+                    self._observed[row.key]=self._fingerprint(row)
+            if partition_total is None or len(observed)!=partition_total or not prior.issubset(observed):
+                fail("exact notice partition is incomplete or changed")
+        if len(self._seen)!=self._total:
+            fail("unique catalogue identities do not reconcile with native total after notice recovery")
+        return recovered
+
     def _read_page(self,page):
         rows=self._page(page)
-        if self._seen.intersection(r.key for r in rows):fail("duplicate native lot across catalogue pages")
-        lots=[]
-        for row in rows:
-            d=form_data(self._form); d.update({"javax.faces.partial.ajax":"true","javax.faces.source":row.link,"javax.faces.partial.execute":row.link,row.link:row.link})
-            root=self._post(self._form,LISTING,d,ajax=True)
-            url=self._ajax_redirect(root,"/akosta/lotCard.xhtml")
-            lots.append(self._detail(url,row))
-        self._seen.update(r.key for r in rows)
+        lots=self._accept_rows(rows,self._read_row)
         terminal=page*PAGE_SIZE>=self._total
-        if terminal and len(self._seen)!=self._total:fail("unique catalogue identities do not reconcile with native total")
+        if terminal:
+            lots.extend(self._recover_missing())
+            if len(self._seen)!=self._total:fail("unique catalogue identities do not reconcile with native total")
         self._next=page+1
-        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(rows),"items_on_page":len(lots),"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
+        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(lots),"items_on_page":len(lots),"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
 
     async def search(self,filters,cursor=None):
         f=filters if isinstance(filters,EtpSearchFilters) else EtpSearchFilters(**(filters or {}))
