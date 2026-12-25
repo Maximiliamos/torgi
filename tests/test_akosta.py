@@ -163,7 +163,7 @@ def test_native_sealed_bids_do_not_substitute_result_for_auction():
     native="8959-ОАЗФ"
     row=replace(a.filtered_catalogue(soup(listing()))[2][0],notice=native,kind="Открытый аукцион с закрытой формой подачи предложений",auction=None)
     lot_doc=detail().replace(NUMBER,native).replace("Открытый аукцион",label)
-    n=notice().replace(NUMBER,native).replace("Открытый аукцион",label).replace("Дата и время начала аукциона","Дата и время подведения итогов")
+    n=notice().replace(NUMBER,native).replace("Открытый аукцион",label.split(",")[0]).replace("Дата и время начала аукциона","Дата и время подведения итогов")
     lot=a.parse_lot(soup(lot_doc),soup(n),URL,row)
     assert lot.auction_type=="sealed_bids" and lot.auction_at is None
     assert lot.raw_data["akosta_sealed_timing_v1"]["result_at"]=="2027-02-15T13:00:00"

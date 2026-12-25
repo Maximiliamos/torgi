@@ -179,6 +179,18 @@ def auction_timing_kind(source) -> str:
     return "auction" if "аукцион" in text or "auction" in compact or "конкурс" in text else "unknown"
 
 
+def update_akosta_sealed_timing(row, detail, detail_raw, observed, raw):
+    if row.source_system == "akosta.info":
+        # The result meeting is a separate native fact, not an auction clock.
+        # Retain only the fresh exact-publication proof bound to stored dates.
+        if (auction_timing_kind(detail) == "sealed_bids" and not row.auction_at
+                and to_moscow_datetime(row.application_start_at) == observed.get("application_start_at")
+                and to_moscow_datetime(row.application_deadline) == observed.get("application_deadline")):
+            raw["akosta_sealed_timing_v1"] = detail_raw["akosta_sealed_timing_v1"]
+        else:
+            raw.pop("akosta_sealed_timing_v1", None)
+
+
 def source_price_checked_at(source, field, displayed_value):
     """A date/status refresh is not a new independent price observation."""
     if source is None or field not in {"start_price", "current_price"} or displayed_value is None:

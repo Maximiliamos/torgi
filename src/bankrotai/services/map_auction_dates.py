@@ -34,7 +34,7 @@ from bankrotai.services.ingestion_concurrency import run_bounded_sources
 from bankrotai.services.ingestion_models import SourceSyncResult, SourceSyncSpec
 from bankrotai.services.source_auction_facts import (
     has_public_offer_period as has_public_offer_period, needs_date_refresh as needs_date_refresh,
-    clock_outcome, required_gap, AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date,
+    clock_outcome, required_gap, AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date, update_akosta_sealed_timing,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
@@ -643,15 +643,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     if (row.source_system in {"cdtrf.ru", "m-ets.ru"} and detail_raw.get("price_periods")
             and detail.auction_type in {"Публичный голландский аукцион", "Аукцион «Своя цена»"}):
         raw["price_periods"] = detail_raw["price_periods"]
-    if row.source_system == "akosta.info":
-        # The result meeting is a separate native fact, not an auction clock.
-        # Retain only the fresh exact-publication proof bound to stored dates.
-        if (auction_timing_kind(detail) == "sealed_bids" and not row.auction_at
-                and to_moscow_datetime(row.application_start_at) == observed.get("application_start_at")
-                and to_moscow_datetime(row.application_deadline) == observed.get("application_deadline")):
-            raw["akosta_sealed_timing_v1"] = detail_raw["akosta_sealed_timing_v1"]
-        else:
-            raw.pop("akosta_sealed_timing_v1", None)
+    update_akosta_sealed_timing(row, detail, detail_raw, observed, raw)
     raw["verified_source_fields"] = proofs
     outcome = clock_outcome(detail, observed)
     conflicts = _date_conflicts(detail)
