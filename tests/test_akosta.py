@@ -100,6 +100,8 @@ def test_selected_catalogue_to_exact_details_no_archive(monkeypatch):
     assert page.next_cursor is None and page.metadata["terminal_page_proven"]
     assert page.metadata["source_scope"]==a.SCOPE and page.metadata["progress_total"]==1
     assert page.metadata["complete_source_inventory"] is False
+    assert page.metadata["detail_attempts"]==1
+    assert page.metadata["verified_property_lots"]==page.metadata["property_hint_candidates"]==1
     assert page.items[0].application_deadline==datetime(2027,2,12,20)
     payload=fake.calls[2][2]["data"]
     assert payload["formMain:stateTable:2:j_idt86_input"]=="on" and "closed" not in payload

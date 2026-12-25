@@ -574,7 +574,9 @@ class AkostaConnector(HtmlEtpConnector):
             lots.extend(self._recover_missing())
             if len(self._seen)!=self._total:fail("unique catalogue identities do not reconcile with native total")
         self._next=page+1
-        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(lots),"items_on_page":len(lots),"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
+        from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+        property_count=sum(is_sale_real_estate_lot(lot) for lot in lots)
+        return ConnectorPage(lots,None if terminal else str(page+1),{"source":SOURCE,"source_scope":SCOPE,"page":page,"catalogue_lots":len(lots),"items_on_page":len(lots),"detail_attempts":len(lots),"property_hint_candidates":property_count,"verified_property_lots":property_count,"progress_current":len(self._seen),"progress_total":self._total,"catalogue_pagination":"terminal" if terminal else "more","terminal_page_proven":terminal,"complete_source_inventory":False,"safe_for_archival":False,"reconcile_missing":False})
 
     async def search(self,filters,cursor=None):
         f=filters if isinstance(filters,EtpSearchFilters) else EtpSearchFilters(**(filters or {}))
