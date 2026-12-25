@@ -452,7 +452,7 @@ describe("direct Yandex tile transport", () => {
 
   it("opens a stale marker card without reviving invalidated coordinates", async () => {
     const detail = await vi.mocked(fetchMapLotDetail)(77);
-    vi.mocked(fetchMapLotDetail).mockResolvedValueOnce({ ...detail, lat: null, lon: null, geometry: null });
+    vi.mocked(fetchMapLotDetail).mockResolvedValueOnce({ ...detail, lat: null, lon: null, geometry: null, address: "г. Тверь, ул. Дарвина, д. 4, корп. 2, квартира № 75" });
     const { MapView } = await import("./MapView");
     render(<MapView refreshToken={0} />);
     const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
@@ -460,6 +460,14 @@ describe("direct Yandex tile transport", () => {
     expect(await screen.findByText("Координаты требуют проверки. Метка из предыдущей версии карты может быть неточной.")).toBeInTheDocument();
     expect(screen.getByText("Адрес:")).toBeInTheDocument();
     expect(screen.queryByText(/Не удалось загрузить полную карточку/)).not.toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Проверить адрес в Яндекс Картах" });
+    expect(new URL(link.getAttribute("href")!).searchParams.get("text")).toBe("г. Тверь, ул. Дарвина, д. 4, корп. 2");
+    expect(link).toHaveAttribute("target", "_blank");
+    const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
+    fireEvent.click(screen.getByRole("button", { name: "Показать адрес на этой карте" }));
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "preview-address", address: "г. Тверь, ул. Дарвина, д. 4, корп. 2" }), "*");
+    act(() => send(frame, "bankrotai-address-search-error"));
+    expect(await screen.findByText("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты.")).toBeInTheDocument();
   });
 
   it("keeps the four core rows visible when lot detail loading fails", async () => {

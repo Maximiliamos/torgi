@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, AuthenticatedApp, registryActiveFilterCount } from "./main";
 
@@ -7,7 +7,7 @@ vi.mock("./lib/api", async (importOriginal) => {
   return { ...original, fetchLots: vi.fn(), fetchStats: vi.fn(), fetchLotDetail: vi.fn(), fetchCurrentUser: vi.fn(), fetchRegions: vi.fn(), searchOnline: vi.fn() };
 });
 
-import { ApiError, fetchCurrentUser, fetchLots, fetchRegions, fetchStats, searchOnline } from "./lib/api";
+import { ApiError, fetchCurrentUser, fetchLots, fetchLotDetail, fetchRegions, fetchStats, searchOnline, type LotDetail } from "./lib/api";
 
 afterEach(async () => {
   cleanup();
@@ -53,6 +53,50 @@ describe("App states", () => {
 
     expect(await screen.findByText("Обновляем")).toBeInTheDocument();
     expect(screen.getByText("Лот без визуального мигания")).toBeInTheDocument();
+  });
+
+  it("opens native map address search for an unmapped lot only after explicit click and map readiness", async () => {
+    const lot: LotDetail = {
+      id: 1233005, external_id: "sistematorg.com:68178:1", title: "Тестовый лот без GEO", description: null,
+      category: "real_estate", region_slug: null, address: "г. Тверь, ул. Дарвина, д. 4, корп. 2, квартира № 75",
+      current_price: 1_000_000, market_price: null, discount_percent: null, risk_score: null, rating: null,
+      auction_status: "active", lot_url: null, building_area: null, land_area: null, land_area_sotki: null,
+      area: null, last_update: null, needs_human_review: false, source: "test", source_system: "sistematorg.com",
+      region_name: null, cadastral_number: null, cadastral_numbers: null, vin: null, start_price: null,
+      market_price_min: null, market_price_max: null, ai_recommendation: null, links_to_analogs: [],
+      floors: null, year_built: null, legal_status: null, encumbrances: null, technical_condition: null,
+      published_at: null, geo: null,
+    };
+    vi.mocked(fetchLots).mockResolvedValue({ items: [lot], total: 1 });
+    vi.mocked(fetchLotDetail).mockResolvedValue(lot);
+    render(<App />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    const calls = () => post.mock.calls.filter(([value]) => value?.type === "preview-address");
+    fireEvent.click(screen.getByRole("button", { name: "Реестр" }));
+    fireEvent.click(await screen.findByText("Тестовый лот без GEO"));
+    const preview = await screen.findByRole("button", { name: "Показать адрес на этой карте" });
+    expect(calls()).toHaveLength(0);
+    fireEvent.click(preview);
+    expect(screen.getByRole("button", { name: "Карта" })).toHaveClass("active");
+    expect(screen.getByText("Поиск адреса: г. Тверь, ул. Дарвина, д. 4, корп. 2")).toBeInTheDocument();
+    expect(calls()).toHaveLength(0);
+    const send = (type: string) => window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow,
+      data: { type, channel: "bankrotai-map-v1" },
+    }));
+    act(() => send("bankrotai-ready"));
+    await waitFor(() => expect(calls()).toEqual([[{
+      type: "preview-address", channel: "bankrotai-map-v1", address: "г. Тверь, ул. Дарвина, д. 4, корп. 2"
+    }, "*"]]));
+    act(() => send("bankrotai-ready"));
+    expect(calls()).toHaveLength(1);
+    act(() => send("bankrotai-address-search-error"));
+    expect(await screen.findByText("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Проверить адрес в Яндекс Картах" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Реестр" }));
+    fireEvent.click(screen.getByRole("button", { name: "Карта" }));
+    expect(calls()).toHaveLength(1);
   });
 
   it("submits online search with Enter and shows an explicit empty state", async () => {
@@ -148,6 +192,10 @@ describe("App states", () => {
     const mapFrame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
     expect(mapFrame.srcdoc).toContain("legacyManager=new ymaps.ObjectManager({clusterize:true");
     expect(mapFrame.srcdoc).toContain("tileManager=new ymaps.ObjectManager({clusterize:false");
+    expect(mapFrame.srcdoc).toContain("'searchControl'");
+    expect(mapFrame.srcdoc).toContain("searchControlProvider:'yandex#map'");
+    expect(mapFrame.srcdoc).toContain("searchControlUseMapBounds:false");
+    expect(mapFrame.srcdoc).toContain("searchControlNoSuggestPanel:true");
   });
 });
 

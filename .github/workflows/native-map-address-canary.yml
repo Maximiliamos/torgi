@@ -1,0 +1,46 @@
+name: Native map address canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact deployed WEB release SHA to verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-map-address-canary
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      E2E_BASE_URL: https://sterdez.online
+      E2E_YANDEX_NATIVE_SEARCH: "1"
+      E2E_USERNAME: ${{ vars.AUTH_BOOTSTRAP_USERNAME || 'reader' }}
+      E2E_PASSWORD: ${{ secrets.AUTH_BOOTSTRAP_PASSWORD }}
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Require exact current WEB release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          ACTUAL_SHA="$(curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' https://sterdez.online/deployment.json | python -c 'import json,sys; print(json.load(sys.stdin)["commit"])')"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          echo "Verified current WEB release $ACTUAL_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: WEB/package-lock.json }
+      - working-directory: WEB
+        run: npm ci
+      - working-directory: WEB
+        run: npx playwright install --with-deps chromium
+      - name: Check one public building via the embedded search control
+        working-directory: WEB
+        run: npx playwright test e2e/yandex-native-search.spec.ts --workers=1 --retries=0 --trace=off

@@ -63,6 +63,8 @@ import {
 import type { MapFilterState, MapSourceOption } from "./MapFiltersPanel";
 import { EtpQaPanel, useEtpQa } from "./EtpQaPanel";
 import { LotIssueReport } from "./LotIssueReport";
+import { YandexAddressLink } from "./YandexAddressLink";
+import { useYandexAddressPreview } from "./useYandexAddressPreview";
 export { mapFilterUiState } from "./MapFiltersPanel";
 import type { TileCoordinate } from "./mapGeometry";
 // Keep the existing MapView public exports for all downstream imports.
@@ -510,6 +512,9 @@ function YandexDesktopMap({
   showCadastre,
   selectedLotId,
   selectedLotGeometry,
+  addressPreviewRef,
+  addressPreview,
+  onAddressSearchError,
   active,
   onSelect,
   onClusterSelect,
@@ -529,6 +534,9 @@ function YandexDesktopMap({
   showCadastre: boolean;
   selectedLotId: number | null;
   selectedLotGeometry: GeoJSON.GeoJsonObject | null;
+  addressPreviewRef: React.RefObject<((address: string) => void) | null>;
+  addressPreview?: { address: string } | null;
+  onAddressSearchError: () => void;
   active: boolean;
   onSelect: (id: number, preview?: MapTileFeature | null) => void;
   onClusterSelect: (ids: number[], previews: MapTileFeature[]) => void;
@@ -553,6 +561,13 @@ function YandexDesktopMap({
     },
     [channel],
   );
+
+  React.useLayoutEffect(() => {
+    addressPreviewRef.current = (address) => postCommand("preview-address", { address });
+    return () => { addressPreviewRef.current = null; };
+  }, [addressPreviewRef, postCommand]);
+
+  useYandexAddressPreview(active, addressPreview, readyRevision, postCommand, onAddressSearchError);
 
   const groupListener = React.useRef(onPublicationGroups);
   React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
@@ -703,10 +718,11 @@ function YandexDesktopMap({
       if (event.data?.type === "bankrotai-rendered")
         onRendered(Number(event.data.durationMs), Number(event.data.count));
       if (event.data?.type === "bankrotai-direct-tile-error") onTileError();
+      if (event.data?.type === "bankrotai-address-search-error") onAddressSearchError();
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError, publicationResolver, reviewOverlay]);
+  }, [channel, fulfillDirectTileRequest, onClusterSelect, onRendered, onSelect, onViewport, onTileError, onAddressSearchError, publicationResolver, reviewOverlay]);
 
   React.useEffect(() => {
     if (readyRevision) postCommand("replace-lots", { lots });
@@ -775,9 +791,11 @@ function directNeighborTiles(visible){if(!visible.length)return[];const z=visibl
 function scheduleDirectTiles(){if(!directEnabled)return;clearTimeout(directTimer);directTimer=setTimeout(requestDirectTiles,70);}
 function emitViewport(){if(!map)return;const bounds=map.getBounds();send('bankrotai-viewport',{bounds:[bounds[0][1],bounds[0][0],bounds[1][1],bounds[1][0]],zoom:map.getZoom()});}
 function scheduleViewport(){clearTimeout(viewportTimer);viewportTimer=setTimeout(emitViewport,180);}
-function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='set-publication-groups'){applyPublicationGroups(data.groups);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
+// Native search results stay in SearchControl; do not read coordinates or inject them into the lot manager.
+function previewAddress(address){if(typeof address!=='string'||!address.trim()||address.length>500)return;try{const control=map.controls.get('searchControl');control.search(address).then(()=>{},()=>send('bankrotai-address-search-error'));}catch{send('bankrotai-address-search-error');}}
+function command(data){if(!map){pending.push(data);return;}if(data.type==='replace-lots'){lots=Array.isArray(data.lots)?data.lots:[];if(mode!=='tiles'&&mode!=='direct')renderLots();}else if(data.type==='sync-tiles'&&!directEnabled){syncTiles(Array.isArray(data.entries)?data.entries:[]);}else if(data.type==='set-direct-dataset'){setDirectDataset(data.enabled,data.dataset||null,data.filterKey||'');}else if(data.type==='install-direct-tile'){if(directWanted.has(data.key))installDirectPayload(data.key,data.payload,Number(data.generation));}else if(data.type==='direct-tile-failed'){if(Number(data.generation)===directGeneration){lastDirectSignature='';send('bankrotai-direct-tile-error',{key:data.key,message:data.message});}}else if(data.type==='update-lot-review'){updateTileReview(data.lotId,data.status);}else if(data.type==='commit-review-statuses'){commitReviewStatuses(data.items);}else if(data.type==='apply-review-statuses'){applyReviewStatuses(data.items);}else if(data.type==='set-publication-groups'){applyPublicationGroups(data.groups);}else if(data.type==='select-lot'){updateSelection(data.lotId,true);}else if(data.type==='toggle-cadastre'){showCad=Boolean(data.enabled);renderOverlays(false);}else if(data.type==='show-cadastre-result'){cad=data.value||null;renderOverlays(Boolean(cad));}else if(data.type==='show-selected-geometry'){selectedGeometry=data.value||null;renderOverlays(false);}else if(data.type==='preview-address'){previewAddress(data.address);}else if(data.type==='resume'){map.container.fitToViewport();scheduleViewport();scheduleDirectTiles();}}
 window.addEventListener('message',event=>{if(event.source!==parent||event.data?.channel!==channel)return;command(event.data);});
-function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl']});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
+function init(){map=new ymaps.Map('map',{center:[57.6261,39.8845],zoom:7,controls:['zoomControl','typeSelector','fullscreenControl','geolocationControl','searchControl']},{searchControlProvider:'yandex#map',searchControlUseMapBounds:false,searchControlStrictBounds:false,searchControlNoSuggestPanel:true,searchControlPlaceholderContent:'Поиск адреса в Яндекс Картах'});legacyManager=new ymaps.ObjectManager({clusterize:true,gridSize:64,clusterDisableClickZoom:false});legacyManager.clusters.options.set({preset:'islands#darkBlueClusterIcons'});legacyManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));legacyManager.clusters.events.add('click',event=>{const clusterId=event.get('objectId');const cluster=legacyManager.clusters.getById(clusterId);if(clusterSelection(clusterId,cluster?.properties?.geoObjects))event.preventDefault?.();});tileManager=new ymaps.ObjectManager({clusterize:false});tileManager.objects.events.add('click',event=>selectMapObject(event.get('objectId')));manager=legacyManager;map.geoObjects.add(manager);map.events.add('boundschange',()=>{scheduleViewport();scheduleDirectTiles();});window.bankrotaiDebug={instanceId,getViewport:()=>({center:map.getCenter(),zoom:map.getZoom(),instanceId}),setViewport:(center,zoom)=>map.setCenter(center,zoom),getLotReview:id=>tileLots.get(Number(id))?.review_status??lots.find(l=>Number(l.id)===Number(id))?.review_status??null,clickObject:id=>manager.objects.events.fire('click',{objectId:id}),clickCoincident:ids=>clusterSelection('debug',lots.filter(l=>ids.map(Number).includes(Number(l.id))).map(feature)),getObjectCount:()=>manager.objects.getLength()};pending.splice(0).forEach(command);document.getElementById('hint').style.display='none';send('bankrotai-ready');scheduleViewport();}
 window.setInterval(() => {
   if (!map || document.hidden) return;
   const ids = mode === 'legacy' ? lots.map(l => Number(l.id)) : [...tileLots.keys()];
@@ -831,6 +849,8 @@ function LotPreview({
   onSplit,
   detailLoading,
   detailError,
+  onPreviewAddress,
+  addressPreviewError,
 }: {
   lot: MapLot;
   isAdmin: boolean;
@@ -839,6 +859,8 @@ function LotPreview({
   onSplit: (processedLotId: number) => void;
   detailLoading: boolean;
   detailError: string;
+  onPreviewAddress: (address: string) => void;
+  addressPreviewError: string;
 }) {
   const images = lot.image_urls.length
     ? lot.image_urls
@@ -1066,6 +1088,8 @@ function LotPreview({
             </>
           )}
         </dl>
+        <YandexAddressLink address={lot.address} onPreview={onPreviewAddress} />
+        {addressPreviewError && <MapState>{addressPreviewError}</MapState>}
         <div className="mapSourceGrid">
           <SourceButton label="Источник" url={lot.source_url} />
           <SourceButton label="ГИС Торги" url={lot.gis_torgi_url} kind="gis" />
@@ -1197,12 +1221,14 @@ function relativeUpdate(value: string | null, now: number) {
 export function MapView({
   refreshToken,
   favoritesOnly = false,
+  addressPreview = null,
   active = true,
   onFavoriteCount,
   statusContent,
 }: {
   refreshToken: number;
   favoritesOnly?: boolean;
+  addressPreview?: { address: string } | null;
   active?: boolean;
   onFavoriteCount?: (count: number) => void;
   statusContent?: React.ReactNode;
@@ -1259,9 +1285,25 @@ export function MapView({
   const [cadLoading, setCadLoading] = React.useState(false);
   const [showCadastre, setShowCadastre] = React.useState(true);
   const [selectedLotId, setSelectedLotId] = React.useState<number | null>(null);
+  const addressPreviewRef = React.useRef<((address: string) => void) | null>(null);
+  const [addressPreviewError, setAddressPreviewError] = React.useState("");
+  React.useEffect(() => setAddressPreviewError(""), [selectedLotId]);
   const [coincidentLotIds, setCoincidentLotIds] = React.useState<number[]>([]);
   const [selectedPublicationIds, setSelectedPublicationIds] = React.useState<number[]>([]);
   const [coincidentPreviews, setCoincidentPreviews] = React.useState<MapTileFeature[]>([]);
+  const reportAddressSearchError = React.useCallback(() => setAddressPreviewError("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты."), []);
+  React.useEffect(() => {
+    if (!addressPreview) return;
+    setAddressPreviewError("");
+    setSelectedLotId(null);
+    setSelectedLot(null);
+    setCoincidentLotIds([]);
+    setSelectedPublicationIds([]);
+    setCoincidentPreviews([]);
+    setCadSearch(null);
+    setCad(null);
+    setQaMode(false);
+  }, [addressPreview]);
   const [filters, setFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [appliedFilters, setAppliedFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [syncing, setSyncing] = React.useState(false);
@@ -1792,6 +1834,8 @@ export function MapView({
             onReview={(status) => review(selectedLot.id, status)}
             detailLoading={detailLoading}
             detailError={detailError}
+            addressPreviewError={addressPreviewError}
+            onPreviewAddress={(address) => { setAddressPreviewError(""); addressPreviewRef.current?.(address); }}
             onSplit={async (processedLotId) => {
               try {
                 await splitLot(
@@ -1876,6 +1920,11 @@ export function MapView({
       </div>
       <div className="mapDesktopCanvas">
         <div className="mapTopToolbar">
+          {addressPreview && <div className="mapAddressPreviewNotice" role="status">
+            <strong>Поиск адреса: {addressPreview.address}</strong>
+            <span>{addressPreviewError || "Предпросмотр местоположения; координаты лота не меняются."}</span>
+            <YandexAddressLink address={addressPreview.address} />
+          </div>}
           <form className="mapCadastreSearch" onSubmit={(event) => {
             event.preventDefault();
             void runCadastreSearch();
@@ -1916,6 +1965,9 @@ export function MapView({
           showCadastre={!qaMode && showCadastre}
           selectedLotId={qaMode ? qa.qaSelected : selectedLotId}
           selectedLotGeometry={qaMode ? null : selectedLot?.geometry || null}
+          addressPreviewRef={addressPreviewRef}
+          addressPreview={addressPreview}
+          onAddressSearchError={reportAddressSearchError}
           active={active}
           onSelect={qaMode ? (id) => qa.setQaSelected(id) : selectLot}
           onPublicationGroups={groups => {
