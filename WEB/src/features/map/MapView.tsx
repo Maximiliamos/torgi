@@ -512,6 +512,7 @@ function YandexDesktopMap({
   selectedLotId,
   selectedLotGeometry,
   addressPreviewRef,
+  addressPreview,
   onAddressSearchError,
   active,
   onSelect,
@@ -533,6 +534,7 @@ function YandexDesktopMap({
   selectedLotId: number | null;
   selectedLotGeometry: GeoJSON.GeoJsonObject | null;
   addressPreviewRef: React.RefObject<((address: string) => void) | null>;
+  addressPreview?: { address: string } | null;
   onAddressSearchError: () => void;
   active: boolean;
   onSelect: (id: number, preview?: MapTileFeature | null) => void;
@@ -563,6 +565,18 @@ function YandexDesktopMap({
     addressPreviewRef.current = (address) => postCommand("preview-address", { address });
     return () => { addressPreviewRef.current = null; };
   }, [addressPreviewRef, postCommand]);
+
+  const consumedAddressPreview = React.useRef<typeof addressPreview>(null);
+  React.useEffect(() => {
+    if (!active || !addressPreview || consumedAddressPreview.current === addressPreview) return;
+    if (readyRevision) {
+      consumedAddressPreview.current = addressPreview;
+      postCommand("preview-address", { address: addressPreview.address });
+    } else {
+      const timeout = window.setTimeout(onAddressSearchError, 15_000);
+      return () => window.clearTimeout(timeout);
+    }
+  }, [active, addressPreview, readyRevision, postCommand, onAddressSearchError]);
 
   const groupListener = React.useRef(onPublicationGroups);
   React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
@@ -1216,12 +1230,14 @@ function relativeUpdate(value: string | null, now: number) {
 export function MapView({
   refreshToken,
   favoritesOnly = false,
+  addressPreview = null,
   active = true,
   onFavoriteCount,
   statusContent,
 }: {
   refreshToken: number;
   favoritesOnly?: boolean;
+  addressPreview?: { address: string } | null;
   active?: boolean;
   onFavoriteCount?: (count: number) => void;
   statusContent?: React.ReactNode;
@@ -1284,6 +1300,19 @@ export function MapView({
   const [coincidentLotIds, setCoincidentLotIds] = React.useState<number[]>([]);
   const [selectedPublicationIds, setSelectedPublicationIds] = React.useState<number[]>([]);
   const [coincidentPreviews, setCoincidentPreviews] = React.useState<MapTileFeature[]>([]);
+  const reportAddressSearchError = React.useCallback(() => setAddressPreviewError("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты."), []);
+  React.useEffect(() => {
+    if (!addressPreview) return;
+    setAddressPreviewError("");
+    setSelectedLotId(null);
+    setSelectedLot(null);
+    setCoincidentLotIds([]);
+    setSelectedPublicationIds([]);
+    setCoincidentPreviews([]);
+    setCadSearch(null);
+    setCad(null);
+    setQaMode(false);
+  }, [addressPreview]);
   const [filters, setFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [appliedFilters, setAppliedFilters] = React.useState<MapFilterState>({ ...EMPTY_MAP_FILTERS });
   const [syncing, setSyncing] = React.useState(false);
@@ -1900,6 +1929,11 @@ export function MapView({
       </div>
       <div className="mapDesktopCanvas">
         <div className="mapTopToolbar">
+          {addressPreview && <div className="mapAddressPreviewNotice" role="status">
+            <strong>Поиск адреса: {addressPreview.address}</strong>
+            <span>{addressPreviewError || "Предпросмотр местоположения; координаты лота не меняются."}</span>
+            <YandexAddressLink address={addressPreview.address} />
+          </div>}
           <form className="mapCadastreSearch" onSubmit={(event) => {
             event.preventDefault();
             void runCadastreSearch();
@@ -1941,7 +1975,8 @@ export function MapView({
           selectedLotId={qaMode ? qa.qaSelected : selectedLotId}
           selectedLotGeometry={qaMode ? null : selectedLot?.geometry || null}
           addressPreviewRef={addressPreviewRef}
-          onAddressSearchError={() => setAddressPreviewError("Поиск адреса Яндекс недоступен. Используйте ссылку в карточке лота.")}
+          addressPreview={addressPreview}
+          onAddressSearchError={reportAddressSearchError}
           active={active}
           onSelect={qaMode ? (id) => qa.setQaSelected(id) : selectLot}
           onPublicationGroups={groups => {

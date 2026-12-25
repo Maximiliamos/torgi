@@ -81,7 +81,7 @@ function State({ children, error = false }: { children: React.ReactNode; error?:
   return <div className={error ? "errorBox" : "panelState"}>{error ? <AlertCircle size={18} /> : <Loader2 className="spin" size={20} />}<span>{children}</span></div>;
 }
 
-function DetailPanel({ detail, loading, onClose, onOpenDeal }: { detail: LotDetail | null; loading: boolean; onClose: () => void; onOpenDeal: (id: number) => void }) {
+function DetailPanel({ detail, loading, onClose, onOpenDeal, onPreviewAddress }: { detail: LotDetail | null; loading: boolean; onClose: () => void; onOpenDeal: (id: number) => void; onPreviewAddress: (address: string) => void }) {
   const [message, setMessage] = React.useState("");
   const [note, setNote] = React.useState("");
   const [procedure, setProcedure] = React.useState<Procedure | null>(null);
@@ -97,7 +97,7 @@ function DetailPanel({ detail, loading, onClose, onOpenDeal }: { detail: LotDeta
         <div><dt>Источник</dt><dd>{detail.source_system}</dd></div><div><dt>Категория</dt><dd>{label(CATEGORIES, detail.category)}</dd></div>
         <div><dt>Адрес</dt><dd>{detail.address || "—"}</dd></div><div><dt>Кадастр</dt><dd>{detail.cadastral_number || "—"}</dd></div>
         <div><dt>Площадь</dt><dd>{number(detail.building_area || detail.area, " м²")}</dd></div><div><dt>Участок</dt><dd>{number(detail.land_area, " м²")}</dd></div>
-      </dl><YandexAddressLink address={detail.address} /></section>
+      </dl><YandexAddressLink address={detail.address} onPreview={onPreviewAddress} /></section>
       <section className="detailSection"><h3>AI-анализ</h3><p>{detail.ai_recommendation || "Оценка ещё не выполнена. Все расчёты требуют проверки специалистом."}</p></section>
       {procedure && <section className="detailSection"><h3>Процедура торгов</h3><dl>{Object.entries(procedure).filter(([, value]) => value != null && value !== "" && !Array.isArray(value)).slice(0, 12).map(([key, value]) => <div key={key}><dt>{key.split("_").join(" ")}</dt><dd>{String(value)}</dd></div>)}</dl></section>}
       {detail.geo && <section className="detailSection"><h3>Геоданные</h3>{detail.geo.confidence === "locality" ? <p>Примерное расположение · Центр населённого пункта. Точное место объекта неизвестно.</p> : <p>{detail.geo.source}, {detail.geo.confidence}: {detail.geo.centroid_lat.toFixed(6)}, {detail.geo.centroid_lon.toFixed(6)}</p>}</section>}
@@ -114,7 +114,7 @@ function DetailPanel({ detail, loading, onClose, onOpenDeal }: { detail: LotDeta
   </aside>;
 }
 
-function RegistryView({ refreshToken, onOpenDeal }: { refreshToken: number; onOpenDeal: (id: number) => void }) {
+function RegistryView({ refreshToken, onOpenDeal, onPreviewAddress }: { refreshToken: number; onOpenDeal: (id: number) => void; onPreviewAddress: (address: string) => void }) {
   const [query, setQuery] = React.useState(initialQuery);
   const [lots, setLots] = React.useState<LotListItem[]>([]);
   const [stats, setStats] = React.useState<StatsResponse | null>(null);
@@ -159,7 +159,7 @@ function RegistryView({ refreshToken, onOpenDeal }: { refreshToken: number; onOp
         <div className="lotList">{loading && lots.length === 0 && <State>Загрузка лотов</State>}{!loading && lots.length === 0 && !error && <div className="emptyState" role="status"><FileSearch size={20} /><strong>По заданным фильтрам лотов нет</strong><span>Измените условия поиска или сбросьте фильтры.</span>{activeFilterCount > 0 && <button className="secondaryButton" onClick={resetFilters}>Сбросить фильтры</button>}</div>}{lots.map((lot) => <button className={detail?.id === lot.id ? "lotRow selected" : "lotRow"} key={lot.id} onClick={() => open(lot.id)}><span className="lotMain"><strong>{lot.title}</strong><small>{lot.address || lot.description || "Адрес не указан"}</small></span><span className="lotMeta">{label(CATEGORIES, lot.category)}<small><span className="auctionStatus" data-status={lot.auction_status}>{label(STATUSES, lot.auction_status)}</span></small></span><b data-label="Цена">{money(lot.current_price)}</b><b data-label="Дисконт">{number(lot.discount_percent, "%")}</b><b data-label="Рейтинг">{number(lot.rating)}</b></button>)}</div>
         <div className="pagination"><button disabled={loading || query.page <= 1} onClick={() => setQuery({ ...query, page: query.page - 1 })}>Назад</button><span>{query.page} / {pages}</span><button disabled={loading || query.page >= pages} onClick={() => setQuery({ ...query, page: query.page + 1 })}>Вперёд</button></div>
       </section>
-      <DetailPanel detail={detail} loading={detailLoading} onClose={() => setDetail(null)} onOpenDeal={onOpenDeal} />
+      <DetailPanel detail={detail} loading={detailLoading} onClose={() => setDetail(null)} onOpenDeal={onOpenDeal} onPreviewAddress={onPreviewAddress} />
     </section>
   </>;
 }
@@ -239,6 +239,7 @@ function ServerClock() {
 
 export function App({ username = "Пользователь", role = "reader", onLogout = () => undefined }: { username?: string; role?: string; onLogout?: () => void }) {
   const [view, setView] = React.useState<MainView>("map"); const [refreshToken, setRefreshToken] = React.useState(0); const [selectedLotId, setSelectedLotId] = React.useState<number | null>(null); const [mapFavorites, setMapFavorites] = React.useState(false); const [favoriteCount, setFavoriteCount] = React.useState(0); const [mapVisited, setMapVisited] = React.useState(true);
+  const [addressPreview, setAddressPreview] = React.useState<{ address: string } | null>(null);
   const [tbankrotNeedsAuth, setTbankrotNeedsAuth] = React.useState(false);
   React.useEffect(() => {
     if (role !== "admin") return;
@@ -251,7 +252,7 @@ export function App({ username = "Пользователь", role = "reader", on
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [role, refreshToken]);
   const openDeal = (id: number) => { setSelectedLotId(id); setView("deal"); };
-  const openView = (next: MainView) => { setMapFavorites(false); if (next === "map") setMapVisited(true); setView(next); };
+  const openView = (next: MainView) => { setAddressPreview(null); setMapFavorites(false); if (next === "map") setMapVisited(true); setView(next); };
   const visibleNav = nav.filter(([id]) => id !== "tbankrot" || role === "admin");
   const currentSection = visibleNav.find(([id]) => id === view);
   return <main className={view === "reliability" ? "appShell appShell--reliability" : "appShell"}>
@@ -264,8 +265,8 @@ export function App({ username = "Пользователь", role = "reader", on
     </nav>
     <section className="appWorkspace">
       {view !== "map" && view !== "reliability" && <header className="pageHeader"><div className="pageHeading"><span className="pageHeadingIcon" aria-hidden="true">{currentSection?.[2]}</span><div><h1>{currentSection?.[1]}</h1><p>{PAGE_DESCRIPTIONS[view]}</p></div></div><button className="secondaryButton pageRefresh" onClick={() => setRefreshToken((value) => value + 1)}><RefreshCcw size={16} />Обновить</button></header>}
-      {view !== "map" && <div className="viewContainer">{view === "search" && <SearchView refreshToken={refreshToken} />}{view === "registry" && <RegistryView refreshToken={refreshToken} onOpenDeal={openDeal} />}{view === "deal" && <DealView selectedLotId={selectedLotId} />}{view === "tbankrot" && <TBankrotView refreshToken={refreshToken} />}{view === "reliability" && <ReliabilityView refreshToken={refreshToken} role={role} />}</div>}
-      <div className={view === "map" ? "mapPersistentHost active" : "mapPersistentHost"} aria-hidden={view !== "map"} inert={view !== "map" ? true : undefined}>{mapVisited && <MapView refreshToken={refreshToken} favoritesOnly={mapFavorites} active={view === "map"} onFavoriteCount={setFavoriteCount} statusContent={view === "map" ? <ServerClock /> : undefined} />}</div>
+      {view !== "map" && <div className="viewContainer">{view === "search" && <SearchView refreshToken={refreshToken} />}{view === "registry" && <RegistryView refreshToken={refreshToken} onOpenDeal={openDeal} onPreviewAddress={(address) => { openView("map"); setAddressPreview({ address }); }} />}{view === "deal" && <DealView selectedLotId={selectedLotId} />}{view === "tbankrot" && <TBankrotView refreshToken={refreshToken} />}{view === "reliability" && <ReliabilityView refreshToken={refreshToken} role={role} />}</div>}
+      <div className={view === "map" ? "mapPersistentHost active" : "mapPersistentHost"} aria-hidden={view !== "map"} inert={view !== "map" ? true : undefined}>{mapVisited && <MapView refreshToken={refreshToken} addressPreview={addressPreview} favoritesOnly={mapFavorites} active={view === "map"} onFavoriteCount={setFavoriteCount} statusContent={view === "map" ? <ServerClock /> : undefined} />}</div>
       {view !== "map" && <ServerClock />}
     </section>
   </main>;

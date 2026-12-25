@@ -467,7 +467,7 @@ describe("direct Yandex tile transport", () => {
     fireEvent.click(screen.getByRole("button", { name: "Показать адрес на этой карте" }));
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "preview-address", address: "г. Тверь, ул. Дарвина, д. 4, корп. 2" }), "*");
     act(() => send(frame, "bankrotai-address-search-error"));
-    expect(await screen.findByText("Поиск адреса Яндекс недоступен. Используйте ссылку в карточке лота.")).toBeInTheDocument();
+    expect(await screen.findByText("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты.")).toBeInTheDocument();
   });
 
   it("keeps the four core rows visible when lot detail loading fails", async () => {

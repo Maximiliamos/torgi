@@ -5,7 +5,7 @@ latitude/longitude markers; rendering does not resolve an address. The native
 SearchControl now lets an operator enter an address and view Yandex's own
 search result on the same map. The selected lot card can also submit its building address on explicit click without a new tab. It searches beyond the current viewport,
 hides separate address suggestions, and does not add the result
-to the BankrotAI lot manager. The ordinary registry and selected map lot
+to the BankrotAI lot manager. The ordinary registry can open the same embedded map and invoke the native search even for a lot without coordinates. The request is dispatched only once after the map reports readiness; an unavailable map retains an external search link. The ordinary registry and selected map lot
 card also link to a Yandex Maps building search, including when coordinates
 are missing, invalidated, or the map service fails. This is a separate,
 user-initiated viewing operation. It neither confirms a cadastral identity
