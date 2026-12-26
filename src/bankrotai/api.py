@@ -313,8 +313,13 @@ async def log_requests(request: Request, call_next):
     # only stable, non-spoofable rate-limit key for authenticated traffic.
     client_ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
     rate_limit_key = f"user:{actor.id}" if actor is not None else f"ip:{client_ip}"
+    if actor is not None and request.method == "GET":
+        rate_limit_key += _map_rate_bucket(request.url.path, request.query_params.get("purpose"))
     if not await asyncio.to_thread(_consume_rate_limit, rate_limit_key):
-        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+        return JSONResponse(
+            status_code=429, content={"detail": "Rate limit exceeded"},
+            headers={"Retry-After": str(60 - int(time.time()) % 60)},
+        )
 
     start_time = time.time()
     logger.info("Incoming request: request_id=%s method=%s url=%s", request_id, request.method, request.url)
@@ -340,6 +345,14 @@ async def log_requests(request: Request, call_next):
         except Exception:
             logger.exception("Failed to persist API diagnostic event")
         return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+
+def _map_rate_bucket(path: str, purpose: str | None) -> str:
+    if path.startswith(("/api/map/tiles/", "/api/map/yandex-tiles/", "/api/map/filtered-tiles/")):
+        return ":tiles"
+    if path.startswith("/api/map/lots/") and path.rsplit("/", 1)[-1].isdigit():
+        return ":grouping" if purpose == "grouping" else ":detail"
+    return ""
+
 
 def _consume_rate_limit(client_id: str) -> bool:
     base_limit = max(settings.api_rate_limit_per_minute, 1)

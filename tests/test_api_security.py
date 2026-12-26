@@ -105,3 +105,14 @@ def test_read_only_local_postgres_requires_explicit_trust_and_known_hostname() -
     settings.database_trusted_local = True
     settings.database_url = "postgresql+psycopg://bankrotai:secure-password@remote-db:5432/bankrotai"
     assert any("sslmode=require" in error for error in settings.production_configuration_errors())
+
+
+def test_map_traffic_isolation():
+    bucket = api._map_rate_bucket
+    assert len({
+        bucket("/api/map/lots/15", None),
+        bucket("/api/map/lots/15", "grouping"),
+        bucket("/api/map/yandex-tiles/version/1/2/3", None),
+        bucket("/api/operations/progress", None),
+    }) == 4
+    assert bucket("/api/map/lots/15", "random") == bucket("/api/map/lots/16", None)

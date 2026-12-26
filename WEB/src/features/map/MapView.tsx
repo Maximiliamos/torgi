@@ -571,7 +571,7 @@ function YandexDesktopMap({
 
   const groupListener = React.useRef(onPublicationGroups);
   React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
-  const publicationResolver = React.useMemo(() => new MapPublicationResolver(fetchMapLotDetail, groups => {
+  const publicationResolver = React.useMemo(() => new MapPublicationResolver(id => fetchMapLotDetail(id, "grouping"), groups => {
     postCommand("set-publication-groups", { groups });
     if (groups.length) groupListener.current(groups);
   }), [postCommand]);
@@ -1462,12 +1462,33 @@ export function MapView({
     setDetailLoading(true);
     setDetailError("");
     let cancelled = false;
-    Promise.all([
-      fetchMapLotDetail(selectedLotId),
-      Promise.allSettled(selectedPublicationIds.filter(id => id !== selectedLotId).map(id => fetchMapLotDetail(id))),
-    ])
-      .then(([primary, copies]) => publicationSources(primary, copies.flatMap(item => item.status === "fulfilled" ? [item.value] : [])))
-      .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const primary = fetchMapLotDetail(selectedLotId).catch(async error => {
+      if (cancelled || !(error instanceof ApiError) || error.status !== 429) throw error;
+      setDetailError("Лимит запросов. Повторим загрузку автоматически.");
+      await new Promise(resolve => { retryTimer = setTimeout(resolve, (error.retryAfter || 60) * 1000); });
+      if (cancelled) throw error;
+      setDetailError("");
+      return fetchMapLotDetail(selectedLotId);
+    });
+    const display = (value: MapLot) => {
+      if (cancelled) return;
+      setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status });
+      setSelectedTilePreview(null);
+      setDetailLoading(false);
+    };
+    primary.then(async value => {
+        if (cancelled) return;
+        display(value);
+        const copies: MapLot[] = [];
+        for (const id of selectedPublicationIds) {
+          if (cancelled) return;
+          if (id === selectedLotId) continue;
+          try { copies.push(await fetchMapLotDetail(id, "grouping")); }
+          catch { /* The selected lot is still available. */ }
+        }
+        if (copies.length) display(publicationSources(value, copies));
+      })
       .catch((err) => {
         if (!cancelled)
           setDetailError(
@@ -1479,7 +1500,7 @@ export function MapView({
           );
       })
       .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [selectedLotId, selectedPublicationIds]);
   React.useEffect(() => {
     Promise.all([fetchRegions(), fetchCurrentUser()])
