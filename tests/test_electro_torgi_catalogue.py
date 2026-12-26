@@ -305,3 +305,24 @@ def test_alternative_observed_route_requires_explicit_detail_form_and_clock(
         parse_procedure(raw.replace(form_name, "Неподтвержденная форма"), url=url, expected=expected)
     with pytest.raises(ElectroCatalogueError):
         parse_procedure(raw.replace("Дата проведения торгов", "Дата подведения итогов"), url=url, expected=expected)
+
+def test_browser_replay_without_network():
+    from bankrotai.connectors.etp_sources.electro_replay import replay
+
+    def entry(url, text, status=200):
+        return {"request": {"method": "GET", "url": url},
+                "response": {"status": status, "content": {"text": text}}}
+
+    html = listing(cards=card(43115).replace("24.12.2026", "16.11.2026").replace("08.02.2027", "25.12.2026"))
+    detail = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
+    entries = [entry(LISTING_URL, html), entry(detail, _PROCEDURE_HTML)]
+    har = {"log": {"entries": entries}}
+    pending = replay(har)
+    assert not pending["verified_lots"] and not pending["complete_capture"]
+    entries.append(entry(pending["missing_documents"][0], _INDIVIDUAL_HTML))
+    result = replay(har)
+    assert result["verified_lots"]["electro-torgi.ru:oaof-43115-38942"]["price"] == 3150000
+    assert not result["safe_for_archival"] and not result["complete_capture"]
+    entries.append(entry(LISTING_URL, "", 429))
+    with pytest.raises(ValueError, match="429"):
+        replay(har)

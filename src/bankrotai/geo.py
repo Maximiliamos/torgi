@@ -1580,13 +1580,12 @@ def resolve_lot_geo(
     property_category: str | None = None,
 ) -> CadastralObjectResult | None:
     attempts: list[dict[str, Any]] = []
-    cadastral_number, identity_error = single_cadastral_identity(cadastral_number, cadastral_numbers)
+    primary = cadastral_number
+    cadastral_number, identity_error = single_cadastral_identity(primary, cadastral_numbers)
     if identity_error:
-        return CadastralObjectResult(
-            query="", source="geocoding_chain", confidence="none", status="GEOCODING_FAILED",
-            error=f"validation:{identity_error}",
-            attempts=[{"source": "cadastral_identity", "valid": False, "reason": identity_error}],
-        )
+        from bankrotai.services.geo_multi_address import resolve_identity_error
+        return resolve_identity_error(identity_error, primary, cadastral_numbers, address,
+                                      region_code, region_name, bulk)
     cadastral_candidates = [cadastral_number] if cadastral_number else []
 
     if cadastral_candidates:

@@ -32,7 +32,17 @@ def final_geo_result_allowed(lot, result):
         if session is None or not can_save_center(session, lot, result):
             return False
     cadastre, identity_error = single_cadastral_identity(lot.cadastral_number, lot.cadastral_numbers)
-    if identity_error:
+    if identity_error == "ambiguous_cadastral_identity" and getattr(lot, "address", None):
+        from bankrotai.services.geo_multi_address import common_region, verified_point
+
+        region = common_region(lot.cadastral_number, lot.cadastral_numbers, lot.address,
+                               lot.region_code, lot.region_name)
+        valid = (getattr(lot, "current_geo_lat", None) is None and getattr(lot, "current_geo_lon", None) is None
+                 and any(a.get("source") == "multi_asset_address" and a.get("valid") is True
+                         for a in result.attempts or [] if isinstance(a, dict))
+                 and verified_point(result, lot.address, region, lot.region_name))
+        reason = "multi_asset_address_unverified"
+    elif identity_error:
         valid, reason = False, identity_error
     else:
         valid, reason = validate_geocoding_result(result, cadastral_number=cadastre,

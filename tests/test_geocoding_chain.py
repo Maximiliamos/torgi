@@ -97,7 +97,7 @@ def test_bulk_mode_skips_slow_fallbacks(monkeypatch) -> None:
 
 
 def test_bulk_mode_does_not_locate_unproven_alternate_cadastre(monkeypatch) -> None:
-    alternate = "76:23:050309:2209"
+    alternate = "77:23:050309:2209"
     calls: list[str] = []
 
     def nspd_search(query: str):
