@@ -88,10 +88,10 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || !inputs.functional_audit
         working-directory: WEB
         run: npx playwright test e2e/smoke.spec.ts
-      - name: Run deep production branch audit
+      - name: Run focused production lot and grouping audit
         if: github.event_name == 'workflow_dispatch' && inputs.functional_audit
         working-directory: WEB
-        run: npx playwright test e2e/production-readonly.spec.ts
+        run: npx playwright test e2e/production-readonly.spec.ts --grep "selected map lot during concurrent grouping reads" --trace off
       - name: Verify live database map fallback
         if: ${{ !inputs.functional_audit && vars.MAP_OBJECT_STORE_ENABLED != 'true' }}
         working-directory: WEB

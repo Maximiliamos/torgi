@@ -448,3 +448,36 @@ test("real production auth, registry, sources, GEO, images and source links", as
   await attachFailures(testInfo, failures);
   expect(failures, "No unknown browser/runtime/network/5xx failures are allowed").toEqual([]);
 });
+
+test("selected map lot during concurrent grouping reads", async ({ page }) => {
+  test.setTimeout(150000);
+  const limiting: number[] = [];
+  page.on("response", r => {
+    if (new URL(r.url()).pathname.startsWith("/api/") && r.status() === 429) limiting.push(429);
+  });
+  await login(page);
+  const release = await browserJson<{commit: string}>(page, "/deployment.json");
+  expect(release.body.commit).toBe("12da14f719764fe417e18de96e518681f8c2702b");
+  const results = await page.evaluate(async () => {
+    const counts: Record<string,number> = {};
+    for (let i=0; i<10; i++) {
+      const paths = ["/api/map/lots/1057393", "/api/map/lots/1069717?purpose=grouping",
+        "/api/map/lots/1454363?purpose=grouping"];
+      await Promise.all(paths.map(async (path,index) => {
+        const response = await fetch(path, {credentials:"same-origin", cache:"no-store"});
+        const key = (index === 0 ? "card" : "grouping") + response.status;
+        counts[key] = (counts[key] || 0) + 1;
+        if (response.ok && !index) {
+          const lot = await response.json();
+          if (lot.id !== 1057393 || !lot.cadastral_number || !lot.auction_at || !lot.application_deadline ||
+               !Number.isFinite(lot.lat) || !Number.isFinite(lot.lon)) throw Error("Incomplete card");
+        }
+      }));
+      await new Promise(resolve => setTimeout(resolve, 600));
+    }
+    return counts;
+  });
+  console.log("Map responses", results, "rate-limited", limiting.length);
+  expect(results).toEqual({card200:10,grouping200:20});
+  expect(limiting).toHaveLength(0);
+});
