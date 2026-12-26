@@ -79,8 +79,9 @@ def _mutate(token: str, *, reserve: bool, approval_epoch: float | None = None,
             if reserve:
                 if state["active"] is not None:
                     raise SourceAccessBlocked("retry cooldown: Electro unresolved request ownership; review required")
-                if not _number(approval_epoch) or approval_epoch is None or approval_epoch > now:
-                    raise SourceAccessBlocked("Electro initial operator approval required")
+                refused_at = state["refused_at"]
+                if refused_at is not None and (approval_epoch is None or approval_epoch <= refused_at):
+                    raise SourceAccessBlocked("Electro provider refused access; renewed operator approval required")
                 if state["retry_until"] is not None and now < state["retry_until"]:
                     raise SourceAccessBlocked("retry cooldown: Electro durable provider timeout")
                 attempts = [t for t in state["attempts"] if t >= now - 86400]

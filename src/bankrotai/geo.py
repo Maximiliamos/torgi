@@ -1580,7 +1580,22 @@ def resolve_lot_geo(
     property_category: str | None = None,
 ) -> CadastralObjectResult | None:
     attempts: list[dict[str, Any]] = []
-    cadastral_number, identity_error = single_cadastral_identity(cadastral_number, cadastral_numbers)
+    primary = cadastral_number
+    cadastral_number, identity_error = single_cadastral_identity(primary, cadastral_numbers)
+    if identity_error == "ambiguous_cadastral_identity":
+        from bankrotai.services.geo_multi_address import common_region, verified_point
+
+        region = common_region(primary, cadastral_numbers, address, region_code, region_name)
+        if region:
+            point = resolve_lot_geo(address=address, region_name=region_name, region_code=region,
+                                    bulk=bulk, property_category=property_category)
+            if point is not None and verified_point(point, address, region, region_name):
+                point.attempts = list(point.attempts or []) + [
+                    {"source": "multi_asset_address", "valid": True, "reason": "verified_house"}]
+                return point
+            if point is not None and point.lat is None:
+                return point
+            identity_error = "multi_asset_address_unverified"
     if identity_error:
         return CadastralObjectResult(
             query="", source="geocoding_chain", confidence="none", status="GEOCODING_FAILED",

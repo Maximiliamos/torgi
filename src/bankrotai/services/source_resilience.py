@@ -366,7 +366,6 @@ def source_resilience_status(
     return {
         "source_system": source_system,
         "provider_access_hold": access_hold(state, now=current) or electro_browser_hold(state, now=current),
-        "electro_verification": source_system == ELECTRO_TORGI and bool(metadata.get("last_electro_challenge")),
         "circuit_state": circuit_state,
         "circuit_open_until": open_until,
         "next_retry_at": _parse_timestamp(metadata.get("next_retry_at")),
@@ -547,8 +546,6 @@ def record_source_outcome(
             "network_fingerprint": source_network_fingerprint(),
         }
     )
-    if source_system == ELECTRO_TORGI:
-        metadata["last_electro_challenge"] = electro_challenge
     state.status = "failed"
     state.last_failure_at = now
     state.last_error = (classification.reason or classification.category)[:5000]
@@ -686,7 +683,8 @@ def sources_due_for_probe(session: Session, *, now: datetime | None = None) -> l
         if state.source_system == ELECTRO_TORGI:
             if status["provider_access_hold"] or (status["next_retry_at"] and status["next_retry_at"] > current):
                 continue
-            # A normal probe may resume after both cooldowns under the original approval.
+            # A renewed operator approval may authorize a single normal probe
+            # of the previously observed challenge; never retry the held state.
             if (state.metadata_json or {}).get(ELECTRO_HOLD_KEY) and status["last_error_category"] == "access_limited":
                 values.add(state.source_system)
                 continue
@@ -824,8 +822,6 @@ def record_source_probe(
             metadata[REFUSAL_KEY] = now.isoformat()
         if source_system == "fedresurs.ru" and classification.http_status in {401, 403, 451}:
             metadata["fedresurs_access_refused_at"] = now.isoformat()
-        if source_system == ELECTRO_TORGI:
-            metadata["last_electro_challenge"] = browser_verification_observed(error)
         if source_system == ELECTRO_TORGI and browser_verification_observed(error):
             metadata[ELECTRO_HOLD_KEY] = now.isoformat()
             if classification.retry_after_seconds is not None:

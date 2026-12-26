@@ -322,10 +322,7 @@ def source_access_error(session, source: str) -> str | None:
     if status.get("provider_access_hold"):
         from bankrotai.services.source_resilience import provider_access_hold_reason
         return provider_access_hold_reason(source)
-    if status["last_error_category"] == "authentication" or (
-        status["last_error_category"] == "access_limited"
-        and not (source == "electro-torgi.ru" and status.get("electro_verification"))
-    ):
+    if status["last_error_category"] in {"authentication", "access_limited"}:
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)
     if status["circuit_state"] in {"open", "half_open"}:
@@ -787,7 +784,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             else:
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
                                  prioritize_zero=spec.source_id != "tbankrot.ru",
-                                 prioritize_review=self.scheduled and self.refresh_closures)
+                                 prioritize_review=self.refresh_closures and (
+                                     self.scheduled or (self.refresh_card_facts and spec.source_id == "bidexpert.ru")
+                                 ))
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
