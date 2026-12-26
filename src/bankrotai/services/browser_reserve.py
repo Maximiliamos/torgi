@@ -23,7 +23,7 @@ _EXTRA = {
     "torgi.gov.ru": {"torgi.gov.ru"},
     "torgi-russia.ru": {"xn----etbpba5admdlad.xn--p1ai"},
     "bidexpert.ru": {"bidexpert.ru"},
-    "lot-online.ru": {"catalog.lot-online.ru", "arrested.lot-online.ru", "bankruptcy.lot-online.ru"},
+    "lot-online.ru": {"catalog.lot-online.ru", "arrested.lot-online.ru", "bankruptcy.lot-online.ru", "sales.lot-online.ru"},
     "m-ets.ru": {"meetings.m-ets.ru"},
 }
 _SHELL = re.compile(
@@ -128,11 +128,14 @@ def response_hook(source, response, **kwargs):
             or "Authorization" in response.request.headers or response.request.body
             or not permitted(response.url, hosts(source))):
         return response
+    # A transport error belongs to the source retry policy. Reading this
+    # inside the rendering exception guard could leave an exhausted socket.
+    original = response.content
     try:
         enc = response.encoding
         if enc and enc.lower() == "iso-8859-1" and "charset" not in response.headers["Content-Type"].lower():
             enc = None
-        rendered = load(source, response.url, response.content, enc)
+        rendered = load(source, response.url, original, enc)
         if rendered:
             response._content = rendered
             response.encoding = "utf-8"

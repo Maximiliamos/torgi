@@ -82,3 +82,23 @@ def test_pause_rechecked_at_dispatch(renderer, monkeypatch):
                         Mock(side_effect=RuntimeError("paused")))
     assert reserve.load("bidexpert.ru", URL, SHELL) is None
     renderer.assert_not_called()
+
+
+def test_broken_body_is_retried_by_source_before_any_render(renderer):
+    from bankrotai.connectors.transient_http import request_with_retries
+
+    class Interrupted:
+        def stream(self, *args, **kwargs):
+            yield b"<main>"
+            raise requests.exceptions.ChunkedEncodingError("incomplete body")
+
+    broken = document()
+    broken.raw = Interrupted()
+    broken._content = False
+    fresh = document()
+    pages = iter((broken, fresh))
+    session = Mock()
+    session.request.side_effect = lambda *a, **k: reserve.response_hook("bidexpert.ru", next(pages))
+    session.get.side_effect = session.request.side_effect
+    assert request_with_retries(session, "get", URL, delays=(0,)).content == DONE
+    renderer.assert_called_once()
