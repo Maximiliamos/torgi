@@ -733,6 +733,8 @@ class MetsPublicPilot:
         placeholder_seen = False
         attempts = iter((0.5, 1.0, 2.0, None))
         for request_url in candidates:
+            extended_read = False
+            extended_used = False
             for delay in attempts:
                 response = None
                 stream_detail = detail and isinstance(self.session, requests.Session)
@@ -745,11 +747,13 @@ class MetsPublicPilot:
                     if before_request is not None:
                         before_request(request_url)
                     kwargs = {
-                        "timeout": (5, 20), "allow_redirects": False,
+                        "timeout": (5, 75 if extended_read else 20), "allow_redirects": False,
                         "headers": {"User-Agent": "TORGI-source-quality-pilot/0.1", "Accept": "text/html"},
                     }
                     if stream_detail:
                         kwargs["stream"] = True
+                    extended_used = extended_used or extended_read
+                    extended_read = False
                     response = self.session.get(request_url, **kwargs)
                     if response.status_code in {401, 403, 429}:
                         response.raise_for_status()
@@ -800,7 +804,15 @@ class MetsPublicPilot:
                     return html
                 except requests.exceptions.SSLError:
                     raise
-                except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+                except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+                    # iter_content wraps urllib3 read timeouts as ConnectionError.
+                    # Allow one longer read only after a successful HTML response on this origin.
+                    from urllib3.exceptions import ReadTimeoutError
+                    extended_read = bool(
+                        stream_detail and not extended_used and response is not None and response.status_code == 200
+                        and (isinstance(exc, requests.ReadTimeout)
+                             or (exc.args and isinstance(exc.args[0], ReadTimeoutError)))
+                    )
                     if delay is None:
                         raise
                     time.sleep(delay)
