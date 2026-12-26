@@ -27,6 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from redis import Redis
 from redis.exceptions import RedisError
 
+from bankrotai.services.map_rate import rate_limit_identity
 from bankrotai.db import (
     session_scope,
     read_session_scope,
@@ -308,13 +309,7 @@ async def log_requests(request: Request, call_next):
         request.state.authenticated_user = actor
 
     actor = getattr(request.state, "authenticated_user", None)
-    # Cloudflare replaces CF-Connecting-IP with a shared Worker address on
-    # cross-zone subrequests.  A verified session identity is therefore the
-    # only stable, non-spoofable rate-limit key for authenticated traffic.
-    client_ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
-    rate_limit_key = f"user:{actor.id}" if actor is not None else f"ip:{client_ip}"
-    if actor is not None and request.method == "GET":
-        rate_limit_key += _map_rate_bucket(request.url.path, request.query_params.get("purpose"))
+    rate_limit_key = rate_limit_identity(request, actor)
     if not await asyncio.to_thread(_consume_rate_limit, rate_limit_key):
         return JSONResponse(
             status_code=429, content={"detail": "Rate limit exceeded"},
@@ -345,14 +340,6 @@ async def log_requests(request: Request, call_next):
         except Exception:
             logger.exception("Failed to persist API diagnostic event")
         return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
-
-def _map_rate_bucket(path: str, purpose: str | None) -> str:
-    if path.startswith(("/api/map/tiles/", "/api/map/yandex-tiles/", "/api/map/filtered-tiles/")):
-        return ":tiles"
-    if path.startswith("/api/map/lots/") and path.rsplit("/", 1)[-1].isdigit():
-        return ":grouping" if purpose == "grouping" else ":detail"
-    return ""
-
 
 def _consume_rate_limit(client_id: str) -> bool:
     base_limit = max(settings.api_rate_limit_per_minute, 1)

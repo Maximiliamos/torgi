@@ -108,7 +108,7 @@ def test_read_only_local_postgres_requires_explicit_trust_and_known_hostname() -
 
 
 def test_map_traffic_isolation():
-    bucket = api._map_rate_bucket
+    from bankrotai.services.map_rate import _map_rate_bucket as bucket
     assert len({
         bucket("/api/map/lots/15", None),
         bucket("/api/map/lots/15", "grouping"),

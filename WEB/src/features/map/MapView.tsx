@@ -1,4 +1,5 @@
-import { MapPublicationResolver, publicationSources, type PublicationGroup } from "./mapPublications";
+import { loadSelectedLot } from "./loadSelectedLot";
+import { MapPublicationResolver, type PublicationGroup } from "./mapPublications";
 import React from "react";
 import {
   Check,
@@ -1461,46 +1462,11 @@ export function MapView({
     }
     setDetailLoading(true);
     setDetailError("");
-    let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const primary = fetchMapLotDetail(selectedLotId).catch(async error => {
-      if (cancelled || !(error instanceof ApiError) || error.status !== 429) throw error;
-      setDetailError("Лимит запросов. Повторим загрузку автоматически.");
-      await new Promise(resolve => { retryTimer = setTimeout(resolve, (error.retryAfter || 60) * 1000); });
-      if (cancelled) throw error;
-      setDetailError("");
-      return fetchMapLotDetail(selectedLotId);
-    });
-    const display = (value: MapLot) => {
-      if (cancelled) return;
+    return loadSelectedLot(selectedLotId, selectedPublicationIds, value => {
       setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status });
       setSelectedTilePreview(null);
       setDetailLoading(false);
-    };
-    primary.then(async value => {
-        if (cancelled) return;
-        display(value);
-        const copies: MapLot[] = [];
-        for (const id of selectedPublicationIds) {
-          if (cancelled) return;
-          if (id === selectedLotId) continue;
-          try { copies.push(await fetchMapLotDetail(id, "grouping")); }
-          catch { /* The selected lot is still available. */ }
-        }
-        if (copies.length) display(publicationSources(value, copies));
-      })
-      .catch((err) => {
-        if (!cancelled)
-          setDetailError(
-            err instanceof ApiError && err.status === 404
-              ? "Лот больше не доступен. На карте осталась метка предыдущей версии."
-              : err instanceof Error
-              ? `Не удалось загрузить полную карточку: ${err.message}`
-              : "Не удалось загрузить полную карточку",
-          );
-      })
-      .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; clearTimeout(retryTimer); };
+    }, setDetailError, setDetailLoading);
   }, [selectedLotId, selectedPublicationIds]);
   React.useEffect(() => {
     Promise.all([fetchRegions(), fetchCurrentUser()])

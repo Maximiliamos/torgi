@@ -226,3 +226,29 @@ def test_successful_transport_uses_official_endpoint_and_exact_query(licensed):
     assert get.call_args.kwargs["allow_redirects"] is False
     assert budget.call_count==2 and success.call_count==1
     assert "test-not-a-real-key" not in repr(result)
+
+
+def test_yandex_persists_after_reopen(licensed, tmp_path):
+    from bankrotai.db import Base, ProcessedLot, LotGeoSnapshot
+    from bankrotai.geo import apply_lot_geo_result
+    from bankrotai.services.map_view import build_map_lot_detail
+
+    candidate, _ = parse(response())
+    engine = create_engine("sqlite:///" + str(tmp_path / "synthetic.db"))
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = ProcessedLot(external_id="synthetic", source="test", source_system="test",
+                           category="real_estate", address=ADDRESS, title="Building",
+                           description="", auction_status="active")
+        session.add(lot)
+        session.flush()
+        assert apply_lot_geo_result(session, lot, candidate)
+        session.commit()
+    engine.dispose()
+    with Session(engine) as session:
+        stored = session.scalar(select(ProcessedLot))
+        snapshot = session.scalar(select(LotGeoSnapshot))
+        detail = build_map_lot_detail(session, stored.id)
+        assert stored.current_geo_source == snapshot.geo_source == "yandex"
+        assert (detail["lat"], detail["lon"]) == (56.8, 35.9)
+    engine.dispose()
