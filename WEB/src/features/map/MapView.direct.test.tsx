@@ -470,6 +470,16 @@ describe("direct Yandex tile transport", () => {
     expect(await screen.findByText("Поиск адреса Яндекс недоступен. Используйте ссылку на Яндекс Карты.")).toBeInTheDocument();
   });
 
+  it("retries a rate-limited selected lot once", async () => {
+    vi.mocked(fetchMapLotDetail).mockRejectedValueOnce(new ApiError("Rate limit exceeded", 429, 0.05));
+    const { MapView } = await import("./MapView");
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    act(() => send(frame, "bankrotai-select", { lotId: 77 }));
+    await waitFor(() => expect(fetchMapLotDetail).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Rate limit exceeded/)).not.toBeInTheDocument();
+  });
+
   it("keeps the four core rows visible when lot detail loading fails", async () => {
     vi.mocked(fetchMapLotDetail).mockRejectedValueOnce(new ApiError("detail unavailable", 503));
 

@@ -1,4 +1,5 @@
-import { MapPublicationResolver, publicationSources, type PublicationGroup } from "./mapPublications";
+import { loadSelectedLot } from "./loadSelectedLot";
+import { MapPublicationResolver, type PublicationGroup } from "./mapPublications";
 import React from "react";
 import {
   Check,
@@ -571,7 +572,7 @@ function YandexDesktopMap({
 
   const groupListener = React.useRef(onPublicationGroups);
   React.useLayoutEffect(() => { groupListener.current = onPublicationGroups; }, [onPublicationGroups]);
-  const publicationResolver = React.useMemo(() => new MapPublicationResolver(fetchMapLotDetail, groups => {
+  const publicationResolver = React.useMemo(() => new MapPublicationResolver(id => fetchMapLotDetail(id, "grouping"), groups => {
     postCommand("set-publication-groups", { groups });
     if (groups.length) groupListener.current(groups);
   }), [postCommand]);
@@ -1461,25 +1462,11 @@ export function MapView({
     }
     setDetailLoading(true);
     setDetailError("");
-    let cancelled = false;
-    Promise.all([
-      fetchMapLotDetail(selectedLotId),
-      Promise.allSettled(selectedPublicationIds.filter(id => id !== selectedLotId).map(id => fetchMapLotDetail(id))),
-    ])
-      .then(([primary, copies]) => publicationSources(primary, copies.flatMap(item => item.status === "fulfilled" ? [item.value] : [])))
-      .then((value) => { if (!cancelled) { setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status }); setSelectedTilePreview(null); } })
-      .catch((err) => {
-        if (!cancelled)
-          setDetailError(
-            err instanceof ApiError && err.status === 404
-              ? "Лот больше не доступен. На карте осталась метка предыдущей версии."
-              : err instanceof Error
-              ? `Не удалось загрузить полную карточку: ${err.message}`
-              : "Не удалось загрузить полную карточку",
-          );
-      })
-      .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; };
+    return loadSelectedLot(selectedLotId, selectedPublicationIds, value => {
+      setSelectedLot({ ...value, review_status: reviewOverrides.current.get(value.id) ?? value.review_status });
+      setSelectedTilePreview(null);
+      setDetailLoading(false);
+    }, setDetailError, setDetailLoading);
   }, [selectedLotId, selectedPublicationIds]);
   React.useEffect(() => {
     Promise.all([fetchRegions(), fetchCurrentUser()])

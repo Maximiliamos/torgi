@@ -258,7 +258,7 @@ const TEMPORARY_UNAVAILABLE_MESSAGE =
   "Сервис временно недоступен. Повторите попытку через несколько секунд.";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly retryAfter?: number) {
     super(message);
     this.name = "ApiError";
   }
@@ -332,7 +332,7 @@ export async function requestJson<T>(
     if (RETRYABLE_READ_STATUSES.has(response.status)) {
       message = TEMPORARY_UNAVAILABLE_MESSAGE;
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, Number(response.headers?.get?.("Retry-After")) || undefined);
   }
   return response.json() as Promise<T>;
 }
@@ -736,8 +736,23 @@ export const fetchMapSourceOptions = () =>
   }> }>("/api/map/sources");
 export const fetchMapLots = (query: MapViewportQuery = {}) =>
   requestJson<MapLotsResponse>("/api/map/lots", query);
-export const fetchMapLotDetail = (lotId: number) =>
-  requestJson<MapLot>(`/api/map/lots/${lotId}`);
+export const fetchMapLotDetail = (lotId: number, purpose?: "grouping") =>
+  purpose === "grouping" ? fetchGroupingDetail(lotId) : requestJson<MapLot>(`/api/map/lots/${lotId}`);
+
+let nextGroupingRead = 0;
+async function fetchGroupingDetail(id: number): Promise<MapLot> {
+  const start = Math.max(Date.now(), nextGroupingRead);
+  nextGroupingRead = start + 350;
+  if (start > Date.now()) await new Promise(resolve => setTimeout(resolve, start - Date.now()));
+  try {
+    return await requestJson<MapLot>(`/api/map/lots/${id}`, { purpose: "grouping" });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429)
+      nextGroupingRead = Date.now() + 1000 * (error.retryAfter || 60);
+    throw error;
+  }
+}
+
 export const fetchMapReviewStatuses = (ids: number[]) =>
   requestJson<{ items: Array<{ id: number; review_status: string | null; inactive?: boolean }> }>(
     "/api/map/review-statuses",

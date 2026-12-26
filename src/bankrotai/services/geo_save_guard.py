@@ -13,6 +13,11 @@ def final_geo_result_allowed(lot, result):
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
+    if result.source == "yandex":
+        from bankrotai.services.yandex_geocoder import BUILDING_CATEGORIES, policy
+        if (policy() is None or lot.category not in BUILDING_CATEGORIES
+                or lot.current_geo_lat is not None or lot.current_geo_lon is not None):
+            return False
     if result.source == "reestr54" and (lot.current_geo_lat is not None or lot.current_geo_lon is not None):
         # The pilot can fill gaps, not move an existing map point or override
         # a hand-checked location during forced re-geocoding.
@@ -46,7 +51,7 @@ def _same_inputs(lot, item, expected_key):
     current = GeoWorkItem(
         lot.id, lot.cadastral_number, lot.cadastral_numbers, lot.address,
         lot.title, lot.description, lot.region_name, lot.region_code,
-        source_system=lot.source_system, external_id=lot.external_id,
+        source_system=lot.source_system, external_id=lot.external_id, category=lot.category,
     )
     return (
         lot.id == item.lot_id and not lot.is_archived

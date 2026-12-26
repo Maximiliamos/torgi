@@ -27,6 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from redis import Redis
 from redis.exceptions import RedisError
 
+from bankrotai.services.map_rate import rate_limit_identity
 from bankrotai.db import (
     session_scope,
     read_session_scope,
@@ -308,13 +309,12 @@ async def log_requests(request: Request, call_next):
         request.state.authenticated_user = actor
 
     actor = getattr(request.state, "authenticated_user", None)
-    # Cloudflare replaces CF-Connecting-IP with a shared Worker address on
-    # cross-zone subrequests.  A verified session identity is therefore the
-    # only stable, non-spoofable rate-limit key for authenticated traffic.
-    client_ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
-    rate_limit_key = f"user:{actor.id}" if actor is not None else f"ip:{client_ip}"
+    rate_limit_key = rate_limit_identity(request, actor)
     if not await asyncio.to_thread(_consume_rate_limit, rate_limit_key):
-        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+        return JSONResponse(
+            status_code=429, content={"detail": "Rate limit exceeded"},
+            headers={"Retry-After": str(60 - int(time.time()) % 60)},
+        )
 
     start_time = time.time()
     logger.info("Incoming request: request_id=%s method=%s url=%s", request_id, request.method, request.url)

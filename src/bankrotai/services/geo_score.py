@@ -28,7 +28,7 @@ def geocoding_result_quality_score(
     source = str(result.source or "").casefold()
     if source.startswith("nspd") or source.startswith("ik12"):
         score += 20
-    elif source in {"photon", "nominatim", "address_geocoder"}:
+    elif source in {"photon", "nominatim", "address_geocoder", "yandex"}:
         score += 10
 
     expected_cad = re.sub(r"\s+", "", str(cadastral_number or ""))

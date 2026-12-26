@@ -41,6 +41,12 @@ jobs:
       FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT: ${{ vars.FEDRESURS_AUTOMATIC_ACCESS_APPROVED_AT }}
       GEO_REESTR54_ENABLED: ${{ vars.GEO_REESTR54_ENABLED == 'true' && 'true' || 'false' }}
       GEO_BULK_REESTR54_FALLBACK: ${{ vars.GEO_BULK_REESTR54_FALLBACK == 'true' && 'true' || 'false' }}
+      GEO_YANDEX_ENABLED: ${{ vars.GEO_YANDEX_ENABLED == 'true' && 'true' || 'false' }}
+      GEO_YANDEX_PERSISTENT_MAP_STORAGE_AUTHORIZED: ${{ vars.GEO_YANDEX_PERSISTENT_MAP_STORAGE_AUTHORIZED == 'true' && 'true' || 'false' }}
+      GEO_YANDEX_STORAGE_AGREEMENT: ${{ secrets.GEO_YANDEX_STORAGE_AGREEMENT }}
+      GEO_YANDEX_LICENSE_EXPIRES_AT: ${{ vars.GEO_YANDEX_LICENSE_EXPIRES_AT }}
+      GEO_YANDEX_DAILY_LIMIT: ${{ vars.GEO_YANDEX_DAILY_LIMIT || '100' }}
+      YANDEX_GEOCODER_API_KEY: ${{ secrets.YANDEX_GEOCODER_API_KEY }}
       MAP_S3_ENABLED: ${{ vars.MAP_OBJECT_STORE_ENABLED || 'false' }}
       MAP_S3_ENDPOINT: ${{ vars.REGRU_S3_ENDPOINT || 'https://s3.regru.cloud' }}
       MAP_S3_BUCKET: ${{ vars.REGRU_S3_BUCKET || 'sterdez-map' }}
@@ -875,12 +881,22 @@ jobs:
             if ($spec.Beat) {
               $workerArgs += @('--beat', '--schedule', '/tmp/celerybeat-schedule')
             }
+            # Sensitive Yandex credentials are exposed only to the dedicated GEO worker.
+            $geoYandexEnv = @()
+            if ($spec.Name -eq $env:GEO_WORKER_CONTAINER) {
+              foreach ($name in @('GEO_YANDEX_ENABLED', 'GEO_YANDEX_PERSISTENT_MAP_STORAGE_AUTHORIZED',
+                'GEO_YANDEX_STORAGE_AGREEMENT', 'GEO_YANDEX_LICENSE_EXPIRES_AT',
+                'GEO_YANDEX_DAILY_LIMIT', 'YANDEX_GEOCODER_API_KEY')) {
+                $geoYandexEnv += @('--env', $name)
+              }
+            }
             docker run --detach --restart unless-stopped `
               --log-opt max-size=20m --log-opt max-file=5 `
               --name $spec.Name `
               --network $env:DOCKER_NETWORK `
               --env-file (Join-Path $env:CONFIG_ROOT 'home-ingestion-worker.env') `
               --env "BANKROTAI_DEPLOY_SHA=${env:GITHUB_SHA}" `
+              @geoYandexEnv `
               --mount "type=bind,source=$env:CONFIG_ROOT\tbankrot-auth,target=/run/tbankrot-auth,readonly" `
               --no-healthcheck `
               --read-only `
