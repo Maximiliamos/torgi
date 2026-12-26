@@ -145,6 +145,12 @@ def _read_bounded_detail_html(
         text = bytes(body).decode(encoding, errors="replace")
     except LookupError:
         text = bytes(body).decode("utf-8", errors="replace")
+    if not truncated and getattr(response, "url", None) and getattr(response, "request", None):
+        from bankrotai.services.browser_reserve import response_hook
+        response._content = bytes(body)
+        response._content_consumed = True
+        if response_hook("m-ets.ru", response).content != bytes(body):
+            text = response.text
     return _BoundedDetailHtml(text, truncated=truncated)
 
 

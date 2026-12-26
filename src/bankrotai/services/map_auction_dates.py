@@ -796,6 +796,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             self._upsert_source_run(run_id, result, finished_at=utc_now())
             return result
         connector = self.connector_factory(spec.source_id) if ids else None
+        from bankrotai.services.browser_reserve import attach
+        attach(connector, spec.source_id)
         last_request = 0.0
         failures = 0
         stopped = False
