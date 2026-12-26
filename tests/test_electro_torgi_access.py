@@ -128,8 +128,7 @@ def test_recovery_requires_approval_and_waits_for_stated_delay(factory, monkeypa
         after = state["next_retry_at"] + timedelta(seconds=1)
         assert SOURCE not in sources_due_for_probe(session, now=after)
         monkeypatch.setenv(APPROVAL_ENV, (state["last_probe_at"] - timedelta(seconds=1)).isoformat() + "Z")
-        assert SOURCE not in sources_due_for_probe(session, now=after)
-        monkeypatch.setenv(APPROVAL_ENV, (state["last_probe_at"] + timedelta(seconds=1)).isoformat() + "Z")
+        assert SOURCE in sources_due_for_probe(session, now=after)
         assert SOURCE not in sources_due_for_probe(session, now=after - timedelta(minutes=5))
         assert SOURCE in sources_due_for_probe(session, now=after)
         monkeypatch.setattr("bankrotai.services.source_resilience.utc_now", lambda: after)
@@ -183,3 +182,23 @@ def test_http200_challenge_persists_hold_across_fresh_redis_state(factory, monke
         assert result["classification"]["category"] == "access_limited"
         assert not source_retry_decision(session, SOURCE)["schedule"]
         assert source_resilience_status(session, SOURCE)["provider_access_hold"]
+
+
+@pytest.mark.parametrize("record", [record_source_probe, record_source_outcome])
+def test_original_approval_resumes_after_minimum_cooldown(factory, monkeypatch, record):
+    from bankrotai.services import map_auction_dates as dates
+
+    monkeypatch.setenv(APPROVAL_ENV, "2025-01-01T00:00:00Z")
+    with factory() as session:
+        record(session, SOURCE, success=False, error=BROWSER_OBSERVATION)
+        row = session.scalar(select(SourceHealthState).where(SourceHealthState.source_system == SOURCE))
+        observed = datetime.fromisoformat(row.metadata_json[HOLD_KEY]).replace(tzinfo=None)
+        before = observed + timedelta(seconds=899)
+        after = observed + timedelta(seconds=901)
+        assert source_resilience_status(session, SOURCE, now=before)["provider_access_hold"]
+        assert not source_resilience_status(session, SOURCE, now=after)["provider_access_hold"]
+        monkeypatch.setattr("bankrotai.services.source_resilience.utc_now", lambda: after)
+        monkeypatch.setattr(dates, "utc_now", lambda: after)
+        assert dates.source_access_error(session, SOURCE) is None
+        record(session, SOURCE, success=False, error="HTTP 403 access denied")
+        assert dates.source_access_error(session, SOURCE) is not None

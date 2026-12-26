@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import requests
@@ -120,4 +120,7 @@ def browser_hold(state, *, now: datetime | None = None) -> bool:
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     approved = parse_timestamp(os.environ.get(APPROVAL_ENV))
-    return approved is None or approved <= observed or approved > current
+    # Keep initial consent and the provider deadline, without requiring a new timestamp.
+    retry = parse_timestamp(metadata.get("next_retry_at"))
+    until = observed + timedelta(minutes=15)
+    return approved is None or approved > current or current < max(until, retry or until)

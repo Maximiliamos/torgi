@@ -68,7 +68,7 @@ def test_rolling_hour_and_day_windows_are_persistent(monkeypatch, offline_redis)
     get_slot("next-day")
 
 
-def test_unknown_request_stays_owned_and_refusal_requires_new_approval(monkeypatch, offline_redis):
+def test_unknown_request_stays_owned_and_refusal_respects_retry_after(monkeypatch, offline_redis):
     install_sqlite_ledger(monkeypatch, offline_redis)
     get_slot("first")
     offline_redis.values.clear()
@@ -79,10 +79,11 @@ def test_unknown_request_stays_owned_and_refusal_requires_new_approval(monkeypat
         quota.finish_request("other")
     quota.finish_request("first", refused=True, retry_after=7200)
     offline_redis.values.clear()
-    offline_redis.advance(7210)
-    with pytest.raises(SourceAccessBlocked, match="renewed operator approval"):
-        get_slot("old-approval")
-    get_slot("fresh", approval=quota._epoch_now() - 1)
+    offline_redis.advance(7199)
+    with pytest.raises(SourceAccessBlocked, match="provider timeout"):
+        get_slot("early")
+    offline_redis.advance(2)
+    get_slot("old-approval")
 
 
 def test_missing_or_corrupt_quota_never_reinitialized(monkeypatch, offline_redis):
@@ -144,12 +145,17 @@ def test_real_ledger_probe_counts_robots_and_listing_then_durable_refusal(monkey
         assert len(data["attempts"]) == 2 and data["active"] is None
         assert data["refused_at"] is not None
     offline_redis.values.clear()
-    offline_redis.advance(7210)
+    offline_redis.advance(7199)
     with mock_browser({}) as (blocked, _, _, _), patch("requests.get") as direct:
         result = probe_public_catalogue()
-    assert not result["success"] and "renewed operator approval" in result["error"]
+    assert not result["success"] and "provider timeout" in result["error"]
     assert not blocked.robots_calls and not blocked.calls
     direct.assert_not_called()
+    offline_redis.advance(2)
+    from test_electro_torgi_catalogue import listing
+    with mock_browser({LISTING_URL: (200, listing())}) as (resumed, _, _, _):
+        assert probe_public_catalogue()["success"]
+    assert resumed.calls == [LISTING_URL]
 
 
 def test_robots_blocks_catalogue_without_any_catalogue_request(monkeypatch, offline_redis):

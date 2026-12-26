@@ -322,7 +322,10 @@ def source_access_error(session, source: str) -> str | None:
     if status.get("provider_access_hold"):
         from bankrotai.services.source_resilience import provider_access_hold_reason
         return provider_access_hold_reason(source)
-    if status["last_error_category"] in {"authentication", "access_limited"}:
+    if status["last_error_category"] == "authentication" or (
+        status["last_error_category"] == "access_limited"
+        and not (source == "electro-torgi.ru" and status.get("electro_verification"))
+    ):
         return "Provider access was refused; automatic date refresh stopped"
     now = utc_now().replace(tzinfo=None)
     if status["circuit_state"] in {"open", "half_open"}:
