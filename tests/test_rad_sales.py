@@ -92,3 +92,27 @@ def test_rad_first_page_only_proves_start():
     assert "application_deadline" not in dates
     assert not parse(html.replace(">1</a>", ">2</a>"))
     assert not parse(html.replace("ui-state-disabled", "enabled"))
+
+
+@pytest.mark.parametrize("day, accepted", [(11, True), (12, False)])
+def test_first_period_deadline_is_not_a_final_deadline(monkeypatch, day, accepted):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from bankrotai.connectors.lot_online import LotOnlineClient, LotOnlineClientError
+
+    client = LotOnlineClient()
+    reply = SimpleNamespace(content=HTML.encode(), url=URL, headers={"Date": DATE},
+                            status_code=200, raise_for_status=lambda: None)
+    monkeypatch.setattr(client, "_get_with_retry", lambda url: reply)
+    monkeypatch.setattr(client.session, "get", lambda *args, **kwargs: reply)
+    monkeypatch.setattr(client, "parse_detail_fields", lambda *args, **kwargs: {
+        "detail_identity_verified": True, "auction_type": "Публичное предложение",
+        "application_deadline": datetime(2026, 12, day, 14), "sales_reference": (URL, "РАД-123"),
+    })
+    if not accepted:
+        with pytest.raises(LotOnlineClientError, match="conflict"):
+            client.fetch_detail_fields(URL)
+        return
+    row = client.fetch_detail_fields(URL)
+    assert row["catalogue_period_deadline"] == datetime(2026, 12, 11, 14)
+    assert row["application_deadline"] == datetime(2027, 1, 18, 14)

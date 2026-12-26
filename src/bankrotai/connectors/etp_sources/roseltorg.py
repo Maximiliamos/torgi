@@ -104,6 +104,11 @@ def parse_roseltorg(profile, content, url, external_id):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
     badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")
+    if (price == 0 and not cadastres and not address and len(badges) == 1
+            and "lot-sidebar__status--acceptance" in badges[0].get("class", [])
+            and tags - sale in ({"Грузовые автомобили"}, {"Спецтехника"}, {"Прочее оборудование"})
+            and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)):
+        raise RoseltorgUnpricedGoods("Roseltorg movable goods with an explicit zero price")
     if price <= 0 or len(badges) != 1 or not _text(badges[0]):
         raise SourceSchemaError("Roseltorg price or acceptance state not verified")
     status_text = _text(badges[0])

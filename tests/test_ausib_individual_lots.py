@@ -179,7 +179,12 @@ def test_numbered_loader_can_jump_to_owning_page_but_not_substitute_a_sibling():
         parse_lots(PROFILE, general(), html, trade=TRADE, selected_number="83")
 
 
-def test_isolated_absent_table_retains_sibling_and_cursor(monkeypatch):
+@pytest.mark.parametrize("error", [
+    "ausib.ru: numbered lot tables are absent",
+    f"ausib.ru: exact public-offer schedule is absent or ambiguous; exact_lot=ausib.ru:{TRADE}:1; "
+    "loader_page=1; evidence_sha256=" + "a" * 64,
+])
+def test_isolated_absent_table_retains_sibling_and_cursor(monkeypatch, error):
     from types import SimpleNamespace
     from bankrotai.connectors.base import ConnectorPage
     from bankrotai.connectors.etp_sources.common import HtmlEtpConnector
@@ -191,7 +196,7 @@ def test_isolated_absent_table_retains_sibling_and_cursor(monkeypatch):
     class Connector(AusibConnector):
         async def _trade(self, trade):
             if trade == TRADE or self.fail_all:
-                raise SourceSchemaError("ausib.ru: numbered lot tables are absent")
+                raise SourceSchemaError(error)
             return [trade]
 
     monkeypatch.setattr(HtmlEtpConnector, "search", search)

@@ -108,6 +108,7 @@ def sales_period_dates(content, *, reference, http_date, auction=False, session=
     if not periods:
         return {}
     return {"application_start_at": periods[0][0],
+            **({"sales_first_period_deadline": periods[0][1]} if not paginated and len(periods) > 1 else {}),
             **({} if paginated else {"application_deadline": periods[-1][1]}),
             "primary_auction_url": url, "primary_auction_identity_verified": True,
             "primary_auction_id": code}
