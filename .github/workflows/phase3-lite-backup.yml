@@ -134,7 +134,8 @@ jobs:
                 try {
                   $meta = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
                   if ($meta.restore_verification -eq 'passed' -and $meta.backup_file -and
-                      (Test-Path -LiteralPath ([string]$meta.backup_file))) {
+                      $meta.sha256 -match '^[0-9a-fA-F]{64}$' -and
+                      (Test-Path -LiteralPath ([string]$meta.backup_file) -PathType Leaf)) {
                     [pscustomobject]@{ File = $_; Metadata = $meta }
                   }
                 } catch {}
@@ -144,24 +145,48 @@ jobs:
               $ageHours = ((Get-Date).ToUniversalTime() - $latestVerified.File.LastWriteTimeUtc).TotalHours
               Write-Output "Latest verified C: backup age: $([math]::Round($ageHours,2)) hours"
               $currentSchema = $null
+              $schemaExitCode = $null
               try {
                 $schemaRows = @(docker exec bankrotai-home-postgres psql -U bankrotai -d bankrotai -Atc 'SELECT version_num FROM alembic_version LIMIT 1' 2>$null)
-                if ($LASTEXITCODE -eq 0 -and $schemaRows.Count -gt 0) {
-                  $currentSchema = [string]$schemaRows[-1].Trim()
+                $schemaExitCode = $LASTEXITCODE
+                if ($schemaExitCode -eq 0 -and $schemaRows.Count -gt 0) {
+                  $currentSchema = ([string]$schemaRows[-1]).Trim()
                 }
-              } catch {}
+              } catch {
+                # The recovery step owns Docker readiness, not this optional probe.
+                $schemaExitCode = $LASTEXITCODE
+              }
+              if (-not $currentSchema) {
+                Write-Warning "Current schema unavailable (native exit=$schemaExitCode); fresh backup required after guarded Docker recovery"
+              }
               $backupSchema = [string]$latestVerified.Metadata.source_schema_revision
               $schemaMatches = ($currentSchema -and $backupSchema -and $currentSchema -eq $backupSchema)
               Write-Output "Backup schema=$backupSchema current schema=$currentSchema schema_matches=$schemaMatches"
               if ($ageHours -lt 46 -and $schemaMatches) {
-                $due = $false
-                Copy-Item $latestVerified.File.FullName "$env:RUNNER_TEMP\phase3-backup-result.json" -Force
-                Write-Output 'Reusing fresh restore-verified schema-matching backup'
+                $checksumMatches = $false
+                try {
+                  $actual = (Get-FileHash -LiteralPath ([string]$latestVerified.Metadata.backup_file) -Algorithm SHA256).Hash
+                  $checksumMatches = $actual -eq [string]$latestVerified.Metadata.sha256
+                } catch {
+                  Write-Warning 'Existing backup checksum could not be verified; fresh backup required'
+                }
+                if ($checksumMatches) {
+                  Copy-Item $latestVerified.File.FullName "$env:RUNNER_TEMP\phase3-backup-result.json" -Force
+                  $due = $false
+                  Write-Output 'Reusing fresh restore-verified schema-matching backup'
+                } else {
+                  Write-Warning 'Existing backup checksum not confirmed; fresh backup required'
+                }
               }
             }
           }
           "due=$($due.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           Write-Output "Backup due=$due force=$force"
+          # Actions appends an exit using LASTEXITCODE to powershell steps.
+          # A handled native schema-probe failure is a valid due=true decision.
+          # Successful output writes complete this step; terminating errors
+          # above still fail the step and the actual backup guards remain intact.
+          exit 0
 
       - name: Recover and verify Docker engine before PostgreSQL backup
         if: steps.cadence.outputs.due == 'true'

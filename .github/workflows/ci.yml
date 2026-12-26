@@ -211,6 +211,9 @@ jobs:
       - name: Exercise Home deployment idle guard with stubbed commands (no network or Docker)
         shell: pwsh
         run: ./tests/home-deploy-guard-smoke.ps1
+      - name: Exercise backup cadence with native failure and real PowerShell wrapper
+        shell: powershell
+        run: ./tests/backup-cadence-smoke.ps1
       - name: Exercise runner IP serializer against CIM-like and scalar values
         shell: pwsh
         run: |
