@@ -80,3 +80,37 @@ def verified_point(result, address, region, region_name):
     return validate_geocoding_result(
         result, cadastral_number=None, address=address, region_code=region, region_name=region_name
     )[0]
+
+
+def resolve_identity_error(
+    identity_error, primary, cadastral_numbers, address, region_code, region_name, bulk, property_category
+):
+    """Only attempt a shared address. Never choose a component or infer it from prose."""
+    from bankrotai.geo import CadastralObjectResult, resolve_lot_geo
+
+    if identity_error == "ambiguous_cadastral_identity":
+        region = common_region(primary, cadastral_numbers, address, region_code, region_name)
+        if region:
+            point = resolve_lot_geo(
+                address=address,
+                region_name=region_name,
+                region_code=region,
+                bulk=bulk,
+                property_category=property_category,
+            )
+            if point is not None and verified_point(point, address, region, region_name):
+                point.attempts = list(point.attempts or []) + [
+                    {"source": "multi_asset_address", "valid": True, "reason": "verified_house"}
+                ]
+                return point
+            if point is not None and point.lat is None:
+                return point
+            identity_error = "multi_asset_address_unverified"
+    return CadastralObjectResult(
+        query="",
+        source="geocoding_chain",
+        confidence="none",
+        status="GEOCODING_FAILED",
+        error=f"validation:{identity_error}",
+        attempts=[{"source": "cadastral_identity", "valid": False, "reason": identity_error}],
+    )

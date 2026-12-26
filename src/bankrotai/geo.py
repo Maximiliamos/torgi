@@ -1582,26 +1582,10 @@ def resolve_lot_geo(
     attempts: list[dict[str, Any]] = []
     primary = cadastral_number
     cadastral_number, identity_error = single_cadastral_identity(primary, cadastral_numbers)
-    if identity_error == "ambiguous_cadastral_identity":
-        from bankrotai.services.geo_multi_address import common_region, verified_point
-
-        region = common_region(primary, cadastral_numbers, address, region_code, region_name)
-        if region:
-            point = resolve_lot_geo(address=address, region_name=region_name, region_code=region,
-                                    bulk=bulk, property_category=property_category)
-            if point is not None and verified_point(point, address, region, region_name):
-                point.attempts = list(point.attempts or []) + [
-                    {"source": "multi_asset_address", "valid": True, "reason": "verified_house"}]
-                return point
-            if point is not None and point.lat is None:
-                return point
-            identity_error = "multi_asset_address_unverified"
     if identity_error:
-        return CadastralObjectResult(
-            query="", source="geocoding_chain", confidence="none", status="GEOCODING_FAILED",
-            error=f"validation:{identity_error}",
-            attempts=[{"source": "cadastral_identity", "valid": False, "reason": identity_error}],
-        )
+        from bankrotai.services.geo_multi_address import resolve_identity_error
+        return resolve_identity_error(identity_error, primary, cadastral_numbers, address,
+                                      region_code, region_name, bulk, property_category)
     cadastral_candidates = [cadastral_number] if cadastral_number else []
 
     if cadastral_candidates:

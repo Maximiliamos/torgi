@@ -39,6 +39,7 @@ from bankrotai.services.source_auction_facts import (
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
+from bankrotai.services.date_review_budget import prioritize_card_review, wave_ids
 from bankrotai.services.source_resilience import (
     SourceFailureClassification, classify_source_error, record_source_outcome,
     source_global_network_blocks, source_resilience_status,
@@ -784,9 +785,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             else:
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
                                  prioritize_zero=spec.source_id != "tbankrot.ru",
-                                 prioritize_review=self.refresh_closures and (
-                                     self.scheduled or (self.refresh_card_facts and spec.source_id == "bidexpert.ru")
-                                 ))
+                                 prioritize_review=prioritize_card_review(self, spec))
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -800,7 +799,6 @@ class MapAuctionDateRefresh(NationwideIngestionService):
         last_request = 0.0
         failures = 0
         stopped = False
-        from bankrotai.services.date_review_budget import wave_ids
         for source_id in wave_ids(ids, result, self.limit_per_source, self.adaptive_budget, self.waiting_sources):
             if time.monotonic() >= self.deadline:
                 break
