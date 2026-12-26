@@ -246,3 +246,35 @@ def test_strategy_refresh_cannot_bypass_p7_held_waves() -> None:
         assert failure.status == P7_HOLD_STATUS
         assert failure.attempt_count == 2
         assert failure.next_retry_at == held_retry
+
+
+def test_p7_excludes_paused_without_destroying_backlog():
+    from bankrotai.db import AppSetting
+    from bankrotai.services.geo_fast_drain import _p7_counts, _p7_due_lot_ids
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        lot = _lot("paused")
+        pause = AppSetting(key="source_paused:test", value="true")
+        session.add_all([lot, pause])
+        session.flush()
+        failure = _legacy_no_match()
+        failure.lot_id = lot.id
+        failure.status = P7_HOLD_STATUS
+        failure.next_retry_at = None
+        session.add(failure)
+        session.commit()
+        assert _p7_counts(session)["p7_total"] == 0
+        assert _p7_due_lot_ids(session, limit=1) == []
+        pause.value = "false"
+        session.commit()
+        assert _p7_due_lot_ids(session, limit=1) == [lot.id]
+
+
+def test_komi_building_suffix_does_not_change_house_number():
+    from bankrotai.services.geo_address_candidates import build_geocoding_address_candidates
+
+    value = "Республика Коми, п. Вис, ул. Ленина, д. 11/2: нежилые помещения, вид объекта недвижимости – помещение"
+    first = build_geocoding_address_candidates(value)[0]
+    assert "11/2" in first and "помещения" not in first

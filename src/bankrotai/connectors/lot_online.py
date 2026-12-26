@@ -215,6 +215,13 @@ class LotOnlineClient:
                     linked.content, reference=reference, http_date=linked.headers.get("Date"), auction=is_auction,
                     session=self.session, timeout=self.timeout,
                 )
+                # A public-offer catalogue can display the first period deadline.
+                # Preserve it alongside the complete verified schedule's final deadline.
+                if (not is_auction and "публичн" in form and fields.get("detail_identity_verified")
+                        and dates.get("primary_auction_identity_verified")
+                        and dates.get("sales_first_period_deadline")
+                        and fields.get("application_deadline") == dates["sales_first_period_deadline"]):
+                    fields["catalogue_period_deadline"] = fields.pop("application_deadline")
                 if any(fields.get(k) and fields[k] != dates.get(k) for k in date_fields if k in dates):
                     raise LotOnlineClientError("RAD sales dates conflict with catalogue")
                 fields.update(dates)

@@ -313,7 +313,14 @@ class AusibConnector(HtmlEtpConnector):
             try:
                 items.extend(await self._trade(trade))
             except SourceSchemaError as exc:
-                if str(exc) not in {missing, "ausib.ru: inverted application interval"} or rejected:
+                # Only one identified malformed procedure may be isolated.
+                # Never turn missing schedule rows into an inferred offer.
+                schedule_error = re.fullmatch(
+                    r"ausib\.ru: exact public-offer schedule is absent or ambiguous; "
+                    rf"exact_lot=ausib\.ru:{re.escape(trade)}:\d+; loader_page=\d+; evidence_sha256=[a-f0-9]{{64}}",
+                    str(exc),
+                )
+                if rejected or (not schedule_error and str(exc) not in {missing, "ausib.ru: inverted application interval"}):
                     raise
                 missing = str(exc)
                 rejected.append(quarantine_sample(procedure, reason=missing))

@@ -14,7 +14,7 @@ from bankrotai.connectors.base import AuctionConnector, ConnectorPage
 from bankrotai.scraper_contracts import TorgiGovSearchFilters
 
 
-from bankrotai.services.catalogue_pagination import CataloguePageSignatures
+from bankrotai.services.catalogue_pagination import CataloguePageSignatures, RepeatedCataloguePage
 
 
 class TorgiGovConnector(AuctionConnector):
@@ -124,8 +124,23 @@ class TorgiGovConnector(AuctionConnector):
         response_bytes = http_requests = 0
         pagination_seen: set[str | None] = set()
         quarantined: dict[str, int] = {}
-        for (group, category, requested_page), (lots, metadata) in zip(jobs, results, strict=True):
-            self._check_page(category, requested_page, metadata, repair=self._repairing)
+        for index, (job, response) in enumerate(zip(jobs, results, strict=True)):
+            group, category, requested_page = job
+            lots, metadata = response
+            try:
+                self._check_page(category, requested_page, metadata, repair=self._repairing)
+            except RepeatedCataloguePage:
+                # A transient offset replay must neither duplicate lots nor
+                # certify the catalogue. A second replay still aborts the walk.
+                previous_timings = metadata.get("timings", {})
+                lots, metadata = self._run_jobs(normalized, [job])[0]
+                self._check_page(category, requested_page, metadata)
+                metadata["catalogue_pagination"] = "unknown"
+                metadata["timings"] = {
+                    key: previous_timings.get(key, 0) + metadata.get("timings", {}).get(key, 0)
+                    for key in ("request_ms", "json_decode_ms", "normalize_ms", "response_bytes", "http_requests")
+                }
+                results[index] = (lots, metadata)
             # Live listings shift across offsets. Revisit both sides of each
             # affected boundary once, after the primary walk, through the same
             # request limiter. A repair cannot prove full catalogue coverage.

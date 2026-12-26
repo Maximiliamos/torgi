@@ -230,11 +230,17 @@ def _heavy_quality_bundle(session: Session) -> tuple[dict[str, Any], dict[str, A
         except RuntimeError:
             with _HEAVY_CACHE_LOCK:
                 _HEAVY_CACHE.update({"running": False, "retry_at": now + 30.0})
+    # Preserve the delivery mode even when an obsolete S3 URL remains configured.
+    if getattr(get_settings(), "map_object_store_enabled", None) is False:
+        manifest = {"checked": fresh, "ok": True if fresh else None, "not_applicable": True, "mode": "database_api"}
+    elif fresh:
+        manifest = _cached_public_manifest(report.get("dataset"))
+    else:
+        manifest = {"checked": False, "ok": None, "reason": "quality_verification_pending"}
     return operational, {
         **report, "verification_pending": not fresh, "verification_stale": same_dataset and not fresh,
         "verification_error": verification_error,
-        "manifest": _cached_public_manifest(report.get("dataset")) if fresh
-                    else {"checked": False, "ok": None, "reason": "quality_verification_pending"},
+        "manifest": manifest,
     }
 
 

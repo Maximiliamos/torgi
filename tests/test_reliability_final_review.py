@@ -203,3 +203,19 @@ def test_production_reliability_snapshot_is_repeatable_and_read_only():
             session.rollback()
     finally:
         engine.dispose()
+
+
+def test_db_map_mode_skips_stale_public_manifest(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.services import reliability as service
+
+    settings = SimpleNamespace(map_object_store_enabled=False, map_object_store_public_base_url="https://unused.test")
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
+    monkeypatch.setattr(service, "_dataset_cache_identity", lambda s: ("test", {"version": "test"}, 1))
+    monkeypatch.setattr(service, "_summary_cache_enabled", lambda s: False)
+    monkeypatch.setattr(service, "_HEAVY_CACHE", {})
+    monkeypatch.setattr(service, "_compute_quality_bundle", lambda s: ({}, {"dataset": {"version": "test"}}))
+    monkeypatch.setattr(service, "_cached_public_manifest", lambda d: 1 / 0)
+    _, report = service._heavy_quality_bundle(None)
+    assert report["manifest"]["mode"] == "database_api"
+    assert report["manifest"]["not_applicable"] is True
