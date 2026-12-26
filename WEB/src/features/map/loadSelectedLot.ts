@@ -1,34 +1,37 @@
 import { ApiError, fetchMapLotDetail, type MapLot } from "../../lib/api";
+import { abortableDelay } from "../../lib/abortableDelay";
 import { publicationSources } from "./mapPublications";
 
 export function loadSelectedLot(
   selectedLotId: number, selectedPublicationIds: number[], display: (value: MapLot) => void,
   setDetailError: (message: string) => void, setDetailLoading: (loading: boolean) => void,
 ) {
-    let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const primary = fetchMapLotDetail(selectedLotId).catch(async error => {
-      if (cancelled || !(error instanceof ApiError) || error.status !== 429) throw error;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const primary = fetchMapLotDetail(selectedLotId, undefined, signal).catch(async error => {
+      if (signal.aborted || !(error instanceof ApiError) || error.status !== 429) throw error;
       setDetailError("Лимит запросов. Повторим загрузку автоматически.");
-      await new Promise(resolve => { retryTimer = setTimeout(resolve, (error.retryAfter || 60) * 1000); });
-      if (cancelled) throw error;
+      await abortableDelay((error.retryAfter || 60) * 1000, signal);
+      signal.throwIfAborted();
       setDetailError("");
-      return fetchMapLotDetail(selectedLotId);
+      return fetchMapLotDetail(selectedLotId, undefined, signal);
     });
     primary.then(async value => {
-        if (cancelled) return;
+        if (signal.aborted) return;
         display(value);
         const copies: MapLot[] = [];
         for (const id of selectedPublicationIds) {
-          if (cancelled) return;
+          if (signal.aborted) return;
           if (id === selectedLotId) continue;
-          try { copies.push(await fetchMapLotDetail(id, "grouping")); }
+          try { copies.push(await fetchMapLotDetail(id, "grouping", signal)); }
           catch { /* The selected lot is still available. */ }
         }
-        if (copies.length) display(publicationSources(value, copies));
+        // A transport may resolve concurrently with cancellation, including
+        // the final publication. Never replace the subsequently selected card.
+        if (!signal.aborted && copies.length) display(publicationSources(value, copies));
       })
       .catch((err) => {
-        if (!cancelled)
+        if (!signal.aborted)
           setDetailError(
             err instanceof ApiError && err.status === 404
               ? "Лот больше не доступен. На карте осталась метка предыдущей версии."
@@ -37,6 +40,6 @@ export function loadSelectedLot(
               : "Не удалось загрузить полную карточку",
           );
       })
-      .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; clearTimeout(retryTimer); };
+      .finally(() => { if (!signal.aborted) setDetailLoading(false); });
+    return () => controller.abort();
 }
