@@ -42,3 +42,23 @@ def request_with_retries(
             continue
         return response
     raise RuntimeError("transient HTTP retry loop exhausted")
+
+def read_with_dns_retry(send: Callable[[], requests.Response], *, method: str, gap: float = 1.0) -> requests.Response:
+    """Retry only failed name resolution, never an HTTP response or JSF submission."""
+    import socket
+    from urllib3.exceptions import NameResolutionError
+
+    for attempt in range(3):
+        try:
+            return send()
+        except requests.ConnectionError as exc:
+            if method.casefold() != "get" or attempt == 2 or exc.response is not None:
+                raise
+            if isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError)):
+                raise
+            # requests wraps urllib3 MaxRetryError.reason inside ConnectionError.args.
+            reason = getattr(exc.args[0], "reason", None) if exc.args else None
+            if not isinstance(reason, (NameResolutionError, socket.gaierror)):
+                raise
+            time.sleep(max(gap, 2.0 ** attempt))
+    raise RuntimeError("DNS retry loop exhausted")

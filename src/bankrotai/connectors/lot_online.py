@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from bankrotai.connectors.transient_http import read_with_dns_retry
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_address, extract_area, extract_cadastral_numbers
@@ -196,7 +197,9 @@ class LotOnlineClient:
                 linked = None
                 deferred = self._sales_denied
                 if not deferred:
-                    linked = self.session.get(reference[0], timeout=self.timeout, allow_redirects=False)
+                    linked = read_with_dns_retry(
+                        lambda: self.session.get(reference[0], timeout=self.timeout, allow_redirects=False), method="get",
+                    )
                     if 300 <= linked.status_code < 400:
                         if (linked.status_code != 302 or linked.headers.get("Location") != "accessDenied.xhtml"
                                 or not fields.get("detail_identity_verified")):
@@ -228,7 +231,9 @@ class LotOnlineClient:
                 fields.update(dates)
         if primary and any(fields.get(field) is None for field in date_fields):
             from bankrotai.connectors.lot_online_dates import parse_primary_dates
-            linked = self.session.get(primary, timeout=self.timeout, allow_redirects=False)
+            linked = read_with_dns_retry(
+                lambda: self.session.get(primary, timeout=self.timeout, allow_redirects=False), method="get",
+            )
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
             if linked.status_code in {404, 410}:
