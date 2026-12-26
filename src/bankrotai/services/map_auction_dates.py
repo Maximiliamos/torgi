@@ -1,8 +1,4 @@
-"""Recheck exact stored publications using the normal ingestion lease and journal.
-
-Scheduled waves may repair dates, verified status and missing GEO inputs.
-Catalogue absence is a reason to check a card, never evidence of closure.
-"""
+"""Recheck exact publications under the ingestion lease. Catalogue absence cannot prove closure."""
 from __future__ import annotations
 
 import asyncio
