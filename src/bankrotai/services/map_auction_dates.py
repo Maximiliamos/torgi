@@ -1,8 +1,4 @@
-"""Recheck exact stored publications using the normal ingestion lease and journal.
-
-Scheduled waves may repair dates, verified status and missing GEO inputs.
-Catalogue absence is a reason to check a card, never evidence of closure.
-"""
+"""Recheck exact publications under the ingestion lease. Catalogue absence cannot prove closure."""
 from __future__ import annotations
 
 import asyncio
@@ -796,6 +792,8 @@ class MapAuctionDateRefresh(NationwideIngestionService):
             self._upsert_source_run(run_id, result, finished_at=utc_now())
             return result
         connector = self.connector_factory(spec.source_id) if ids else None
+        from bankrotai.services.browser_reserve import attach
+        attach(connector, spec.source_id)
         last_request = 0.0
         failures = 0
         stopped = False
