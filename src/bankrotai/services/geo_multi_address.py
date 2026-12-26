@@ -67,7 +67,7 @@ def verified_point(result, address, region, region_name):
     if (
         not region
         or not result
-        or result.source not in {"photon", "nominatim", "yandex", "nspdmps"}
+        or result.source not in {"photon", "nominatim", "nspdmps"}
         or result.cadastral_number
         or result.has_boundary
         or result.geometry_json
@@ -83,7 +83,7 @@ def verified_point(result, address, region, region_name):
 
 
 def resolve_identity_error(
-    identity_error, primary, cadastral_numbers, address, region_code, region_name, bulk, property_category
+    identity_error, primary, cadastral_numbers, address, region_code, region_name, bulk
 ):
     """Only attempt a shared address. Never choose a component or infer it from prose."""
     from bankrotai.geo import CadastralObjectResult, resolve_lot_geo
@@ -96,7 +96,7 @@ def resolve_identity_error(
                 region_name=region_name,
                 region_code=region,
                 bulk=bulk,
-                property_category=property_category,
+                # Do not opt compound lots into the licensed building-only Yandex fallback.
             )
             if point is not None and verified_point(point, address, region, region_name):
                 point.attempts = list(point.attempts or []) + [

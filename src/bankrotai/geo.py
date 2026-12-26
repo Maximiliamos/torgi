@@ -1585,7 +1585,7 @@ def resolve_lot_geo(
     if identity_error:
         from bankrotai.services.geo_multi_address import resolve_identity_error
         return resolve_identity_error(identity_error, primary, cadastral_numbers, address,
-                                      region_code, region_name, bulk, property_category)
+                                      region_code, region_name, bulk)
     cadastral_candidates = [cadastral_number] if cadastral_number else []
 
     if cadastral_candidates:
