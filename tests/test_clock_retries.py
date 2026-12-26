@@ -105,3 +105,33 @@ def test_open_competition_reads_bidding_start_only():
     assert read(result + bid).auction_at == datetime(2026, 11, 23, 11)
     assert read(result).auction_at is None
     assert read(bid + bid.replace("11:00", "12:00")).auction_at is None
+
+def test_schedule_retry_and_proof_scope(monkeypatch):
+    from unittest.mock import MagicMock
+    import requests
+    from bankrotai.services import roseltorg_dates as r
+
+    url = "https://com.roseltorg.ru/file/get/t/LotDocuments/id/234/name/s.doc"
+    def lot():
+        return SimpleNamespace(source_system="roseltorg.ru", external_id="x",
+            application_deadline=datetime(2027, 1, 17, 23, 59), application_start_at=None,
+            raw_data={"schedule_attachment": url})
+
+    session = MagicMock()
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status_code = 200
+    response.iter_content.return_value = [b"%PDF-data"]
+    session.get.side_effect = [requests.ConnectionError(), response]
+    monkeypatch.setattr(r, "read_attachment", lambda buf: ("sample", None))
+    monkeypatch.setattr(r, "document_start", lambda text, deadline: date(2026, 12, 11))
+    row = r.enrich(lot(), session, 5)
+    assert session.get.call_count == 2 and r.confirmed_day(row) == "2026-12-11"
+    session.get.side_effect = requests.Timeout()
+    raw = r.enrich(lot(), session, 5).raw_data
+    assert raw["schedule_status"] == "transport_error" and session.get.call_count == 4
+    assert "start_day_proof" in r.schedule_receipt(row, raw)
+    assert "start_day_proof" not in r.schedule_receipt(row, dict(raw, schedule_attachment=url+"x"))
+    response.status_code = 429
+    session.get.side_effect = [response]
+    assert r.enrich(lot(), session, 5).raw_data["schedule_status"] == "http_429"
