@@ -73,6 +73,36 @@ def page_url(profile: EtpSourceProfile, page: int) -> str:
     return urlunparse(parsed._replace(query=urlencode(query, doseq=True)))
 
 
+def _ausib_terminal(soup: Tag, page: int, count: int) -> bool:
+    """The selected catalogue uses a bracketed table cell, with bold current page."""
+    if page < 2 or not count:
+        return False
+    selected = soup.select('select[name="processStatus"] option[selected]')
+    if len(selected) != 1 or selected[0].get("value") != "BID_SUBMISSION":
+        return False
+    cells = [td for td in soup.select("td") if td.get_text(" ", strip=True).startswith("Страницы:")]
+    if len(cells) != 1:
+        return False
+    cell = cells[0]
+    nodes = cell.find_all(recursive=False)
+    if len(nodes) < 2 or nodes[-1].name != "strong" or nodes[-1].get_text(strip=True) != str(page):
+        return False
+    previous = []
+    for node in nodes[:-1]:
+        label = node.get_text(strip=True)
+        if node.name != "a" or not re.fullmatch(r"[1-9][0-9]{0,7}", label):
+            return False
+        url = urlparse(str(node.get("href", "")))
+        if (url.scheme or url.netloc or url.path != "/etp/trade/list.html" or url.fragment
+                or parse_qs(url.query, keep_blank_values=True) != {"processStatus": ["BID_SUBMISSION"], "page": [label]}):
+            return False
+        previous.append(int(label))
+    text = re.sub(r"\s+", "", cell.get_text())
+    return (previous == sorted(set(previous)) and previous[0] == 1 and previous[-1] == page - 1
+            and text == "Страницы:[" + "|".join(map(str, [*previous, page])) + "]")
+
+
+
 def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: int,
                   next_cursor: str | None, total: int | None, count: int) -> str:
     """No navigation is not evidence that a catalogue is finished."""
@@ -107,6 +137,8 @@ def page_evidence(profile: EtpSourceProfile | str, content: bytes | str, page: i
             return "unknown"
         if nav.select_one('a[rel=next]:not(.disabled), .next:not(.disabled):not([aria-disabled=true])'):
             return "unknown"
+    if source == "ausib.ru":
+        return "terminal" if _ausib_terminal(soup, page, count) else "unknown"
     if source == "etp-profit.ru":
         if current == {page} and page > 1 and all(
             nav.select_one("li.page-item.active + li.disabled:last-child > a:not([href])")
