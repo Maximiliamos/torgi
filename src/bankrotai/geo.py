@@ -1577,6 +1577,7 @@ def resolve_lot_geo(
     region_name: str | None = None,
     region_code: str | None = None,
     bulk: bool = False,
+    property_category: str | None = None,
 ) -> CadastralObjectResult | None:
     attempts: list[dict[str, Any]] = []
     cadastral_number, identity_error = single_cadastral_identity(cadastral_number, cadastral_numbers)
@@ -1884,6 +1885,15 @@ def resolve_lot_geo(
             if accepted:
                 return accepted
 
+    # Optional licensed reserve for verified building addresses only, after
+    # every existing cadastral/address resolver. No cadastral substitution.
+    if bulk and not cadastral_candidates and not re.search(r"(?<!\d)\d{1,2}:\d{1,2}:\d{3,9}:\d+(?!\d)", source_text):
+        from bankrotai.services.yandex_geocoder import try_yandex
+        if fallback := try_yandex(address=address, region_name=region_name, region_code=region_code,
+                                    cadastral_number=cadastral_number, category=property_category,
+                                    accept=accept, attempts=attempts):
+            return fallback
+
     operational = any(bool(attempt.get("operational")) for attempt in attempts)
     return CadastralObjectResult(
         query=(cadastral_candidates[0] if cadastral_candidates else cadastral_number)
@@ -1910,6 +1920,12 @@ def validate_geocoding_result(
         return False, "approximate_provider_point"
     if result is None or result.lat is None or result.lon is None:
         return False, "no_coordinates"
+    if result.source == "yandex":
+        from bankrotai.services.yandex_geocoder import proof_rejection
+        reason = proof_rejection(result, address=source_address or address, region_name=region_name,
+                                 region_code=region_code, cadastral_number=cadastral_number)
+        if reason:
+            return False, reason
     if result.source in {"photon", "nominatim"} and is_region_only_address(result.query or address):
         return False, "region_only_address"
     if not (-90 <= result.lat <= 90 and -180 <= result.lon <= 180):
