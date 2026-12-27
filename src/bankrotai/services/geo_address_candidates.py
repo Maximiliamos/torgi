@@ -70,6 +70,12 @@ def build_geocoding_address_candidates(
         value,
         flags=re.IGNORECASE,
     )
+    # A colon after a house number can introduce a property classification.
+    # Do not cut cadastral delimiters or a second property address.
+    value = re.sub(
+        r"(?<=\d):\s*(?:нежилые|жилые)\s+помещения,\s*вид объекта недвижимости\s*[–—-]\s*помещение\.?$",
+        "", value, flags=re.IGNORECASE,
+    )
     # Source cards frequently append legal prose to the address. Large queries
     # make every Photon miss consume the full timeout and reduce match quality.
     value = re.split(

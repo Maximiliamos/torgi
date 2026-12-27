@@ -815,7 +815,14 @@ class SberbankAstConnector(HtmlEtpConnector):
             allow_redirects=False,
         )
         try:
-            parsed = parse_catalogue_page(response.json(), page=page)
+            payload_json = response.json()
+        except ValueError as exc:
+            body = response.content[:4096].decode("utf-8", errors="replace").casefold()
+            if "действия блокированы защитой этп" in body:
+                raise SourceAccessError("sberbank-ast.ru: access limited by provider protection (HTTP 200)") from exc
+            raise SourceSchemaError("sberbank-ast.ru: invalid JSON catalogue response") from exc
+        try:
+            parsed = parse_catalogue_page(payload_json, page=page)
         except SberbankAstContractError as exc:
             raise SourceSchemaError(str(exc)) from exc
         return ConnectorPage(

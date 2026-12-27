@@ -272,7 +272,7 @@ def test_multi_asset_resolver_will_not_locate_first_component(monkeypatch):
     monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "_search_nspd_geoportal", fail)
     monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "search_by_address", fail)
     for components in ([a, b], [b, a]):
-        result = resolve_lot_geo(a, "Ярославль, улица Свободы, дом 10", cadastral_numbers=components)
+        result = resolve_lot_geo(a, "Ярославль, улица Свободы, дом 10, дом 11", cadastral_numbers=components)
         assert result.lat is result.lon is None
         assert result.attempts[0]["reason"] == "ambiguous_cadastral_identity"
     malformed = resolve_lot_geo("invalid", cadastral_numbers=[a])
@@ -288,3 +288,32 @@ def test_cache_guard_rejects_point_for_one_member_of_an_ambiguous_lot():
                                    lat=57.62, lon=39.88)
     assert final_geo_result_allowed(lot, result) is False
     assert lot.needs_geo_check and result.attempts[-1]["reason"] == "ambiguous_cadastral_identity"
+
+
+def test_multi_address_point_verified_again_at_save(monkeypatch):
+    from types import SimpleNamespace
+    from bankrotai.services.geo_save_guard import final_geo_result_allowed
+    address = "Ярославль, улица Свободы, дом 10"
+    numbers = ["76:23:010101:77", "76:23:010102:78"]
+    def search(query, **kwargs):
+        return CadastralObjectResult(query=query, address=address, source="photon",
+                                      confidence="high", lat=57.62, lon=39.88)
+    monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "search_by_address", search)
+    point = resolve_lot_geo(numbers[0], address, cadastral_numbers=numbers, bulk=True)
+    assert point.lat == 57.62 and point.cadastral_number is None
+    lot = SimpleNamespace(cadastral_number=numbers[0], cadastral_numbers=numbers,
+                          address=address, region_name=None, region_code="76")
+    assert final_geo_result_allowed(lot, point)
+    lot.address = address.replace("10", "20")
+    assert not final_geo_result_allowed(lot, point)
+
+
+def test_multi_address_rejects_multiple_properties_and_conflicting_regions():
+    from bankrotai.services.geo_multi_address import common_region
+
+    numbers = ["76:23:010101:77", "76:23:010102:78"]
+    address = "Ярославль, улица Свободы, дом 10"
+    for extra in (" и 12", "–12", ", д. № 12", "; ул. Мира, 10", ", улица Мира"):
+        assert not common_region(None, numbers, address + extra, "76", None)
+    assert not common_region(None, numbers, address, "77", None)
+    assert not common_region(None, numbers + ["77:23:010102:78"], address, None, None)

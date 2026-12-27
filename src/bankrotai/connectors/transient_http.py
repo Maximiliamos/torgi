@@ -42,3 +42,32 @@ def request_with_retries(
             continue
         return response
     raise RuntimeError("transient HTTP retry loop exhausted")
+
+class SupplementDNSFailure(requests.ConnectionError):
+    """Only for an optional document linked from an already verified publication."""
+
+
+def read_with_dns_retry(send: Callable[[], requests.Response], *, method: str, gap: float = 1.0,
+                        verified_supplement: bool = False) -> requests.Response:
+    """Retry only failed name resolution, never an HTTP response or JSF submission."""
+    import socket
+    from urllib3.exceptions import NameResolutionError
+
+    for attempt in range(3):
+        try:
+            return send()
+        except requests.ConnectionError as exc:
+            if method.casefold() != "get" or exc.response is not None:
+                raise
+            if isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError)):
+                raise
+            # requests wraps urllib3 MaxRetryError.reason inside ConnectionError.args.
+            reason = getattr(exc.args[0], "reason", None) if exc.args else None
+            if not isinstance(reason, (NameResolutionError, socket.gaierror)):
+                raise
+            if attempt == 2:
+                if verified_supplement:
+                    raise SupplementDNSFailure("rad_linked_schedule_dns_unavailable") from exc
+                raise
+            time.sleep(max(gap, 2.0 ** attempt))
+    raise RuntimeError("DNS retry loop exhausted")

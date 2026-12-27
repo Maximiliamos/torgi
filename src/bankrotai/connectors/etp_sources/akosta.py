@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import requests
 
+from bankrotai.connectors.transient_http import read_with_dns_retry
 from bankrotai.connectors.base import ConnectorHealth, ConnectorPage
 from bankrotai.connectors.etp_sources.common import EtpSearchFilters, HtmlEtpConnector, SourceAccessError, SourceSchemaError
 from bankrotai.connectors.etp_sources.asset_classification import classify_etp_category
@@ -437,7 +438,11 @@ class AkostaConnector(HtmlEtpConnector):
             if referer: headers["Referer"]=referer
             if ajax:headers.update({"Faces-Request":"partial/ajax","X-Requested-With":"XMLHttpRequest"})
             try:
-                response=self.session.request(method,url,data=data,headers=headers,timeout=self.timeout,allow_redirects=False)
+                response = read_with_dns_retry(
+                    lambda: self.session.request(method, url, data=data, headers=headers,
+                                                 timeout=self.timeout, allow_redirects=False),
+                    method=method, gap=GAP_SECONDS,
+                )
             finally: _last_request=time.monotonic()
             if response.status_code not in allow_status:
                 self._check_response(response)

@@ -289,7 +289,12 @@ def lot_urls(html: str | bytes, *, base_url: str) -> list[str]:
         url = _safe_public_url(base_url, str(anchor.get("href") or ""))
         if not url:
             continue
-        match = LOT_PATH_RE.search(urlparse(url).path)
+        path = urlparse(url).path
+        # The sales showcase uses the same opaque procedure/lot IDs as
+        # the canonical detail route linked by each individual card.
+        match = LOT_PATH_RE.search(path) or re.fullmatch(
+            r"/procedure/search/lot/([A-Za-z0-9_-]{22})/([A-Za-z0-9_-]{22})/?", path
+        )
         if not match:
             continue
         normalized = (

@@ -97,6 +97,7 @@ class MetsSourceCrawler:
         self._maximum_total: int | None = None
         self._page_size: int | None = None
         self._overlap_count = 0
+        self._interrupted = 0
         self._expected_page = 1
         self._prior_digest: str | None = None
         self._detail_limiter: HostRateLimiter | None = None
@@ -142,6 +143,7 @@ class MetsSourceCrawler:
         self._maximum_total = None
         self._page_size = None
         self._overlap_count = 0
+        self._interrupted = 0
         self._expected_page = 1
         self._prior_digest = None
 
@@ -439,8 +441,13 @@ class MetsSourceCrawler:
                 if not _property_ready(lot):
                     return None, "property_evidence_missing"
             except requests.RequestException as exc:
+                # Only a plain connection loss after all transport retries.
+                # Proxy, TLS and provider HTTP failures must still stop the source.
+                if (exc.response is None and (type(exc) is requests.ConnectionError
+                        or isinstance(exc, (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError)))):
+                    return None, "detail_read_interrupted"
                 raise MetsCatalogueScanError(
-                    "M-ETS detail network failure; no source reconciliation; "
+                    f"M-ETS detail network failure; lot={external_id}; no source reconciliation; "
                     f"error={type(exc).__name__}; http={getattr(exc.response, 'status_code', None)}"
                 ) from exc
             except MetsEvidenceError as exc:
@@ -485,6 +492,13 @@ class MetsSourceCrawler:
                     rejection_samples.append({"external_id": observation[0], "reason": code})
                 elif lot is not None:
                     accepted.append(lot)
+
+        interrupted = rejected.get("detail_read_interrupted", 0)
+        self._interrupted += interrupted
+        if interrupted and (self._interrupted > 2 or not accepted):
+            raise MetsCatalogueScanError(
+                f"M-ETS repeated detail read failures; page={page_number}; count={interrupted}"
+            )
 
         # Do not certify an apparently empty property catalogue when every
         # independent detail failed its evidence checks.
@@ -549,7 +563,12 @@ class MetsSourceCrawler:
                 "rejection_codes": rejected,
                 "detail_rejection_samples": rejection_samples[:20],
                 "requested_category_group": "mets_property_nonreconciling",
-                "complete_selected_filter_inventory": next_cursor is None,
+                "complete_selected_filter_inventory": next_cursor is None and not self._interrupted,
+                "quarantined_records": interrupted,
+                "quarantine_reasons": {"detail_read_interrupted": interrupted} if interrupted else {},
+                "quarantine_samples": [
+                    sample for sample in rejection_samples if sample["reason"] == "detail_read_interrupted"
+                ],
                 "complete_source_inventory": False,
                 "safe_for_archival": False,
                 "reconcile_missing": False,

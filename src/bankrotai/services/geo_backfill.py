@@ -330,13 +330,17 @@ class GeoWorkItem:
     region_code: str | None
     source_system: str | None = None
     external_id: str | None = None
+    category: str | None = None
 
 
 def _work_key(item: GeoWorkItem) -> str:
     """Share work only for identical resolver inputs and provider policy."""
     settings = get_settings()
+    from bankrotai.services.yandex_geocoder import policy as yandex_policy
+    licensed = yandex_policy()
     value = {
         "contract": CACHE_CONTRACT,
+        **({"yandex_policy": licensed.scope_hash, "category": item.category} if licensed else {}),
         "deployment": os.environ.get("BANKROTAI_DEPLOY_SHA") or "local",
         "nspdmps": os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"},
         "photon_index_epoch": os.environ.get("GEO_PHOTON_INDEX_EPOCH") or "unversioned",
@@ -508,6 +512,7 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         "nspd": 0,
         "nspdmps": 0,
         "reestr54": 0,
+        "yandex": 0,
         "address": 0,
         "low_confidence": 0,
         "geocoding_failed": int(
@@ -524,6 +529,8 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
             if source == "nspdmps"
             else "reestr54"
             if source == "reestr54"
+            else "yandex"
+            if source == "yandex"
             else "address"
             if source in {"nominatim", "photon"}
             else None
@@ -1436,6 +1443,7 @@ def _geocode_pending_lots_unlocked(
                         ProcessedLot.region_code,
                         ProcessedLot.source_system,
                         ProcessedLot.external_id,
+                        ProcessedLot.category,
                     )
                     .where(ProcessedLot.id.in_(ids), geographic_source_identity_condition())
                 ).all()
@@ -1552,8 +1560,8 @@ def _geocode_pending_lots_unlocked(
             if (not isinstance(value, CadastralObjectResult) or value.error
                     or any(x is None or type(x) not in (int, float) or not math.isfinite(x) for x in (value.lat, value.lon))):
                 continue
-            if value.source == "photon_locality":
-                continue  # A settlement is never a reusable property coordinate.
+            if value.source in {"photon_locality", "yandex"}:
+                continue  # Do not duplicate licensed results in the reusable query cache.
             cached = session.get(GeoQueryCache, key)
             if cached is None:
                 cached = GeoQueryCache(cache_key=key, provider=value.source, result_json={})

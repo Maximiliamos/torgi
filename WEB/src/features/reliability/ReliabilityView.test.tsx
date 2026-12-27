@@ -1,7 +1,7 @@
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ReliabilityView } from "./ReliabilityView";
+import { ReliabilityView, sourceNeedsAttention } from "./ReliabilityView";
 import { fetchReliabilitySources, fetchReliabilitySummary } from "./api";
 import type { ReliabilitySource, ReliabilitySummary } from "./api";
 import { fetchCapabilities, fetchOperationsProgress, fetchQuality } from "../../lib/api";
@@ -233,4 +233,10 @@ it("labels a proven Alfalot sales catalogue without claiming full inventory", as
   expect(await screen.findByText("1 из 1 без замечаний")).toHaveClass("rel-textOk");
   expect(screen.getByText("Каталог продаж: пройден")).toBeVisible();
   expect(screen.queryByText("Приём заявок: пройден")).not.toBeInTheDocument();
+});
+
+it("keeps a paused source out of the action list even after a failure", () => {
+  const item = { configured: true, paused: true, overall_status: "failed" } as ReliabilitySource;
+  expect(sourceNeedsAttention(item)).toBe(false);
+  expect(sourceNeedsAttention({...item, paused: false})).toBe(true);
 });

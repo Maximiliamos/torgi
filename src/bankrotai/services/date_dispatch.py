@@ -44,6 +44,12 @@ def _ready_deferred_sources(session) -> list[str]:
     return [source for source in candidates if source in known and source_access_error(session, source) is None]
 
 
+def _pending_card_fields(source, counts):
+    return any(counts.get(k) for k in ("start_missing", "end_missing", "auction_missing")) or (
+        source == "bidexpert.ru" and bool(counts.get("price_unchecked"))
+    )
+
+
 def missing_sources(session, now):
     """Revisit gaps without enabling catalogue discovery or resetting full-card leases."""
     if session.get_bind().dialect.name != "postgresql":
@@ -57,8 +63,7 @@ def missing_sources(session, now):
     if not snapshot:
         return []
     totals = snapshot["counts"]
-    gaps = [name for name in SOURCES if any(totals[name][k] for k in
-            ("start_missing", "end_missing", "auction_missing"))]
+    gaps = [name for name in SOURCES if _pending_card_fields(name, totals[name])]
     step = LotSyncSourceRun
     recent = set(session.scalars(select(step.source_system).where(
         step.source_system.in_(gaps), step.started_at > now - timedelta(hours=1))))

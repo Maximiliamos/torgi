@@ -334,6 +334,8 @@ class NationwideIngestionService:
         active_baseline = self._active_source_count(spec.source_id, region_code=spec.archive_region_code)
         committed: tuple[str | None, dict[str, Any] | None] = (None, None)
         connector = self.connector_factory(spec.source_id)
+        from bankrotai.services.browser_reserve import attach
+        attach(connector, spec.source_id)
         self._upsert_source_run(run_id, result, started_at=started)
         try:
             committed = prior_checkpoint(self.session_factory, run_id, spec, result)

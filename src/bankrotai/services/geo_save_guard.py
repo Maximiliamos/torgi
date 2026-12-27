@@ -13,6 +13,11 @@ def final_geo_result_allowed(lot, result):
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
+    if result.source == "yandex":
+        from bankrotai.services.yandex_geocoder import BUILDING_CATEGORIES, policy
+        if (policy() is None or lot.category not in BUILDING_CATEGORIES
+                or lot.current_geo_lat is not None or lot.current_geo_lon is not None):
+            return False
     if result.source == "reestr54" and (lot.current_geo_lat is not None or lot.current_geo_lon is not None):
         # The pilot can fill gaps, not move an existing map point or override
         # a hand-checked location during forced re-geocoding.
@@ -27,7 +32,17 @@ def final_geo_result_allowed(lot, result):
         if session is None or not can_save_center(session, lot, result):
             return False
     cadastre, identity_error = single_cadastral_identity(lot.cadastral_number, lot.cadastral_numbers)
-    if identity_error:
+    if identity_error == "ambiguous_cadastral_identity" and getattr(lot, "address", None):
+        from bankrotai.services.geo_multi_address import common_region, verified_point
+
+        region = common_region(lot.cadastral_number, lot.cadastral_numbers, lot.address,
+                               lot.region_code, lot.region_name)
+        valid = (getattr(lot, "current_geo_lat", None) is None and getattr(lot, "current_geo_lon", None) is None
+                 and any(a.get("source") == "multi_asset_address" and a.get("valid") is True
+                         for a in result.attempts or [] if isinstance(a, dict))
+                 and verified_point(result, lot.address, region, lot.region_name))
+        reason = "multi_asset_address_unverified"
+    elif identity_error:
         valid, reason = False, identity_error
     else:
         valid, reason = validate_geocoding_result(result, cadastral_number=cadastre,
@@ -46,7 +61,7 @@ def _same_inputs(lot, item, expected_key):
     current = GeoWorkItem(
         lot.id, lot.cadastral_number, lot.cadastral_numbers, lot.address,
         lot.title, lot.description, lot.region_name, lot.region_code,
-        source_system=lot.source_system, external_id=lot.external_id,
+        source_system=lot.source_system, external_id=lot.external_id, category=lot.category,
     )
     return (
         lot.id == item.lot_id and not lot.is_archived

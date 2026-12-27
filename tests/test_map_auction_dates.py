@@ -1093,3 +1093,12 @@ def test_bidexpert_missing_price_and_dates_gets_one_early_review(monkeypatch):
         assert got[:5] == [rows[i].id for i in (-1, 1, 2, 3, 0)]
         assert len(got) == len(set(got)) == 8
         assert rows[-2].id not in got
+
+
+def test_retry_unchecked_bidexpert_prices_without_repeating_known_zero_notices():
+    from bankrotai.services.date_dispatch import _pending_card_fields
+
+    assert _pending_card_fields("bidexpert.ru", {"price_unchecked": 1})
+    assert not _pending_card_fields("bidexpert.ru", {"price_missing": 10, "notice_zero": 10})
+    assert not _pending_card_fields("torgi.gov.ru", {"price_unchecked": 1})
+    assert _pending_card_fields("m-ets.ru", {"auction_missing": 1})

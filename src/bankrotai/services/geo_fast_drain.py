@@ -13,7 +13,7 @@ from sqlalchemy import and_, case, func, or_, select
 
 from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.core import get_settings, utc_now
-from bankrotai.db import BackgroundTaskState, GeoFailure, ProcessedLot
+from bankrotai.db import AppSetting, BackgroundTaskState, GeoFailure, ProcessedLot
 from bankrotai.services.geo_backfill import (
     geocode_pending_lots,
     geocoding_progress,
@@ -125,6 +125,10 @@ def _active_unmapped_filters() -> tuple[Any, ...]:
     return (
         ProcessedLot.duplicate_of_id.is_(None),
         active_map_condition(),
+        ~select(AppSetting.id).where(
+            AppSetting.key == "source_paused:" + ProcessedLot.source_system,
+            func.lower(func.trim(AppSetting.value)).in_(("true", "1", "on", "yes")),
+        ).exists(),
         or_(ProcessedLot.current_geo_lat.is_(None), ProcessedLot.current_geo_lon.is_(None)),
         or_(ProcessedLot.cadastral_number.is_not(None), ProcessedLot.address.is_not(None)),
     )

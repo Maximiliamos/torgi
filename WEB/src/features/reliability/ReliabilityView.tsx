@@ -37,7 +37,7 @@ const labels: Record<string, string> = {
 };
 export const statusLabel = (status: string | null | undefined) => status ? labels[status] || "Неизвестно" : "Нет данных";
 export const sourceSeverity = (status: string) => ({ failed: 0, degraded: 1, paused: 2, not_checked: 3, healthy: 4 }[status] ?? 5);
-export const sourceNeedsAttention = (source: ReliabilitySource): boolean => source.configured && source.overall_status !== "healthy";
+export const sourceNeedsAttention = (source: ReliabilitySource): boolean => source.configured && !source.paused && source.overall_status !== "paused" && source.overall_status !== "healthy";
 
 type Filter = "all" | "configured" | "healthy" | "degraded" | "failed" | "paused" | "not_checked";
 type JournalFilter = "all" | "errors" | "sources" | "geo";
@@ -368,7 +368,9 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
             return <React.Fragment key={source.canonical_id}>
               <button type="button" id={"rel-source-" + source.canonical_id} className="rel-tableRow" role="row" aria-expanded={open} onClick={() => setExpanded(prev => open ? prev.filter(id => id !== source.canonical_id) : [...prev, source.canonical_id])}>
                 <span className="rel-sourceName"><i aria-hidden="true">{source.display_name_ru.slice(0, 1).toUpperCase()}</i><strong>{source.display_name_ru}</strong><small>{source.canonical_id}</small>{source.readiness_stage && <small className="rel-readiness" title={source.readiness_reason || undefined}>{source.readiness_stage_ru || "Стадия не подтверждена"}</small>}</span>
-                <span><span className={"rel-pill rel-pill--" + tone}><Dot tone={tone} />{statusLabel(source.overall_status)}</span></span>
+                <span><span className={"rel-pill rel-pill--" + tone}><Dot tone={tone} />{statusLabel(source.overall_status)}</span>
+                  {!source.paused && source.last_attempt_status === "running" && <small>Идёт обход</small>}
+                </span>
                 <span><span className={"rel-pill rel-pill--" + (source.freshness_status === "fresh" ? "ok" : source.freshness_status === "stale" || source.freshness_status === "failed" ? "bad" : "warn")}>{statusLabel(source.freshness_status)}</span></span>
                 <span><span className={"rel-pill rel-pill--" + (source.coverage_status === "fresh" || source.acceptance_catalogue_fresh ? "ok" : "warn")}>{source.acceptance_catalogue_fresh ? (source.canonical_id === "torgi-russia.ru" ? "Недвижимость: обход пройден" : source.canonical_id === "alfalot.ru" ? "Каталог продаж: пройден" : "Приём заявок: пройден") : statusLabel(source.coverage_status)}</span></span>
                 <span className="rel-mono">{n(source.items_seen)}</span>

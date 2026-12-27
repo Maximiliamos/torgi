@@ -5,6 +5,10 @@ from dataclasses import dataclass, field
 from typing import Hashable, Iterable
 
 
+class RepeatedCataloguePage(RuntimeError):
+    """Two distinct offsets returned the same complete page."""
+
+
 @dataclass
 class CataloguePageSignatures:
     label: str
@@ -32,7 +36,7 @@ class CataloguePageSignatures:
         if signature:
             previous = rows.setdefault(signature, page)
             if previous != page:
-                raise RuntimeError(f"{self.label} repeated catalogue page; page={page} previous={previous}")
+                raise RepeatedCataloguePage(f"{self.label} repeated catalogue page; page={page} previous={previous}")
         overlap = False
         for identity in identities:
             if identity_pages.setdefault(identity, page) != page:

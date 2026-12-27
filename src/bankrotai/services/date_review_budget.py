@@ -14,3 +14,9 @@ def wave_ids(ids: Sequence[int], result: SourceSyncResult, limit: int,
         if result.items_failed:
             break
         yield source_id
+
+
+def prioritize_card_review(refresh, spec):
+    return refresh.refresh_closures and (
+        refresh.scheduled or (refresh.refresh_card_facts and spec.source_id == "bidexpert.ru")
+    )

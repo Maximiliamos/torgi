@@ -927,3 +927,33 @@ def test_mets_mirror_transport_failure_falls_back_to_same_lot(monkeypatch):
     calls.clear()
     assert pilot._get(URL) == DETAIL
     assert calls == [URL]
+
+
+def test_mets_one_longer_read_after_slow_successful_stream(monkeypatch):
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+    import bankrotai.connectors.registry.mets_public as mod
+
+    timeouts = []
+
+    class SlowSession(requests.Session):
+        def get(self, url, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            response = requests.Response()
+            response.encoding = "utf-8"
+            response.status_code = 200
+            response.headers["Content-Type"] = "text/html"
+            response.close = lambda: None
+
+            def chunks(**_):
+                if len(timeouts) < 3:
+                    raise requests.ConnectionError(ReadTimeoutError(None, url, "read timed out"))
+                yield DETAIL.encode("utf-8")
+            response.iter_content = chunks
+            return response
+
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    pilot = MetsPublicPilot(session=SlowSession())
+    pilot._mirror_placeholder_until = float("inf")
+    assert pilot._get(URL) == DETAIL
+    assert timeouts == [(5, 20), (5, 75), (5, 20)]
