@@ -441,10 +441,10 @@ class MetsSourceCrawler:
                 if not _property_ready(lot):
                     return None, "property_evidence_missing"
             except requests.RequestException as exc:
-                from urllib3.exceptions import ReadTimeoutError
-                if (isinstance(exc, (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError))
-                        or (type(exc) is requests.ConnectionError and exc.args
-                            and isinstance(exc.args[0], (ReadTimeoutError, ConnectionResetError)))):
+                # Only a plain connection loss after all transport retries.
+                # Proxy, TLS and provider HTTP failures must still stop the source.
+                if (exc.response is None and (type(exc) is requests.ConnectionError
+                        or isinstance(exc, (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError)))):
                     return None, "detail_read_interrupted"
                 raise MetsCatalogueScanError(
                     f"M-ETS detail network failure; lot={external_id}; no source reconciliation; "
@@ -495,7 +495,7 @@ class MetsSourceCrawler:
 
         interrupted = rejected.get("detail_read_interrupted", 0)
         self._interrupted += interrupted
-        if interrupted and (self._interrupted > 2 or not accepted and not reused_ids):
+        if interrupted and (self._interrupted > 2 or not accepted):
             raise MetsCatalogueScanError(
                 f"M-ETS repeated detail read failures; page={page_number}; count={interrupted}"
             )
