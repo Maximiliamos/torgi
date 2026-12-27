@@ -458,6 +458,7 @@ jobs:
             @backend path /api /api/* /health /health/*
             handle @backend {
               reverse_proxy bankrotai-wstunnel:18080 {
+                import /etc/caddy/authorities/standby*.caddy
                 header_up X-API-Key "{\$BANKROTAI_API_KEY}"
                 header_up X-Request-ID "{http.request.header.X-Request-ID}"
               }
@@ -489,6 +490,7 @@ jobs:
           ${HOME_RELAY_HOSTNAME} {
             encode zstd gzip
             reverse_proxy bankrotai-wstunnel:18080 {
+              import /etc/caddy/authorities/standby*.caddy
               header_up X-Request-ID "{http.request.header.X-Request-ID}"
             }
             header {

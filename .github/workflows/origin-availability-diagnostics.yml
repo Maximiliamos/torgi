@@ -65,7 +65,11 @@ jobs:
           npm ci
           npx wrangler tail bankrotai-api-proxy --format json > "$RUNNER_TEMP/worker-tail.jsonl" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/worker-tail.pid"
-          ssh -N -L 18000:127.0.0.1:8000 \
+          standby_ip=$(ssh -i "$HOME/.ssh/regru_availability" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -p 22 root@37.140.195.69 \
+            "docker inspect --format '{{.NetworkSettings.Networks.bankrotai.IPAddress}}' bankrotai-standby")
+          [[ "$standby_ip" =~ ^172\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ssh -N -L "127.0.0.1:18000:$standby_ip:8000" \
             -i "$HOME/.ssh/regru_availability" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o ExitOnForwardFailure=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             -p 22 root@37.140.195.69 &
@@ -77,7 +81,7 @@ jobs:
           set -euo pipefail
           API_KEY="$(ssh -i "$HOME/.ssh/regru_availability" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -p 22 root@37.140.195.69 \
-            "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' bankrotai-api | sed -n 's/^BANKROTAI_API_KEY=//p'")"
+            "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' bankrotai-standby | sed -n 's/^BANKROTAI_API_KEY=//p'")"
           test -n "$API_KEY"
           echo "::add-mask::$API_KEY"
           echo "api_key=$API_KEY" >> "$GITHUB_OUTPUT"
@@ -95,12 +99,9 @@ jobs:
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -p 22 root@37.140.195.69 'bash -s' <<'REMOTE'
           set -u
           docker inspect --format 'container={{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} restarts={{.RestartCount}} started={{.State.StartedAt}}' \
-            bankrotai-api bankrotai-caddy bankrotai-postgres bankrotai-redis 2>&1 || true
+            bankrotai-standby bankrotai-caddy bankrotai-wstunnel 2>&1 || true
           docker stats --no-stream --format 'container={{.Name}} cpu={{.CPUPerc}} memory={{.MemUsage}} pids={{.PIDs}}' \
-            bankrotai-api bankrotai-caddy bankrotai-postgres bankrotai-redis 2>&1 || true
-          docker exec bankrotai-postgres psql -U bankrotai -d bankrotai -Atc \
-            "select 'db_activity total='||count(*)||' active='||count(*) filter (where state='active')||' waiting='||count(*) filter (where wait_event is not null) from pg_stat_activity;" \
-            2>&1 || true
+            bankrotai-standby bankrotai-caddy bankrotai-wstunnel 2>&1 || true
           REMOTE
           exit 0
       - name: Compare authenticated safe GET paths
@@ -131,7 +132,7 @@ jobs:
           ssh -i "$HOME/.ssh/regru_availability" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -p 22 root@37.140.195.69 'bash -s' <<'REMOTE'
           set -u
-          docker logs --timestamps --since 30m bankrotai-api 2>&1 | \
+          docker logs --timestamps --since 30m bankrotai-standby 2>&1 | \
             grep -E -B 8 -A 30 'ab-(worker|direct|localhost)-|Error processing request|Traceback|Session verification|Readiness database check failed' | \
             tail -n 2000 || true
           docker logs --timestamps --since 30m bankrotai-caddy 2>&1 | tail -n 500 || true

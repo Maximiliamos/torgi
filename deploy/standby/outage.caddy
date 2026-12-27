@@ -1,0 +1,9 @@
+{
+    admin off
+    auto_https off
+}
+:8080 {
+    reverse_proxy 127.0.0.1:1 {
+        import /etc/caddy/authorities/standby.caddy
+    }
+}
