@@ -451,3 +451,24 @@ def test_full_mets_reports_oversized_detail_separately(monkeypatch) -> None:
         {"external_id": "244381-1", "reason": "detail_html_oversize"},
     ]
 
+
+
+def test_interrupted_detail_is_not_a_complete_inventory(monkeypatch):
+    import bankrotai.connectors.registry.mets_sync as mod
+    from requests import ReadTimeout
+
+    def read(url):
+        if url.endswith("244381-1"):
+            raise ReadTimeout()
+        return url
+
+    observations = [(key, "100", "Объявленные торги", "Участок") for key in ("244381-1", "244360-1")]
+    monkeypatch.setattr(mod, "_request_page", lambda *args, **kwargs: SimpleNamespace(text="1"))
+    monkeypatch.setattr(mod, "_parse_page", lambda text, page: dict(total=2, observations=observations, next_page=None))
+    monkeypatch.setattr(mod, "parse_mets_lot", lambda html, url: _lot("244360-1", 100, "scheduled"))
+    pilot = MetsPublicPilot(session=object())
+    monkeypatch.setattr(pilot, "_get", read)
+    result = asyncio.run(MetsSourceCrawler(pilot).search(MetsSyncFilters(detail_delay_seconds=0.5)))
+    assert len(result.items) == 1
+    assert result.metadata["quarantine_samples"][0]["external_id"] == "244381-1"
+    assert not result.metadata["complete_selected_filter_inventory"]

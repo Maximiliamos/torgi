@@ -67,7 +67,15 @@ def render(source: str, url: str, body: bytes, encoding: str | None) -> bytes | 
             context.route("**/*", intercept)
             context.on("page", lambda other: other.close() if other != page else None)
             page.goto(url, wait_until="domcontentloaded", timeout=16000)
+            # Wait for delayed content in the placeholder, within the original time budget.
             page.wait_for_timeout(900)
+            until = min(deadline, time.monotonic() + 3)
+            while not refused and time.monotonic() < until and page.url == url:
+                if not page.evaluate("""() => [...document.querySelectorAll(
+                    '#app,#root,app-root,#__next,[data-loading],#lot-price,#lot-date'
+                )].some(el => !el.textContent.trim() || el.matches('[data-loading="true"]'))"""):
+                    break
+                page.wait_for_timeout(200)
             if not served or refused or page.url != url or time.monotonic() > deadline:
                 return None
             return page.content().encode("utf-8")

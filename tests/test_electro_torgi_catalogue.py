@@ -315,7 +315,7 @@ def test_browser_replay_without_network():
 
     html = listing(cards=card(43115).replace("24.12.2026", "16.11.2026").replace("08.02.2027", "25.12.2026"))
     detail = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
-    entries = [entry(LISTING_URL, html), entry(detail, _PROCEDURE_HTML)]
+    entries = [entry(LISTING_URL + "&page=1", html), entry(detail, _PROCEDURE_HTML)]
     har = {"log": {"entries": entries}}
     pending = replay(har)
     assert not pending["verified_lots"] and not pending["complete_capture"]
