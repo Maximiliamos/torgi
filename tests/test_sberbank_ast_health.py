@@ -32,3 +32,16 @@ def test_sber_probe_uses_catalogue_not_legacy_head(monkeypatch):
     monkeypatch.setattr(sberbank_ast_health,'probe_sberbank_ast_catalogue',probe)
     assert source_resilience.probe_source_endpoint('sberbank-ast.ru',timeout_seconds=7.0)['success']
     assert calls==[7.0]
+
+
+def test_provider_block_keeps_category_and_redacts_response(monkeypatch):
+    from bankrotai.connectors.etp_sources.common import SourceAccessError
+
+    async def blocked(connector):
+        raise SourceAccessError("access limited by provider protection (HTTP 200) private-data")
+
+    monkeypatch.setattr(sberbank_ast_health, "_probe", blocked)
+    result = sberbank_ast_health.probe_sberbank_ast_catalogue()
+    assert not result["success"] and result["http_status"] == 200
+    assert "private-data" not in result["error"]
+    assert source_resilience.classify_source_error(result["error"]).category == "access_limited"

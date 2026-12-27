@@ -28,7 +28,7 @@ async def _probe(connector: Any) -> dict[str, Any]:
 
 
 def probe_sberbank_ast_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, Any]:
-    from bankrotai.connectors.etp_sources.common import HtmlEtpConnector
+    from bankrotai.connectors.etp_sources.common import HtmlEtpConnector, SourceAccessError
     from bankrotai.connectors.registry import connector_registry
 
     connector = connector_registry.create("sberbank-ast.ru")
@@ -37,6 +37,14 @@ def probe_sberbank_ast_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, A
     connector.timeout = max(5.0, min(20.0, timeout_seconds * 2))
     try:
         return asyncio.run(_probe(connector))
+    except SourceAccessError as exc:
+        # Keep the denial category even when the provider uses HTTP 200.
+        if "access limited by provider protection (HTTP 200)" in str(exc):
+            return {"success": False, "source_system": "sberbank-ast.ru", "http_status": 200,
+                    "error_type": type(exc).__name__,
+                    "error": "sberbank-ast.ru: access limited by provider protection (HTTP 200)"}
+        return {"success": False, "source_system": "sberbank-ast.ru",
+                "error_type": type(exc).__name__, "error": "sberbank-ast.ru: access limited"}
     except Exception as exc:
         return {"success": False, "source_system": "sberbank-ast.ru",
                 "error_type": type(exc).__name__,
