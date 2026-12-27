@@ -109,7 +109,8 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
 
 
 def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) -> bool:
-    """Only known content errors qualify. Identity and network failures remain fatal."""
+    """Isolate known card errors. Identity and primary transport failures remain fatal."""
+    from bankrotai.connectors.transient_http import SupplementDNSFailure
     from bankrotai.connectors.etp_sources.common import SourceSchemaError
 
     reason = str(exc)
@@ -148,7 +149,9 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
         result.source_system == "torgi-russia.ru" and type(exc) is ValueError
         and reason == "torgi_russia_exact_property_region_conflict"
     )
-    if not (isolated_content or conflicting_torgi_russia_location or price_disagreement or incomplete_offer or inactive_or_unpriced
+    missing_supplement = (result.source_system == "lot-online.ru" and isinstance(exc, SupplementDNSFailure)
+                          and getattr(lot, "source_system", None) == result.source_system)
+    if not (missing_supplement or isolated_content or conflicting_torgi_russia_location or price_disagreement or incomplete_offer or inactive_or_unpriced
             or conflicting_rus_on_price or unknown_vertrades_status):
         return False
     merge_page_quarantine(result, {
