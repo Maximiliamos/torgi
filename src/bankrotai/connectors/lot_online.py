@@ -199,6 +199,7 @@ class LotOnlineClient:
                 if not deferred:
                     linked = read_with_dns_retry(
                         lambda: self.session.get(reference[0], timeout=self.timeout, allow_redirects=False), method="get",
+                        verified_supplement=fields.get("detail_identity_verified") is True,
                     )
                     if 300 <= linked.status_code < 400:
                         if (linked.status_code != 302 or linked.headers.get("Location") != "accessDenied.xhtml"
@@ -233,6 +234,7 @@ class LotOnlineClient:
             from bankrotai.connectors.lot_online_dates import parse_primary_dates
             linked = read_with_dns_retry(
                 lambda: self.session.get(primary, timeout=self.timeout, allow_redirects=False), method="get",
+                verified_supplement=fields.get("detail_identity_verified") is True,
             )
             if 300 <= linked.status_code < 400:
                 raise LotOnlineClientError("Primary RAD lot authentication required or redirect refused")
