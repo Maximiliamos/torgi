@@ -135,3 +135,8 @@ def test_verified_cancellation_requires_exact_label_and_only_one_badge(monkeypat
         fetch(monkeypatch, cancelled.replace("Процедура отменена", "Прием заявок"))
     with pytest.raises(SourceSchemaError):
         fetch(monkeypatch, cancelled.replace("<h1", '<div class="lot-sidebar__status--acceptance">Прием заявок</div><h1'))
+
+
+def test_minimum_offer_tooltip_is_not_part_of_start_price(monkeypatch):
+    html = card().replace("000 ,00 ₽", '000<span>,00</span> ₽<div class="lot-sidebar__min-price-link">100 ₽</div>')
+    assert fetch(monkeypatch, html).start_price == 28205000

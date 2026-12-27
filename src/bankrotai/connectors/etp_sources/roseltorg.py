@@ -94,6 +94,9 @@ def parse_roseltorg(profile, content, url, external_id):
     address = re.match(r"Месторасположение:\s*([^;]+)", description)
     cadastres = list(dict.fromkeys(re.findall(r"\b\d{2}:\d{2}:\d{6,7}:\d{1,10}\b",
         " ".join([title, description, *(_text(x) for x in scope.select(".field-copyable"))]))))
+    # The minimum-offer tooltip is nested inside the amount on public offers.
+    for tooltip in scope.select(".lot-sidebar__price-nums .lot-sidebar__min-price-link"):
+        tooltip.decompose()
     prices = {_text(x.select_one(".lot-sidebar__price-nums")).replace(" ", "")
               for x in scope.select(".lot-sidebar__price") if _text(x.select_one(".lot-price__title")) == "Начальная цена"}
     if (not prices and not cadastres and not scope.select(".lot-sidebar__price")
@@ -106,7 +109,8 @@ def parse_roseltorg(profile, content, url, external_id):
     badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")
     if (price == 0 and not cadastres and not address and len(badges) == 1
             and "lot-sidebar__status--acceptance" in badges[0].get("class", [])
-            and tags - sale in ({"Грузовые автомобили"}, {"Спецтехника"}, {"Прочее оборудование"})
+            and tags - sale in ({"Грузовые автомобили"}, {"Спецтехника"}, {"Прочее оборудование"},
+                                 {"Производственное оборудование и станки"})
             and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)):
         raise RoseltorgUnpricedGoods("Roseltorg movable goods with an explicit zero price")
     if price <= 0 or len(badges) != 1 or not _text(badges[0]):

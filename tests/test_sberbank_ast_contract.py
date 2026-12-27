@@ -260,3 +260,15 @@ def test_goodsview_rejects_generic_shell() -> None:
             detail_url=detail_url_from_external_id(external_id),
             external_id=external_id,
         )
+
+
+def test_verified_browser_post_only():
+    from bankrotai.connectors.etp_sources.electro_replay import replay_sberbank
+    url, payload = build_catalogue_request(1)
+    request = dict(method="POST", url=url, postData=dict(text=json.dumps(payload)))
+    body = (FIXTURES / "catalogue_bankruptcy_real_estate.json").read_text(encoding="utf8")
+    har = dict(log=dict(entries=[dict(request=request, response=dict(status=200, content=dict(text=body)))]))
+    assert len(replay_sberbank(har)["catalogue_lots"]) == 1
+    request["method"] = "GET"
+    with pytest.raises(ValueError):
+        replay_sberbank(har)
