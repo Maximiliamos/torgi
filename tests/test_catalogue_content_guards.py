@@ -49,3 +49,17 @@ def test_scattered_price_conflicts_still_have_density_and_hard_limits(source, re
     result.quarantined_records = 101
     with pytest.raises(RuntimeError):
         enforce_source_quarantine_limit(result)
+
+
+@pytest.mark.parametrize(("status", "number", "expected"), [(404, 2, True), (410, 2, True), (404, 1, False),
+                                                           (403, 2, False), (429, 2, False), (500, 2, False)])
+def test_removed_roseltorg_lot_only(status, number, expected):
+    from requests import HTTPError, Response
+    result = SourceSyncResult("roseltorg.ru")
+    url = "https://www.roseltorg.ru/procedure/123/"
+    lot = SimpleNamespace(external_id="roseltorg.ru:123-2", source_system="roseltorg.ru", lot_url=url + "2")
+    response = Response()
+    response.url = url + str(number)
+    response.status_code = status
+    assert quarantine_detail_error(result, lot, HTTPError(response=response)) is expected
+    assert result.quarantined_records == int(expected)
