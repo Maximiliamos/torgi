@@ -1,3 +1,4 @@
+import { abortableDelay } from "./abortableDelay";
 import type { MapLot } from "./map-lot";
 export type { MapLot } from "./map-lot";
 
@@ -268,22 +269,13 @@ function isAbortError(error: unknown) {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-async function waitForReadRetry(signal?: AbortSignal) {
-  await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(resolve, READ_RETRY_DELAY_MS);
-    signal?.addEventListener("abort", () => {
-      window.clearTimeout(timer);
-      reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
-    }, { once: true });
-  });
-}
-
 async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = {}, maxAttempts?: number) {
   const method = (init.method || "GET").toUpperCase();
   const attempts = maxAttempts ?? (method === "GET" || method === "HEAD" ? 2 : 1);
   let lastError: unknown;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    init.signal?.throwIfAborted();
     try {
       const headers = new Headers(init.headers);
       if (attempt < attempts - 1) headers.set("X-Production-Retry-Probe", "1");
@@ -293,13 +285,14 @@ async function fetchWithReadRetry(input: RequestInfo | URL, init: RequestInit = 
       }
       await response.body?.cancel();
     } catch (error) {
+      init.signal?.throwIfAborted();
       if (isAbortError(error)) throw error;
       lastError = error;
       if (attempt === attempts - 1) {
         throw new ApiError(TEMPORARY_UNAVAILABLE_MESSAGE);
       }
     }
-    await waitForReadRetry(init.signal ?? undefined);
+    await abortableDelay(READ_RETRY_DELAY_MS, init.signal ?? undefined);
   }
 
   throw lastError instanceof Error
@@ -736,16 +729,17 @@ export const fetchMapSourceOptions = () =>
   }> }>("/api/map/sources");
 export const fetchMapLots = (query: MapViewportQuery = {}) =>
   requestJson<MapLotsResponse>("/api/map/lots", query);
-export const fetchMapLotDetail = (lotId: number, purpose?: "grouping") =>
-  purpose === "grouping" ? fetchGroupingDetail(lotId) : requestJson<MapLot>(`/api/map/lots/${lotId}`);
+export const fetchMapLotDetail = (lotId: number, purpose?: "grouping", signal?: AbortSignal) =>
+  purpose === "grouping" ? fetchGroupingDetail(lotId, signal) : requestJson<MapLot>(`/api/map/lots/${lotId}`, undefined, { signal });
 
 let nextGroupingRead = 0;
-async function fetchGroupingDetail(id: number): Promise<MapLot> {
+async function fetchGroupingDetail(id: number, signal?: AbortSignal): Promise<MapLot> {
+  signal?.throwIfAborted();
   const start = Math.max(Date.now(), nextGroupingRead);
   nextGroupingRead = start + 350;
-  if (start > Date.now()) await new Promise(resolve => setTimeout(resolve, start - Date.now()));
+  if (start > Date.now()) await abortableDelay(start - Date.now(), signal);
   try {
-    return await requestJson<MapLot>(`/api/map/lots/${id}`, { purpose: "grouping" });
+    return await requestJson<MapLot>(`/api/map/lots/${id}`, { purpose: "grouping" }, { signal });
   } catch (error) {
     if (error instanceof ApiError && error.status === 429)
       nextGroupingRead = Date.now() + 1000 * (error.retryAfter || 60);

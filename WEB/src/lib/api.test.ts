@@ -1,8 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, fetchCurrentUser, fetchLots, fetchMapLotsSWR, fetchMapTile, fetchYandexMapTile, fetchPublicYandexMapTile, fetchPublicYandexMapBundleTile, fetchMapReviewStatuses, makeUrl, requestJson, type LotQuery } from "./api";
+import { ApiError, fetchCurrentUser, fetchLots, fetchMapLotsSWR, fetchMapLotDetail, fetchMapTile, fetchYandexMapTile, fetchPublicYandexMapTile, fetchPublicYandexMapBundleTile, fetchMapReviewStatuses, makeUrl, requestJson, type LotQuery } from "./api";
 
 describe("API client", () => {
   beforeEach(() => vi.restoreAllMocks());
+
+  it("does not issue detail requests for an already cancelled selection", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(fetchMapLotDetail(10, undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(fetchMapLotDetail(11, "grouping", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates cancellation through a paced grouping read", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        new Response(JSON.stringify({ id: 11 }), { status: 200 }),
+      );
+      await fetchMapLotDetail(11, "grouping");
+      const controller = new AbortController();
+      const pending = fetchMapLotDetail(12, "grouping", controller.signal);
+      const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      controller.abort();
+      await rejected;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
 
   it("bounds a hanging session check and allows a fresh retry without treating it as logout", async () => {
     vi.useFakeTimers();
@@ -101,11 +127,15 @@ describe("API client", () => {
   it("does not retry an aborted request", async () => {
     const controller = new AbortController();
     const abortError = new DOMException("aborted", "AbortError");
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(abortError);
-    controller.abort();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(abortError), { once: true });
+      }),
+    );
+    const pending = requestJson("/api/lots", undefined, { signal: controller.signal });
+    controller.abort(abortError);
 
-    await expect(requestJson("/api/lots", undefined, { signal: controller.signal }))
-      .rejects.toBe(abortError);
+    await expect(pending).rejects.toBe(abortError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
