@@ -101,6 +101,11 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
     }
     if (sparse_prices or sparse_rus_on) and result.quarantine_reasons:
         limit = max(limit, min(100, result.items_seen // 200))
+    if result.source_system == "roseltorg.ru":
+        # Explicit business data is never proof of schema drift. Keep it
+        # quarantined and non-archivable, with a separate bounded allowance.
+        explicit = result.quarantine_reasons.get("roseltorg_explicit_no_price", 0)
+        limit += min(explicit, 100, result.items_seen // 100)
     if result.quarantined_records > limit:
         raise RuntimeError(
             f"{result.source_system} has systemic malformed normalized records; "
@@ -113,7 +118,28 @@ def quarantine_detail_error(result: SourceSyncResult, lot: Any, exc: Exception) 
     from bankrotai.connectors.transient_http import SupplementDNSFailure
     from bankrotai.connectors.etp_sources.common import SourceSchemaError
 
+    from bankrotai.connectors.etp_sources.roseltorg import RoseltorgExplicitNoPrice
+    from requests import HTTPError
+    import re
+
     reason = str(exc)
+    known_reason = None
+    if result.source_system == "roseltorg.ru" and getattr(lot, "source_system", None) == result.source_system:
+        if isinstance(exc, RoseltorgExplicitNoPrice):
+            known_reason = "roseltorg_explicit_no_price"
+        elif isinstance(exc, HTTPError) and exc.response is not None and exc.response.status_code in {404, 410}:
+            key = re.fullmatch(r"roseltorg\.ru:([A-Za-z0-9-]+)-([0-9]+)", lot.external_id)
+            if (not key or exc.response.history or exc.response.url != getattr(lot, "lot_url", None)
+                    or exc.response.url != f"https://www.roseltorg.ru/procedure/{key[1]}/{key[2]}"):
+                return False
+            known_reason = "roseltorg_lot_gone"
+        if known_reason:
+            reason = known_reason
+            merge_page_quarantine(result, {
+                "quarantined_records": 1, "quarantine_reasons": {reason: 1},
+                "quarantine_samples": [quarantine_sample(lot, reason=reason)],
+            })
+            return True
     isolated_content = (
         result.source_system == "aukcioncenter.ru" and isinstance(exc, ValueError)
         and reason in {"aukcioncenter_inner_lot_payload_too_short", "aukcioncenter_detail_mixed_asset_class",
@@ -169,6 +195,8 @@ def isolated_procedure_errors(result: SourceSyncResult, previous: dict[str, int]
         "roseltorg.ru": "Unverified Roseltorg transaction or subject",
     }.get(result.source_system)
     changed = {k for k, v in result.quarantine_reasons.items() if v > previous.get(k, 0)}
+    if result.source_system == "roseltorg.ru" and changed == {"roseltorg_explicit_no_price"}:
+        return True
     if result.source_system == "roseltorg.ru" and changed == {"Unverified Roseltorg starting price"}:
         delta = result.quarantine_reasons["Unverified Roseltorg starting price"] - previous.get(
             "Unverified Roseltorg starting price", 0)

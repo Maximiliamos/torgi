@@ -12,6 +12,10 @@ from bankrotai.connectors.etp_sources.status_normalization import _status
 from bankrotai.domain import NormalizedLot
 
 
+class RoseltorgExplicitNoPrice(SourceSchemaError):
+    """The provider explicitly publishes no positive price for this exact lot."""
+
+
 class RoseltorgUnpricedGoods(SourceSchemaError):
     """The numbered card explicitly offers movable goods without a price."""
 
@@ -109,15 +113,19 @@ def parse_roseltorg(profile, content, url, external_id):
         and not cadastres
         and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)
     )
-    if (movable and not prices and not scope.select(".lot-sidebar__price")
+    if (not prices and not scope.select(".lot-sidebar__price")
             and {_text(x) for x in scope.select(".lot-item__nmc")} == {"НМЦ не указано"}):
+        if not movable:
+            raise RoseltorgExplicitNoPrice("Unverified Roseltorg starting price")
         raise RoseltorgUnpricedGoods("Roseltorg non-property lot explicitly has no starting price")
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
     badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")
-    if (movable and price == 0 and not address and len(badges) == 1
+    if (price == 0 and len(badges) == 1
             and "lot-sidebar__status--acceptance" in badges[0].get("class", [])):
+        if not movable or address:
+            raise RoseltorgExplicitNoPrice("Roseltorg price or acceptance state not verified")
         raise RoseltorgUnpricedGoods("Roseltorg movable goods with an explicit zero price")
     if price <= 0 or len(badges) != 1 or not _text(badges[0]):
         raise SourceSchemaError("Roseltorg price or acceptance state not verified")
