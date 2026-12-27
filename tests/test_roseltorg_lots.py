@@ -140,3 +140,13 @@ def test_verified_cancellation_requires_exact_label_and_only_one_badge(monkeypat
 def test_minimum_offer_tooltip_is_not_part_of_start_price(monkeypatch):
     html = card().replace("000 ,00 ₽", '000<span>,00</span> ₽<div class="lot-sidebar__min-price-link">100 ₽</div>')
     assert fetch(monkeypatch, html).start_price == 28205000
+
+
+def test_unpriced_materials_do_not_hide_property(monkeypatch):
+    from bankrotai.connectors.etp_sources.roseltorg import RoseltorgUnpricedGoods
+    html = card().split('<div class="lot-sidebar__price">')[0].replace("Нежилое помещение", "Кирпич")
+    html += '<a class="lot__category">Стройматериалы</a><p class="lot-item__nmc">НМЦ не указано</p></div>'
+    with pytest.raises(SourceSchemaError, match="Unverified Roseltorg starting price"):
+        fetch(monkeypatch, html)
+    with pytest.raises(RoseltorgUnpricedGoods):
+        fetch(monkeypatch, html.replace("77:02:0020008:2010", ""))

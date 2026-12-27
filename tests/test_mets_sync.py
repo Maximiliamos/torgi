@@ -453,13 +453,14 @@ def test_full_mets_reports_oversized_detail_separately(monkeypatch) -> None:
 
 
 
-def test_interrupted_detail_is_not_a_complete_inventory(monkeypatch):
+@pytest.mark.parametrize("kind", ["ReadTimeout", "ConnectionError"])
+def test_interrupted_detail_is_not_a_complete_inventory(monkeypatch, kind):
     import bankrotai.connectors.registry.mets_sync as mod
-    from requests import ReadTimeout
+    import requests
 
     def read(url):
         if url.endswith("244381-1"):
-            raise ReadTimeout()
+            raise getattr(requests, kind)()
         return url
 
     observations = [(key, "100", "Объявленные торги", "Участок") for key in ("244381-1", "244360-1")]
