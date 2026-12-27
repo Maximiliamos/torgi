@@ -99,19 +99,25 @@ def parse_roseltorg(profile, content, url, external_id):
         tooltip.decompose()
     prices = {_text(x.select_one(".lot-sidebar__price-nums")).replace(" ", "")
               for x in scope.select(".lot-sidebar__price") if _text(x.select_one(".lot-price__title")) == "Начальная цена"}
-    if (not prices and not cadastres and not scope.select(".lot-sidebar__price")
-            and tags - sale in ({"Производственное оборудование и станки"}, {"Тара из полимерных материалов"})
-            and _text(scope.select_one(".lot-item__nmc")) == "НМЦ не указано"):
+    categories = tags - sale
+    movable = (
+        len(categories) == 1 and categories <= {
+            "Грузовые автомобили", "Спецтехника", "Прочее оборудование",
+            "Производственное оборудование и станки", "Тара из полимерных материалов",
+            "Стройматериалы", "Строительное оборудование", "Пожарное оборудование", "Лом металлов",
+        }
+        and not cadastres
+        and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)
+    )
+    if (movable and not prices and not scope.select(".lot-sidebar__price")
+            and {_text(x) for x in scope.select(".lot-item__nmc")} == {"НМЦ не указано"}):
         raise RoseltorgUnpricedGoods("Roseltorg non-property lot explicitly has no starting price")
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
     badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")
-    if (price == 0 and not cadastres and not address and len(badges) == 1
-            and "lot-sidebar__status--acceptance" in badges[0].get("class", [])
-            and tags - sale in ({"Грузовые автомобили"}, {"Спецтехника"}, {"Прочее оборудование"},
-                                 {"Производственное оборудование и станки"})
-            and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)):
+    if (movable and price == 0 and not address and len(badges) == 1
+            and "lot-sidebar__status--acceptance" in badges[0].get("class", [])):
         raise RoseltorgUnpricedGoods("Roseltorg movable goods with an explicit zero price")
     if price <= 0 or len(badges) != 1 or not _text(badges[0]):
         raise SourceSchemaError("Roseltorg price or acceptance state not verified")
