@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 import requests
@@ -114,10 +114,15 @@ def browser_hold(state, *, now: datetime | None = None) -> bool:
         return False
     metadata = state.metadata_json if isinstance(state.metadata_json, dict) else {}
     observed = parse_timestamp(metadata.get(HOLD_KEY))
+    if observed is None and browser_verification_observed(getattr(state, "last_error", None)):
+        observed = parse_timestamp(getattr(state, "last_failure_at", None))
     if observed is None:
         return False
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
-    approved = parse_timestamp(os.environ.get(APPROVAL_ENV))
-    return approved is None or approved <= observed or approved > current
+    approved = parse_timestamp(os.environ.get(APPROVAL_ENV) or os.environ.get("ELECTRO_TORGI_BROWSER_ACCESS_APPROVED_AT"))
+    # Keep initial consent and the provider deadline, without requiring a new timestamp.
+    retry = parse_timestamp(metadata.get("next_retry_at"))
+    until = observed + timedelta(minutes=15)
+    return approved is None or approved > current or current < max(until, retry or until)

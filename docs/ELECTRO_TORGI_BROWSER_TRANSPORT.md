@@ -26,8 +26,9 @@ were changed in developing this patch.
   a rolling hour and 200 in a rolling 24-hour window. The existing Redis
   token coordinates workers; the durable database owner, attempt timestamps
   and refusal hold persist independently of Redis restarts. On a 403, 429 or
-  browser-verification response the source stops; a renewed genuine provider
-  permission and the provider's stated delay are required.
+  browser-verification response the current attempt stops. After at least 15 minutes
+  and any longer Retry-After, the original approval timestamp remains valid.
+  Other access refusals and authentication errors still stop automatic reads.
 - The data migration creates the ledger without overwriting existing state and
   applies a 24-hour startup quarantine because historical traffic cannot be
   reconstructed safely. Missing/corrupt state or an ambiguous unresolved request
