@@ -319,12 +319,13 @@ def source_access_error(session, source: str) -> str | None:
     if status.get("provider_access_hold"):
         from bankrotai.services.source_resilience import provider_access_hold_reason
         return provider_access_hold_reason(source)
-    if status["last_error_category"] in {"authentication", "access_limited"}:
+    challenge = source == "electro-torgi.ru" and status.get("electro_verification")
+    category = status["last_error_category"]
+    if category == "authentication" or (category == "access_limited" and not challenge):
         return "Provider access was refused; automatic date refresh stopped"
-    now = utc_now().replace(tzinfo=None)
     if status["circuit_state"] in {"open", "half_open"}:
         return "Provider circuit cooldown; date refresh deferred"
-    if status["next_retry_at"] and status["next_retry_at"] > now:
+    if status["next_retry_at"] and status["next_retry_at"] > utc_now().replace(tzinfo=None):
         return "Provider retry delay; date refresh deferred"
     return None
 
