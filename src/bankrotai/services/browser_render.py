@@ -69,13 +69,26 @@ def render(source: str, url: str, body: bytes, encoding: str | None) -> bytes | 
             page.goto(url, wait_until="domcontentloaded", timeout=16000)
             # Wait for delayed content in the placeholder, within the original time budget.
             page.wait_for_timeout(900)
-            until = min(deadline, time.monotonic() + 3)
+            goods = origin == "utp.sberbank-ast.ru" and "/goodsview/" in url.lower()
+            until = min(deadline, time.monotonic() + (14 if goods else 3))
             while not refused and time.monotonic() < until and page.url == url:
+                if goods:
+                    if page.evaluate("""() => {
+                        const root = document.querySelector('.catalog-page__layout');
+                        return ['h1.bidName', '.catalog-page__procedure-link', '.bid-card__price']
+                            .every(sel => !!root?.querySelector(sel)?.textContent.trim());
+                    }"""):
+                        break
+                    page.wait_for_timeout(250)
+                    continue
                 if not page.evaluate("""() => [...document.querySelectorAll(
                     '#app,#root,app-root,#__next,[data-loading],#lot-price,#lot-date'
                 )].some(el => !el.textContent.trim() || el.matches('[data-loading="true"]'))"""):
                     break
                 page.wait_for_timeout(200)
+            else:
+                if goods:
+                    return None
             if not served or refused or page.url != url or time.monotonic() > deadline:
                 return None
             return page.content().encode("utf-8")

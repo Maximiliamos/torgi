@@ -326,3 +326,10 @@ def test_browser_replay_without_network():
     entries.append(entry(LISTING_URL, "", 429))
     with pytest.raises(ValueError, match="429"):
         replay(har)
+
+
+def test_chrome_repairs_nested_anchors():
+    url = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
+    html = _PROCEDURE_HTML.replace('href="#lots"', f'href="{url}#lots"')
+    html = html.replace('<a class="block-lot">', '<a class="block-lot"></a>')
+    assert parse_procedure(html, url=url) == parse_procedure(_PROCEDURE_HTML, url=url)
