@@ -14,7 +14,7 @@ from bankrotai.connectors.etp_sources.integration import _merge_detail
 
 def verified_sber(data, issues):
     listings = {}
-    number = 1
+    number: int | None = 1
     while number:
         batch = sber.parse_catalogue_page(data["catalog"][str(number)], page=number)
         for lot in batch.lots:
