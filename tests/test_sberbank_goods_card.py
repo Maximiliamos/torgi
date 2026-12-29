@@ -186,3 +186,27 @@ def test_chrome_rejects_other_sources(tmp_path):
 
     with pytest.raises(ValueError):
         payload(tmp_path, "tbankrot.ru", True)
+
+
+def test_chrome_collect_accepts_bound_goods_response_without_price_widget(tmp_path, monkeypatch):
+    from bankrotai.connectors.etp_sources import chrome_collect
+    from types import SimpleNamespace
+    import json
+
+    context = Mock()
+    index, page = Mock(url="https://www.sberbank-ast.ru/"), Mock(url=detail_url_from_external_id(ID))
+    context.new_page.side_effect = [index, page]
+    index.goto.return_value.status = 200
+    index.evaluate.return_value = {"Total": 1}
+    monkeypatch.setattr(chrome_collect.sber, "parse_catalogue_page", lambda *a, **k:
+                        SimpleNamespace(lots=[], api_total_reported=1, next_page=None))
+    monkeypatch.setattr(chrome_collect, "navigate", lambda *a: None)
+    monkeypatch.setattr(chrome_collect.time, "sleep", lambda n: None)
+    page.locator.return_value.inner_text.return_value = "Загрузка"
+    from contextlib import nullcontext
+    response = Mock(status=200)
+    response.json.return_value = card()
+    page.expect_response.return_value = nullcontext(SimpleNamespace(value=response))
+    chrome_collect.collect_sber(context, tmp_path, [ID])
+    assert json.loads((tmp_path / "12-0-0-62043.json").read_text(encoding="utf-8")) == card()
+    page.close.assert_called_once()

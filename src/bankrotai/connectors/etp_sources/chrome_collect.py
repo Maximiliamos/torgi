@@ -7,7 +7,7 @@ from pathlib import Path
 
 from bankrotai.connectors.etp_sources import sberbank_ast_contract as sber
 from bankrotai.connectors.etp_sources import sberbank_ast_detail as detail
-from bankrotai.connectors.etp_sources.chrome_live import read_page
+from bankrotai.connectors.etp_sources.chrome_live import navigate
 
 
 def save(path: Path, data: dict) -> None:
@@ -62,9 +62,13 @@ def collect_sber(context, folder: Path, existing: list[str]) -> None:
                 ).get("windowCode") == url.split(".ru", 1)[1]
 
             with card.expect_response(is_card, timeout=35000) as event:
-                read_page(card, url, ".bid-card__price")
+                navigate(card, url)
+                if "действия блокированы" in card.locator("body").inner_text(timeout=5000).lower():
+                    raise RuntimeError("Sberbank refused the request")
             if event.value.status != 200:
                 raise RuntimeError(f"GoodsCard HTTP {event.value.status}")
+            if card.url != url:
+                raise RuntimeError("GoodsView identity changed")
             data = event.value.json()
             lot = detail.parse_goods_card(data, external_id=key)
             save(path, data)
