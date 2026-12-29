@@ -8,6 +8,7 @@ contract and live access are established.
 from __future__ import annotations
 
 import re
+from html import unescape
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -326,7 +327,7 @@ def parse_procedure(
         if (lot_parts.scheme != "https" or lot_parts.netloc != HOST or lot_parts.query
                 or lot_parts.fragment or not match):
             raise _error("lot URL belongs to another procedure")
-        title = anchors[0].get_text(" ", strip=True)
+        title = unescape(anchors[0].get_text(" ", strip=True))
         if not title:
             raise _error("lot description missing")
         lot_info = card.select("div.light.grey-text.p5")
@@ -357,10 +358,17 @@ def _normalize(
     from bankrotai.extractors import extract_cadastral_numbers
     from bankrotai.services.lot_location_documents import asset_address
 
+    address_text = re.sub(
+        r"(?i)(?:^|(?<=[.,;]))\s*(?:место\s+нахождения|адрес(?:\s*\(место(?:нахождение|положение)\))?)\s*:",
+        " Адрес объекта:", title,
+    )
     cadastres = extract_cadastral_numbers(title)
     category = classify_etp_category(title)
     if property_type is not None:
         structured = classify_etp_category(property_type)
+        if (structured == "real_estate" and category in {"land", "other"}
+                and re.search(r"(?i)\b(?:садовый дом|жилой дом|здание|строение)\b", title)):
+            category = structured
         if structured != "other" and category != structured:
             raise _error("individual structured type contradicts asset description")
     if category == "other":
@@ -371,12 +379,13 @@ def _normalize(
         external_id=f"{SOURCE}:{procedure.route}-{procedure.procedure}-{lot.native_id}",
         source="electro-torgi", source_system=SOURCE, title=title[:500],
         description=title[:5000], category=category, region_slug=None, region_name=None,
-        address=asset_address(re.sub(r"(?i)\bместо\s+нахождения\s*:", "Адрес объекта:", title)),
+        address=asset_address(address_text),
         cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
         vin=None, area=area, start_price=initial_price, current_price=lot.displayed_price,
         auction_status="active", lot_url=lot.url, source_url=lot.url if individual_verified else procedure.url,
         detail_level="detail" if individual_verified else "list",
         raw_data={
+            "cadastral_numbers": list(cadastres),
             "procedure_number": procedure.procedure, "lot_number": lot.number,
             "individual_lot_identity_verified": True,
             "individual_lot_page_verified": individual_verified,
@@ -399,6 +408,48 @@ def parse_single_auction_procedure(
     procedure = parse_procedure(html, url=url, expected=expected)
     lot = procedure.lots[0]
     return _normalize(procedure, lot, lot.title)
+
+
+def _period_prices(soup: BeautifulSoup, lot: NormalizedLot, now: datetime) -> None:
+    lot.next_price_reduction_at = lot.next_interval_price = None
+    lot.raw_data.pop("price_period", None)
+    tables = soup.select("#steps table")
+    if not tables:
+        lot.current_price = None
+        return
+    rows = tables[0].select("tr")
+    if len(tables) != 1 or len(rows) < 2 or [
+        x.get_text(" ", strip=True) for x in rows[0].select("th,td")
+    ][:4] != ["№", "Начало периода", "Окончание периода", "Цена на периоде, руб."]:
+        raise _error("unexpected price schedule")
+    periods = []
+    previous_end = None
+    for index, row in enumerate(rows[1:], 1):
+        values = [x.get_text(" ", strip=True) for x in row.select("td")]
+        if len(values) < 4 or values[0] != str(index):
+            raise _error("invalid price period row")
+        try:
+            start, end = [datetime.strptime(x, "%d.%m.%Y %H:%M:%S") for x in values[1:3]]
+        except ValueError as exc:
+            raise _error("invalid price period date") from exc
+        price = _amount(values[3])
+        if start >= end or (previous_end and start < previous_end) or not 0 < price <= (lot.start_price or 0):
+            raise _error("contradictory price period")
+        previous_end = end
+        periods.append((start, end, price))
+    lot.public_offer_schedule = [
+        {"starts_at": start.isoformat(), "ends_at": end.isoformat(), "price": price,
+         "source_currency": "RUB", "source_timezone": "Europe/Moscow"}
+        for start, end, price in periods
+    ]
+    lot.current_price = None
+    for i, (start, end, price) in enumerate(periods):
+        if start <= now < end:
+            lot.current_price = price
+            lot.raw_data["price_period"] = i + 1
+            if i + 1 < len(periods):
+                lot.next_price_reduction_at, _, lot.next_interval_price = periods[i + 1]
+            break
 
 
 def parse_individual_lot(
@@ -446,7 +497,7 @@ def parse_individual_lot(
     initial_field = fields.get("Начальная цена продажи имущества")
     if title_field is None or type_field is None or initial_field is None:
         raise _error("individual name, type or initial price missing")
-    title = title_field.get_text(" ", strip=True)
+    title = unescape(title_field.get_text(" ", strip=True))
     property_type = type_field.get_text(" ", strip=True)
     if not title or not property_type or (lot.title != title and
             not (lot.title.endswith(("...", "…")) and title.startswith(lot.title.rstrip(".…")))):
@@ -465,8 +516,12 @@ def parse_individual_lot(
         raise _error("individual price display not labelled as initial price")
     if initial != _amount(displayed[0].get_text(" ", strip=True)) or initial != lot.displayed_price:
         raise _error("individual price sources contradict each other")
-    return _normalize(procedure, lot, title, initial_price=initial,
-                      property_type=property_type, individual_verified=True)
+    result = _normalize(procedure, lot, title, initial_price=initial,
+                        property_type=property_type, individual_verified=True)
+    if procedure.form == "public_offer":
+        from zoneinfo import ZoneInfo
+        _period_prices(soup, result, datetime.now(ZoneInfo("Europe/Moscow")).replace(tzinfo=None))
+    return result
 
 
 def probe_public_catalogue(*, timeout_seconds: float = 5.0) -> dict[str, object]:

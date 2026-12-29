@@ -7,7 +7,7 @@ from pathlib import Path
 
 from bankrotai.connectors.etp_sources import sberbank_ast_contract as sber
 from bankrotai.connectors.etp_sources import sberbank_ast_detail as detail
-from bankrotai.connectors.etp_sources.chrome_live import read_page
+from bankrotai.connectors.etp_sources.chrome_live import navigate
 
 
 def save(path: Path, data: dict) -> None:
@@ -48,6 +48,8 @@ def collect_sber(context, folder: Path, existing: list[str]) -> None:
     page.close()
     keys.update(dict.fromkeys(existing))
     save(folder / "keys.json", {"keys": list(keys)})
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    timeouts = 0
     for index, key in enumerate(keys):
         url = sber.detail_url_from_external_id(key)
         path = folder / (key.split(":")[1] + ".json")
@@ -62,13 +64,26 @@ def collect_sber(context, folder: Path, existing: list[str]) -> None:
                 ).get("windowCode") == url.split(".ru", 1)[1]
 
             with card.expect_response(is_card, timeout=35000) as event:
-                read_page(card, url, ".bid-card__price")
+                navigate(card, url)
+                if "действия блокированы" in card.locator("body").inner_text(timeout=5000).lower():
+                    raise RuntimeError("Sberbank refused the request")
             if event.value.status != 200:
                 raise RuntimeError(f"GoodsCard HTTP {event.value.status}")
+            if card.url != url:
+                raise RuntimeError("GoodsView identity changed")
             data = event.value.json()
+            timeouts = 0
             lot = detail.parse_goods_card(data, external_id=key)
             save(path, data)
             print(index, key, lot.current_price, lot.raw_data.get("source_status_label"), flush=True)
+        except BrowserTimeout:
+            text = card.locator("body").inner_text(timeout=5000).casefold()
+            if any(m in text for m in ("блокирован", "captcha", "доступ ограничен", "проверка браузера")):
+                raise RuntimeError("Provider verification or refusal") from None
+            timeouts += 1
+            print("timeout", key, flush=True)
+            if timeouts >= 2:
+                raise
         except (ValueError, KeyError) as exc:
             print("invalid", key, str(exc)[:150], flush=True)
         finally:

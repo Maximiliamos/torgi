@@ -54,6 +54,10 @@ def verified_electro(data, issues):
         try:
             procedure = et.parse_procedure(data["-".join(parts[:2])], url=parent)
             lot = et.parse_individual_lot(html, url=url, procedure=procedure)
+            if lot.category in {"vehicle", "equipment", "debt", "claim", "receivables"}:
+                continue
+            if lot.current_price is None:
+                raise ValueError("No current period confirmed")
             lot.raw_data["chrome_verified"] = True
             yield lot
         except (KeyError, ValueError) as exc:
