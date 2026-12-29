@@ -55,7 +55,7 @@ def parse_pages(pages: dict[str, str]) -> list[dict]:
             key, _ = sberbank_ast_contract.verify_goodsview_url(url)
             lot = sberbank_ast_contract.parse_detail(html, detail_url=url, external_id=key)
         rows.append({field: getattr(lot, field) for field in (
-            "external_id", "lot_url", "title", "start_price", "auction_status",
+            "external_id", "lot_url", "title", "start_price", "current_price", "auction_status",
             "application_deadline", "auction_at", "cadastral_number", "address",
         )})
     if not rows:
