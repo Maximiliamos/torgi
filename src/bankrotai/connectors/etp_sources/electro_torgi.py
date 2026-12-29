@@ -284,7 +284,7 @@ def parse_procedure(
     if len(canonical) != 1 or urljoin(url, str(canonical[0].get("href", ""))) != url:
         raise _error("procedure canonical URL not confirmed")
     main = soup.select("#main-info")
-    lots_tab = soup.select("ul.tabs a[href='#lots']")
+    lots_tab = [a for a in soup.select("ul.tabs a[href]") if a.get("href") in ("#lots", url + "#lots")]
     lots = soup.select("#lots")
     if len(main) != 1 or len(lots) != 1 or len(lots_tab) != 1:
         raise _error("procedure information or lot tab missing")
@@ -309,6 +309,8 @@ def parse_procedure(
     if expected is not None and (expected.application_start != start or expected.application_end != deadline):
         raise _error("procedure schedule differs from catalogue observation")
     cards = [card for card in lots[0].select("a.block-lot") if card.select_one("div.row")]
+    # Chrome repairs nested links by splitting the outer anchor around the row.
+    cards.extend(lots[0].select(":scope > a.block-lot + div.row"))
     if len(cards) != lot_count:
         raise _error("individual lot row count differs from procedure")
     result: list[ProcedureLot] = []
@@ -369,7 +371,8 @@ def _normalize(
         external_id=f"{SOURCE}:{procedure.route}-{procedure.procedure}-{lot.native_id}",
         source="electro-torgi", source_system=SOURCE, title=title[:500],
         description=title[:5000], category=category, region_slug=None, region_name=None,
-        address=asset_address(title), cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
+        address=asset_address(re.sub(r"(?i)\bместо\s+нахождения\s*:", "Адрес объекта:", title)),
+        cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
         vin=None, area=area, start_price=initial_price, current_price=lot.displayed_price,
         auction_status="active", lot_url=lot.url, source_url=lot.url if individual_verified else procedure.url,
         detail_level="detail" if individual_verified else "list",

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -192,7 +192,7 @@ def normalize_status(value: object) -> str:
         return "unknown"
     # The current API also uses the standalone feminine procedure-stage label.
     # Keep this exact: an ended application stage is not a completed auction.
-    if text in {"завершена", "завершено", "завершен", "завершён"}:
+    if text in {"состоялся(-ась)", "завершена", "завершено", "завершен", "завершён"}:
         return "closed"
 
     # Final trade state wins even when old application dates/labels remain on the card.
@@ -422,6 +422,17 @@ def parse_detail(
 ) -> NormalizedLot:
     verify_identity(external_id=external_id, detail_url=detail_url)
     soup = BeautifulSoup(html, "html.parser")
+    layouts = soup.select(".catalog-page__layout")
+    if layouts:
+        form = soup.select_one("form#form[action]")
+        if form and urljoin(detail_url, str(form["action"])) != detail_url:
+            raise SberbankAstContractError("GoodsView form belongs to another lot")
+        if len(layouts) != 1 or any(len(layouts[0].select(selector)) != 1 for selector in (
+            "h1.bidName", ".catalog-page__procedure-link", ".bid-card__price",
+        )):
+            raise SberbankAstContractError("Ambiguous or incomplete GoodsView layout")
+        # Recommendations, organizer contacts and footer belong outside the lot.
+        soup = BeautifulSoup(str(layouts[0]), "html.parser")
     if soup.select_one('a-form') and 'GoodsViewCatalog' in str(soup):
         raise SberbankAstContractError('GoodsView shell does not prove an individual property card')
     text = normalize_text(soup.get_text(" ", strip=True))
@@ -466,6 +477,12 @@ def parse_detail(
     )
     auction_at = _datetime_after(text, r"дата\s+(?:проведения|торгов|аукциона)")
 
+    status_node = soup.select_one(".bid-card__status")
+    bid_label = soup.select_one(".catalog-page__bid-label")
+    if bid_label and not lot_number:
+        label = re.fullmatch(r"Лот\s*№?\s*([1-9]\d*)", bid_label.get_text(strip=True))
+        if label:
+            lot_number = label.group(1)
     lowered = text.lower()
     auction_type = "public_offer" if "публичн" in lowered and "предлож" in lowered else None
 
@@ -484,7 +501,7 @@ def parse_detail(
         area=float(area_match.group(1).replace(",", ".")) if area_match else None,
         start_price=money.get("initial"),
         current_price=money.get("current"),
-        auction_status=normalize_status(text),
+        auction_status=normalize_status(status_node.get_text(strip=True) if status_node else text),
         lot_url=detail_url,
         source_url=detail_url,
         detail_level="detail",

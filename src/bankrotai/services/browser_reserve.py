@@ -29,6 +29,7 @@ _EXTRA = {
 _SHELL = re.compile(
     rb"""<(?:div|main|section|span|td|app-root)\b[^>]*(?:id=["'](?:root|app|__next|lot[-_]?(?:detail|price|date)s?)["']|"""
     rb"""data-(?:lot|price|auction|loading)[-\w]*=)[^>]*>\s*(?:loading[. ]*)?</|"""
+    rb"""<a-form\b[^>]*GoodsViewCatalog|"""
     rb"""<app-root\b[^>]*>\s*</app-root>|<noscript[^>]*>[^<]{0,180}(?:javascript|js required)""", re.I)
 _FIELDS = re.compile(r"(?:\d[\d \xa0.,]*\s*(?:₽|руб)|\d{2}[./-]\d{2}[./-]\d{4}|"
                      r"\d{4}-\d\d-\d\d|(?:лот|торги)\s*№\s*\d+)", re.I)
