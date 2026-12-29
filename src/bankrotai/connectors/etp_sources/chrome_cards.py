@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 from email import message_from_bytes, policy
+from email.message import Message
 from pathlib import Path
 
 from bankrotai.connectors.etp_sources import electro_torgi, sberbank_ast_contract
@@ -22,6 +23,8 @@ def read_snapshot(path: Path) -> tuple[str, str]:
     if not url or not isinstance(parts, list) or not parts:
         raise ValueError("Expected Chrome MHTML")
     root = parts[0]
+    if not isinstance(root, Message):
+        raise ValueError("Invalid MIME root")
     if root.get_content_type() != "text/html" or str(root.get("Content-Location", "")).strip() != url:
         raise ValueError("Chrome main document URL mismatch")
     body = root.get_payload(decode=True)
@@ -34,6 +37,10 @@ def replay(paths: list[Path]) -> list[dict]:
     pages = dict(read_snapshot(path) for path in paths)
     if len(pages) != len(paths):
         raise ValueError("Duplicate snapshot URL")
+    return parse_pages(pages)
+
+
+def parse_pages(pages: dict[str, str]) -> list[dict]:
     rows = []
     for url, html in pages.items():
         if url.startswith(f"https://{electro_torgi.HOST}/"):
@@ -57,5 +64,14 @@ def replay(paths: list[Path]) -> list[dict]:
 
 
 if __name__ == "__main__":
-    print(json.dumps({"safe_for_archival": False, "lots": replay([Path(arg) for arg in sys.argv[1:]])},
+    if sys.argv[1:] == ["--stdin"]:
+        pages = json.load(sys.stdin)
+        if not isinstance(pages, dict) or len(pages) not in (1, 2):
+            raise ValueError("Expected one lot and optional parent")
+        rows = parse_pages(pages)
+        if len(rows) != 1:
+            raise ValueError("Expected one individual lot")
+    else:
+        rows = replay([Path(arg) for arg in sys.argv[1:]])
+    print(json.dumps({"safe_for_archival": False, "lots": rows},
                      default=str, ensure_ascii=False, indent=2))

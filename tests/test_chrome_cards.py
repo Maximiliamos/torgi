@@ -41,3 +41,27 @@ def test_chrome_lot_excludes_other_cards(tmp_path):
 def test_reject_frame(tmp_path):
     with pytest.raises(ValueError, match="mismatch"):
         replay([archive(tmp_path / "lot.mhtml", URL + "1")])
+
+def test_live_targets_only_public_exact_lots():
+    from bankrotai.connectors.etp_sources.chrome_live import targets
+
+    assert targets(URL)[0][0] == URL
+    parent = "https://bankrotstvo.electro-torgi.ru/oaof/43244"
+    lot = parent + "/lots/39142"
+    assert [url for url, _ in targets(lot)] == [parent, lot]
+    for wrong in (parent, lot + "?query", "https://example.net/lots/39142", URL + "#other"):
+        with pytest.raises(ValueError):
+            targets(wrong)
+
+
+def test_refusal_stops_before_reading_dom():
+    from unittest.mock import Mock
+
+    from bankrotai.connectors.etp_sources.chrome_live import read_page
+
+    page = Mock(url=URL)
+    page.goto.return_value.status = 429
+    with pytest.raises(RuntimeError, match="429"):
+        read_page(page, URL, "h1")
+    page.locator.assert_not_called()
+    page.goto.assert_called_once()
