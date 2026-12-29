@@ -23,13 +23,69 @@ def targets(url: str) -> list[tuple[str, str]]:
     return [(url, ".catalog-page__layout .bid-card__price")]
 
 
-def read_page(page, url: str, selector: str) -> str:
-    page.route("**/*", lambda route: route.abort() if (
-        route.request.is_navigation_request() and route.request.url != url
-    ) else route.continue_())
+def browser_notice(response) -> bool:
+    """Only a standalone passive browser notice, never a rate-limit delay or user prompt."""
+    from bs4 import BeautifulSoup
+
+    if response.header_value("retry-after") is not None:
+        return False
+    try:
+        body = response.body()
+    except Exception:
+        return False
+    if not isinstance(body, bytes) or len(body) > 256_000:
+        return False
+    soup = BeautifulSoup(body.decode("utf-8", errors="replace"), "html.parser")
+    if soup.select_one("form,input,button,iframe,[data-captcha]"):
+        return False
+    for node in soup.select("script,style,noscript,template,head,title"):
+        node.decompose()
+    message = " ".join(soup.stripped_strings)
+    return bool(re.fullmatch(r"проверка\s+браузера[. …!:]*", message, re.I))
+
+
+def navigate(page, url: str) -> None:
+    # Observe a single transition initiated by the site. Never reload or solve a prompt.
+    documents: list = []
+    allowed = 1
+
+    def route_request(route):
+        req = route.request
+        if req.is_navigation_request() and (
+            req.url != url or req.method != "GET" or req.frame != page.main_frame
+            or len(documents) >= allowed
+        ):
+            return route.abort()
+        return route.fallback()
+
+    def observe(response):
+        if response.request.is_navigation_request() and response.frame == page.main_frame:
+            documents.append(response)
+
+    page.route("**/*", route_request)
+    page.on("response", observe)
     response = page.goto(url, wait_until="domcontentloaded", timeout=35000)
+    if (response and response.status in (200, 429) and page.url == url
+            and url.startswith("https://bankrotstvo.electro-torgi.ru/") and browser_notice(response)):
+        allowed = 2
+        deadline = time.monotonic() + 15
+        while len(documents) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        if len(documents) != 2:
+            raise RuntimeError(f"HTTP {response.status}: browser check did not finish at {url}")
+        response = documents[-1]
+        if response.status == 200 and response.url == url:
+            page.wait_for_load_state("domcontentloaded", timeout=10000)
+    if response and response.status == 429:
+        delay = response.header_value("retry-after")
+        hint = f"Retry-After={delay}" if delay else "no Retry-After"
+        raise RuntimeError(f"Navigation stopped at {url}: HTTP 429; {hint}")
     if not response or response.status != 200 or page.url != url:
         raise RuntimeError(f"Navigation stopped: HTTP {response.status if response else 'unknown'}")
+
+
+def read_page(page, url: str, selector: str) -> str:
+    navigate(page, url)
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if page.url != url:
