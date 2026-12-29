@@ -154,3 +154,35 @@ def test_unverified_purchase_type_does_not_override_bid_process(kind, purchase_t
     lot = parse_goods_card(payload, external_id=ID)
     assert lot.auction_type == kind
     assert auction_timing_kind(lot) != 'public_offer'
+
+
+def test_chrome_sber_period_uses_verified_catalogue_stage():
+    from bankrotai.connectors.etp_sources.chrome_import import verified_sber
+    from bankrotai.connectors.etp_sources.sberbank_ast_contract import BANKRUPTCY_SOURCE, REAL_ESTATE_BRANCH
+
+    data = card()
+    data["GoodsCard"]["Bid"]["Status"] = {"Id": "50", "Name": "Период завершен"}
+    row = {
+        "objectHref": detail_url_from_external_id(ID), "title": "Земельный участок",
+        "ObjectSource": BANKRUPTCY_SOURCE, "SourceTradeSectionId": "13",
+        "BranchGroup": REAL_ESTATE_BRANCH, "purchAmountRUB": "4770000",
+        "PurchaseStageTerm": "Завершена", "purchCode": "SBR013-2611180007-0.1",
+    }
+    batch = {"catalog": {"1": {"Total": 1, "PurchaseList": [{"_source": row}]}},
+             "keys": [ID], "cards": {ID: data}}
+    issues = {}
+    lot, = verified_sber(batch, issues)
+    assert not issues and lot.auction_status == "closed" and lot.current_price == 4700000
+    row["PurchaseStageTerm"] = "Прием заявок"
+    lot, = verified_sber(batch, issues)
+    assert lot.auction_status == "active"
+    data["GoodsCard"]["Bid"]["Price"]["Current"] = None
+    assert list(verified_sber(batch, issues)) == []
+    assert ID in issues
+
+
+def test_chrome_rejects_other_sources(tmp_path):
+    from bankrotai.connectors.etp_sources.chrome_crawl import payload
+
+    with pytest.raises(ValueError):
+        payload(tmp_path, "tbankrot.ru", True)
