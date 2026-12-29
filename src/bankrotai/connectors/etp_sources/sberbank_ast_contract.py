@@ -428,9 +428,20 @@ def parse_detail(
         if form and urljoin(detail_url, str(form["action"])) != detail_url:
             raise SberbankAstContractError("GoodsView form belongs to another lot")
         if len(layouts) != 1 or any(len(layouts[0].select(selector)) != 1 for selector in (
-            "h1.bidName", ".catalog-page__procedure-link", ".bid-card__price",
+            "h1.bidName", ".catalog-page__procedure-link",
         )):
             raise SberbankAstContractError("Ambiguous or incomplete GoodsView layout")
+        prices = layouts[0].select(".bid-card__price")
+        if len(prices) != 1:
+            sections = layouts[0].select(".bid-card__price-section")
+            if len(prices) != 2 or len(sections) != 1 or sections[0].select(".bid-card__price") != prices:
+                raise SberbankAstContractError("Ambiguous GoodsView price sections")
+            section = sections[0]
+            captions = [normalize_text(node.get_text(" ", strip=True)).casefold().rstrip(":")
+                        for node in section.select(".bid-card__caption")]
+            amounts = _label_money(normalize_text(section.get_text(" ", strip=True)))
+            if captions != ["начальная цена", "текущая цена"] or not {"initial", "current"} <= amounts.keys():
+                raise SberbankAstContractError("Ambiguous GoodsView price labels")
         # Recommendations, organizer contacts and footer belong outside the lot.
         soup = BeautifulSoup(str(layouts[0]), "html.parser")
     if soup.select_one('a-form') and 'GoodsViewCatalog' in str(soup):

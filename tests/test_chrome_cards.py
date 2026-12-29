@@ -107,3 +107,20 @@ def test_site_finishes_its_own_check():
     page.goto.assert_called_once()
     page.reload.assert_not_called()
     page.wait_for_load_state.assert_called_once()
+
+
+def test_separate_price_labels(tmp_path):
+    from bankrotai.connectors.etp_sources.chrome_cards import parse_pages, read_snapshot
+
+    _, html = read_snapshot(archive(tmp_path / "card.mhtml", URL))
+    html = html.replace('Начальная цена <div class="bid-card__price">5 475 600 ₽</div>', """
+        <section class="bid-card__price-section">
+            <div class="bid-card__caption">Начальная цена</div>
+            <div class="bid-card__price">768 240 ₽</div>
+            <div class="bid-card__caption">Текущая цена</div>
+            <div class="bid-card__price">660 686 ₽</div>
+        </section>""")
+    row, = parse_pages({URL: html})
+    assert (row["start_price"], row["current_price"]) == (768240, 660686)
+    with pytest.raises(ValueError, match="price labels"):
+        parse_pages({URL: html.replace("Текущая цена", "Начальная цена")})
