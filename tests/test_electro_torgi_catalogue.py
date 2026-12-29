@@ -333,3 +333,31 @@ def test_chrome_repairs_nested_anchors():
     html = _PROCEDURE_HTML.replace('href="#lots"', f'href="{url}#lots"')
     html = html.replace('<a class="block-lot">', '<a class="block-lot"></a>')
     assert parse_procedure(html, url=url) == parse_procedure(_PROCEDURE_HTML, url=url)
+
+
+def test_electro_price_uses_current_moscow_period_and_not_deposit():
+    from bs4 import BeautifulSoup
+    from bankrotai.connectors.etp_sources.electro_torgi import _period_prices
+
+    soup = BeautifulSoup("""
+    <div id="steps"><table><tr><th>№</th><th>Начало периода</th>
+    <th>Окончание периода</th><th>Цена на периоде, руб.</th><th>Задаток</th></tr>
+    <tr><td>1</td><td>01.12.2026 10:00:00</td><td>02.12.2026 10:00:00</td>
+    <td>100 000.00</td><td>10000</td></tr>
+    <tr><td>2</td><td>02.12.2026 10:00:00</td><td>03.12.2026 10:00:00</td>
+    <td>90 000.00</td><td>9000</td></tr></table></div>""", "html.parser")
+    lot = SimpleNamespace(start_price=100000, raw_data={})
+    _period_prices(soup, lot, datetime(2026, 12, 1, 12))
+    assert lot.current_price == 100000 and lot.next_interval_price == 90000
+    _period_prices(soup, lot, datetime(2026, 12, 2, 10))
+    assert lot.current_price == 90000 and lot.next_interval_price is None
+    _period_prices(soup, lot, datetime(2026, 12, 3, 10))
+    assert lot.current_price is None
+
+
+def test_only_unambiguous_vehicle_previews_can_be_skipped():
+    from bankrotai.connectors.etp_sources.chrome_electro import vehicle_only
+
+    assert vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle", "vehicle")))
+    assert not vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle",)))
+    assert not vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle", "land")))

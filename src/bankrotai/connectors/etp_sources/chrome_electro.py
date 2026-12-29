@@ -31,6 +31,12 @@ def quota(token, op, value):
                     "-c", _QUOTA, token, op, str(value)], check=True)
 
 
+def vehicle_only(obs) -> bool:
+    return len(obs.candidate_categories) == obs.lot_count and all(
+        category == "vehicle" for category in obs.candidate_categories
+    )
+
+
 def collect_electro(context, folder: Path) -> None:
     approval = datetime.fromisoformat(os.environ["ELECTRO_TORGI_BROWSER_ACCESS_APPROVED_AT"])
     if not approval.tzinfo:
@@ -78,7 +84,11 @@ def collect_electro(context, folder: Path) -> None:
         data = download(url, f"list-{number}.html")
         batch = et.parse_catalogue_page(data, url=url, page=number)
         print("catalog", number, len(batch.procedures), flush=True)
-        for obs in batch.procedures:
+        for obs in sorted(batch.procedures, key=lambda x: not any(
+                category in {"land", "real_estate", "apartment", "house"} for category in x.candidate_categories)):
+            if vehicle_only(obs):
+                print("vehicle", obs.identity, flush=True)
+                continue
             if not obs.identity.startswith(("/oaof/", "/otpp/", "/oacf/", "/ocof/")):
                 print("unsupported", obs.identity, flush=True)
                 continue
@@ -87,6 +97,8 @@ def collect_electro(context, folder: Path) -> None:
             try:
                 procedure = et.parse_procedure(download(parent, name+".html"), url=parent, expected=obs)
                 for lot in procedure.lots:
+                    if et.classify_etp_category(lot.title) == "vehicle":
+                        continue
                     source = download(lot.url, name+"-"+lot.native_id+".html")
                     parsed = et.parse_individual_lot(source, url=lot.url, procedure=procedure)
                     print(parsed.external_id, parsed.category, parsed.current_price, flush=True)

@@ -48,6 +48,8 @@ def collect_sber(context, folder: Path, existing: list[str]) -> None:
     page.close()
     keys.update(dict.fromkeys(existing))
     save(folder / "keys.json", {"keys": list(keys)})
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    timeouts = 0
     for index, key in enumerate(keys):
         url = sber.detail_url_from_external_id(key)
         path = folder / (key.split(":")[1] + ".json")
@@ -70,9 +72,18 @@ def collect_sber(context, folder: Path, existing: list[str]) -> None:
             if card.url != url:
                 raise RuntimeError("GoodsView identity changed")
             data = event.value.json()
+            timeouts = 0
             lot = detail.parse_goods_card(data, external_id=key)
             save(path, data)
             print(index, key, lot.current_price, lot.raw_data.get("source_status_label"), flush=True)
+        except BrowserTimeout:
+            text = card.locator("body").inner_text(timeout=5000).casefold()
+            if any(m in text for m in ("блокирован", "captcha", "доступ ограничен", "проверка браузера")):
+                raise RuntimeError("Provider verification or refusal") from None
+            timeouts += 1
+            print("timeout", key, flush=True)
+            if timeouts >= 2:
+                raise
         except (ValueError, KeyError) as exc:
             print("invalid", key, str(exc)[:150], flush=True)
         finally:
