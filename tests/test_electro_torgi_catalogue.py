@@ -361,3 +361,40 @@ def test_only_unambiguous_vehicle_previews_can_be_skipped():
     assert vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle", "vehicle")))
     assert not vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle",)))
     assert not vehicle_only(SimpleNamespace(lot_count=2, candidate_categories=("vehicle", "land")))
+
+
+def test_mixed_procedure_skips_only_explicitly_closed_lot():
+    url = "https://bankrotstvo.electro-torgi.ru/ztpp/43317"
+    first = _MULTI_HTML.index("lot-status-3")
+    html = _MULTI_HTML[:first] + _MULTI_HTML[first:].replace(
+        "lot-status-3", "lot-status-4", 1
+    ).replace("Идет прием заявок", "Торги завершены", 1)
+    with pytest.raises(ElectroCatalogueError):
+        parse_procedure(html, url=url)
+    result = parse_procedure(html, url=url, active_only=True)
+    assert [lot.number for lot in result.lots] == ["2", "3", "4", "5", "7"]
+
+
+def test_registry_heading_is_not_evidence_of_fractional_ownership():
+    from bankrotai.connectors.etp_sources.electro_torgi import _normalize
+    from bankrotai.scrapers import is_sale_real_estate_lot
+
+    proc = parse_procedure(_PROCEDURE_HTML, url="https://bankrotstvo.electro-torgi.ru/oaof/43115")
+    title = ("Земельный участок, кадастровый номер: 50:38:0060226:6, "
+             "виды разрешенного использования объекта недвижимости: садоводство, "
+             "вид права, доля в праве: собственность")
+    full = _normalize(proc, proc.lots[0], title, property_type="Земельные участки")
+    assert is_sale_real_estate_lot(full)
+    assert full.raw_data["source_title"] == title
+    share = _normalize(proc, proc.lots[0], title.replace("собственность", "долевая собственность 1/2"))
+    assert not is_sale_real_estate_lot(share)
+
+
+def test_wrong_vehicle_label_requires_independent_property_evidence():
+    from bankrotai.connectors.etp_sources.electro_torgi import _property_category
+
+    title = "Гараж, площадь: 12,9 кв. м., кадастровый номер: 50:47:0020402:1723"
+    cad = ["50:47:0020402:1723"]
+    assert _property_category(title, "vehicle", "real_estate", cad) == "real_estate"
+    assert _property_category(title, "vehicle", "real_estate", []) == "vehicle"
+    assert _property_category(title + " и автомобиль", "vehicle", "real_estate", cad) == "vehicle"
