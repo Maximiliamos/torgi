@@ -377,6 +377,7 @@ def _normalize(
     *, initial_price: float | None = None, property_type: str | None = None,
     individual_verified: bool = False,
 ) -> NormalizedLot:
+    from bankrotai.connectors.etp_sources.electro_address import electro_address
     from bankrotai.extractors import extract_cadastral_numbers
     from bankrotai.services.lot_location_documents import asset_address
 
@@ -408,7 +409,7 @@ def _normalize(
         external_id=f"{SOURCE}:{procedure.route}-{procedure.procedure}-{lot.native_id}",
         source="electro-torgi", source_system=SOURCE, title=title[:500],
         description=title[:5000], category=category, region_slug=None, region_name=None,
-        address=asset_address(address_text),
+        address=asset_address(address_text) or (electro_address(title) if category in {"land", "real_estate"} else None),
         cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
         vin=None, area=area, start_price=initial_price, current_price=lot.displayed_price,
         auction_status="active", lot_url=lot.url, source_url=lot.url if individual_verified else procedure.url,

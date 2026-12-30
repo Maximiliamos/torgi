@@ -12,7 +12,22 @@ from bankrotai.services.geo_feature_precision import (
 )
 
 
+def building_query(address):
+    if not address:
+        return address
+    # Strip only a terminal list explicitly labelled as rooms, never house ranges.
+    address = re.sub(
+        r",\s*помещения\s+\d+(?:\s*[-–—,]\s*\d+)*(?:\.\s*Количество:\s*\d+)?\.?\s*\Z",
+        "", address, flags=re.I,
+    )
+    # Photon indexes the short street name in Tomsk.
+    if expected_locality_name(address) == "томск":
+        address = re.sub(r"(,\s*(?:ул\.?|улица)\s+)Александра\s+(?=Угрюмова,)", r"\1", address, flags=re.I)
+    return address
+
+
 def common_region(primary, alternatives, address, region_code, region_name):
+    address = building_query(address)
     if (
         not address
         or len(address) > 320
@@ -64,6 +79,8 @@ def common_region_address(address):
 def verified_point(result, address, region, region_name):
     from bankrotai.geo import validate_geocoding_result
 
+    address = building_query(address)
+
     if (
         not region
         or not result
@@ -92,7 +109,7 @@ def resolve_identity_error(
         region = common_region(primary, cadastral_numbers, address, region_code, region_name)
         if region:
             point = resolve_lot_geo(
-                address=address,
+                address=building_query(address),
                 region_name=region_name,
                 region_code=region,
                 bulk=bulk,
