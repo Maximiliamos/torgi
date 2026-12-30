@@ -41,10 +41,10 @@ test("native Yandex map finds the exact Tver building", async ({ page }) => {
     if (!frame) throw new Error("Missing native map");
     let checked = 0;
     for (const id of new Set(requested.split(","))) {
-      const response = await page.request.get("/api/lots/" + id);
+      const response = await page.request.get("/api/map/lots/" + id);
       if (response.status() === 429) throw new Error("Lot API rate limited");
       const lot = response.ok() ? await response.json() : null;
-      if (!lot?.address || String(lot.id) !== id || lot.source_system !== "electro-torgi.ru") {
+      if (!lot?.address || String(lot.id) !== id || !lot.external_id?.startsWith("electro-torgi.ru:")) {
         console.log(id, "unavailable", response.status());
         continue;
       }
