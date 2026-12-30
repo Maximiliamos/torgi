@@ -37,7 +37,7 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
         AuditLog.entity_type == "lot",
         or_(and_(AuditLog.user_id == "operator",
                  AuditLog.action.in_((*GEO_POLICY_AUDITS, "exact_verified_source_source_repair"))),
-            and_(AuditLog.user_id == "system", AuditLog.action == "exact_source_closure_refresh")),
+            and_(AuditLog.user_id == "system", AuditLog.action.in_(("exact_source_closure_refresh", "bidexpert_exact_card_facts")))),
         AuditLog.created_at > previous.published_at,
         AuditLog.created_at <= candidate.created_at,
     )))
@@ -77,15 +77,21 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
                          SourceLot.archive_reason == "missing_after_two_complete_syncs",
                          SourceLot.archived_at <= previous.published_at)),
             )))
+    accepted.update(_verified_scope_exits(session, relevant))
     terminal_audits = {}
+    terminal_times: dict[int, datetime] = {}
     for lot_id, event in relevant:
         data = event.metadata_json or {}
+        if event.action == "bidexpert_exact_card_facts":
+            continue
         if event.action in {"exact_verified_source_source_repair", "exact_source_closure_refresh"}:
             changes = data.get("changes") or {}
             status = changes.get("auction_status") or {}
             if (normalize_status(str(status.get("after") or "")) == "closed"
                     and status.get("before") != status.get("after")):
-                terminal_audits[lot_id] = data
+                if lot_id not in terminal_times or event.created_at > terminal_times[lot_id]:
+                    terminal_audits[lot_id] = data
+                    terminal_times[lot_id] = event.created_at
             continue
         snapshot_id = data.get("snapshot_id")
         if not isinstance(snapshot_id, int) or isinstance(snapshot_id, bool):
@@ -142,7 +148,22 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
                         or proof.get("source_url") not in {source.source_url, source.lot_url}
                         or proof.get("checked_at_utc") != audit.get("checked_at_utc")):
                     continue
-            if (checked.tzinfo is None or not timedelta(0) <= candidate_time-checked <= timedelta(hours=24)
+            if checked.tzinfo is None or checked > candidate_time:
+                continue
+            # A stalled publication can span multiple days. Only retain an exact,
+            # unchanged terminal event from this publication interval.
+            if candidate_time - checked > timedelta(hours=24):
+                observed = checked.astimezone(timezone.utc).replace(tzinfo=None)
+                if (audit.get("evidence_kind") != "parsed_exact_source_closure"
+                        or proof.get("evidence_kind") != audit["evidence_kind"]
+                        or audit.get("source_lot_id") != source.id
+                        or source.archive_reason != "source_status"
+                        or source.archived_at != observed or record.archived_at != observed
+                        or observed <= previous.published_at
+                        or source.last_seen_at is None or source.last_seen_at > observed
+                        or not timedelta(0) <= terminal_times[record.id] - observed <= timedelta(hours=24)):
+                    continue
+            if (not sha
                     or not isinstance(sha, str) or len(sha) != 64
                     or any(c not in "0123456789abcdef" for c in sha.lower())
                     or proof.get("value") != source.source_status
@@ -172,3 +193,38 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
             if unscoped_procedure_identity(source_system, external_id):
                 accepted.add(lot_id)
     return accepted
+
+
+def _verified_scope_exits(session, events):
+    from bankrotai.services.sale_evidence import digest
+
+    audits = {}
+    for lot_id, event in events:
+        if event.action != "bidexpert_exact_card_facts":
+            continue
+        data = event.metadata_json or {}
+        change = (data.get("changes") or {}).get("source_sale_eligibility") or {}
+        if change.get("after") is False and change.get("before") is not False:
+            audits[lot_id] = data
+    ids = sorted(audits)
+    for start in range(0, len(ids), 1000):
+        for row in session.scalars(select(SourceLot).join(ProcessedLot, and_(
+            SourceLot.processed_lot_id == ProcessedLot.id,
+            SourceLot.external_id == ProcessedLot.external_id,
+            SourceLot.source_system == ProcessedLot.source_system,
+        )).where(SourceLot.source_system == "bidexpert.ru",
+                 ProcessedLot.id.in_(ids[start:start+1000]))):
+            raw = row.raw_data or {}
+            proof = raw.get("source_sale_eligibility_evidence") or {}
+            audit = audits[row.processed_lot_id]
+            url = row.source_url or row.lot_url
+            expected = {"source_system": row.source_system, "external_id": row.external_id,
+                        "source_url": url, "checked_at_utc": audit.get("checked_at_utc")}
+            if (not url or not expected["checked_at_utc"] or not isinstance(proof, dict)
+                    or raw.get("source_sale_eligibility") is not False
+                    or proof.get("reason") not in {"bidexpert_exact_lease", "bidexpert_exact_share", "bidexpert_forest_use"}
+                    or any(audit.get(k) != v for k, v in expected.items())):
+                continue
+            payload = {**expected, "reason": proof["reason"], "value": False}
+            if proof.get("value") is False and proof == {**payload, "sha256": digest(payload)}:
+                yield row.processed_lot_id
