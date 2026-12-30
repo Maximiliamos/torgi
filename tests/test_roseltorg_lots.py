@@ -150,3 +150,13 @@ def test_unpriced_materials_do_not_hide_property(monkeypatch):
         fetch(monkeypatch, html)
     with pytest.raises(RoseltorgUnpricedGoods):
         fetch(monkeypatch, html.replace("77:02:0020008:2010", ""))
+
+
+def test_verified_finished_label_is_terminal_only_on_its_own_badge(monkeypatch):
+    html = card().replace('lot-sidebar__status--acceptance">Прием заявок',
+                          'lot-sidebar__status lot-sidebar__status--finished">Процедура завершена')
+    assert fetch(monkeypatch, html).auction_status == "closed"
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("Процедура завершена", "Прием заявок"))
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("--finished", "--finished lot-sidebar__status--acceptance"))
