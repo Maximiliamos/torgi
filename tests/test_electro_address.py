@@ -27,3 +27,16 @@ def test_multi_room_building_query():
     assert building_query(other) == other
     assert common_region_address("Томск, улица Угрюмова, 7/1, Томская область")
     assert building_query("634015, " + other) == other
+
+
+def test_whole_room_with_accessory_land_share():
+    from bankrotai.services.real_estate_filter import has_disallowed_real_estate_terms as rejected
+
+    lot = "Нежилое помещение, площадь 25,1 кв.м. и 1/52 доли на земельный участок"
+    assert not rejected(lot, lot)
+    assert not rejected("Жилое помещение с долей в праве собственности на земельный участок")
+    assert rejected("1/4 доли в праве на " + lot)
+    assert rejected(lot + " и 1/2 доли квартиры")
+    assert rejected(lot + ", объект культурного наследия")
+    assert rejected("1/52 доли на земельный участок")
+    assert rejected("Нежилое помещение и 1/2 доли на жилой дом")

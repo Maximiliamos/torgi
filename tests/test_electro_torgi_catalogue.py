@@ -398,3 +398,21 @@ def test_wrong_vehicle_label_requires_independent_property_evidence():
     assert _property_category(title, "vehicle", "real_estate", cad) == "real_estate"
     assert _property_category(title, "vehicle", "real_estate", []) == "vehicle"
     assert _property_category(title + " и автомобиль", "vehicle", "real_estate", cad) == "vehicle"
+
+
+def test_generic_structure_uses_individual_cadastral_description() -> None:
+    old = "Нежилое помещение площадью 42,8 м2, кадастровый номер 00:00:000000:1"
+    title = "Лот № 1 «Сооружение»."
+    url = "https://bankrotstvo.electro-torgi.ru/oaof/43115"
+    procedure = parse_procedure(_PROCEDURE_HTML.replace(old, title), url=url)
+    asset = "Сооружение дорожного транспорта протяженностью 150 м, адрес (местоположение): Омская область, г. Омск."
+    html = _INDIVIDUAL_HTML.replace(old, title).replace(
+        "Здания (кроме жилых) и сооружения, не включенные в другие группировки",
+        "Электрооборудование</div></div><div class='row table_row'>"
+        "<div>Сведения об имуществе и порядок ознакомления с имуществом</div>"
+        f"<div>{asset} Кадастровый номер 55:01:0000001:1",
+    )
+    lot = parse_individual_lot(html, url=procedure.lots[0].url, procedure=procedure)
+    assert lot.category == "real_estate"
+    assert lot.cadastral_number == "55:01:0000001:1"
+    assert lot.raw_data["source_property_type"] == "Электрооборудование"

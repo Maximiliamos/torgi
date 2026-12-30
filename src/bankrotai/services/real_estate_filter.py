@@ -47,6 +47,14 @@ def has_disallowed_real_estate_terms(*values: object) -> bool:
     """Reject partial ownership and heritage assets from search and maps."""
     text = " ".join(str(value) for value in values if value).casefold()
     text = re.sub(r"\b(?:доли\s+отсутствуют|долей\s+нет|без\s+долей|нет\s+долей)\b", " ", text)
+    # Ignore only an accessory land interest explicitly joined to a whole room.
+    # All other share clauses, structured flags and heritage checks still apply.
+    text = re.sub(
+        r"(\b(?:нежилое|жилое)\s+помещение\b[^;]{0,450}?\s+(?:и|с)\s+)"
+        r"(?:\d+\s*/\s*\d+\s+)?дол(?:я|и|ей)\s+"
+        r"(?:в\s+праве\s+(?:общей\s+долевой\s+)?собственности\s+)?на\s+земельный\s+участок\b",
+        r"\1земельный участок", text,
+    )
     return bool(_DISALLOWED_SHARE_RE.search(text) or _DISALLOWED_HERITAGE_RE.search(text))
 
 
