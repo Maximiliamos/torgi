@@ -15,6 +15,7 @@ from bankrotai.services.geo_feature_precision import (
 def building_query(address):
     if not address:
         return address
+    address = re.sub(r"^\d{6},\s*", "", address)
     # Strip only a terminal list explicitly labelled as rooms, never house ranges.
     address = re.sub(
         r",\s*помещения\s+\d+(?:\s*[-–—,]\s*\d+)*(?:\.\s*Количество:\s*\d+)?\.?\s*\Z",
@@ -65,7 +66,7 @@ def common_region_address(address):
     if (
         len(
             re.findall(
-                r"(?<!\w)(?:д(?:ом)?|вл(?:адение)?|зд(?:ание)?)\.?\s*№?\s*\d|(?:^|,)\s*\d+(?=\s*[,а-я]|$)",
+                r"(?<!\w)(?:д(?:ом)?|вл(?:адение)?|зд(?:ание)?)\.?\s*№?\s*\d|(?:^|,)\s*\d+(?:/\d+)?(?=\s*[,а-я]|$)",
                 address,
                 re.I,
             )

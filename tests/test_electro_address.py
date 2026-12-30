@@ -25,3 +25,5 @@ def test_multi_room_building_query():
     assert not common_region_address(building_query(street + "7, помещения 11–14, д. 9"))
     other = street.replace("Томск", "Омск") + "7"
     assert building_query(other) == other
+    assert common_region_address("Томск, улица Угрюмова, 7/1, Томская область")
+    assert building_query("634015, " + other) == other
