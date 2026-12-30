@@ -392,6 +392,15 @@ def _normalize(
     address_text = re.sub(r"(?i),\s*по\s+адресу:", ", Адрес объекта:", address_text)
     address_text = re.sub(r"(?i),\s*местоположение:(?!\s*местоположение установлено)",
                           ", Адрес объекта:", address_text)
+    fallback_title = title
+    if re.match(r"(?:нежилое|жилое)\s+помещение\b", title, re.I):
+        fallback_title = re.split(
+            r"\s+и\s+\d+\s*/\s*\d+\s+доли\s+на\s+земельный\s+участок\b",
+            title, maxsplit=1, flags=re.I,
+        )[0]
+        if fallback_title != title:
+            fallback_title = re.sub(r"\bпроезд\.\s+", "проезд ", fallback_title, flags=re.I)
+            address_text = fallback_title
     cadastres = extract_cadastral_numbers(title)
     category = classify_etp_category(title)
     if property_type is not None:
@@ -409,7 +418,7 @@ def _normalize(
         external_id=f"{SOURCE}:{procedure.route}-{procedure.procedure}-{lot.native_id}",
         source="electro-torgi", source_system=SOURCE, title=title[:500],
         description=title[:5000], category=category, region_slug=None, region_name=None,
-        address=asset_address(address_text) or (electro_address(title) if category in {"land", "real_estate"} else None),
+        address=asset_address(address_text) or (electro_address(fallback_title) if category in {"land", "real_estate"} else None),
         cadastral_number=cadastres[0] if len(cadastres) == 1 else None,
         vin=None, area=area, start_price=initial_price, current_price=lot.displayed_price,
         auction_status="active", lot_url=lot.url, source_url=lot.url if individual_verified else procedure.url,
@@ -513,7 +522,9 @@ def parse_individual_lot(
     if len(content) != 1:
         raise _error("individual detail container missing")
     root = content[0]
+    asset_label = "Сведения об имуществе и порядок ознакомления с имуществом"
     fields = _labels(root, _DATE_LABELS | {
+        asset_label,
         "Статус торгов по лоту", "Наименование лота", "Тип имущества",
         "Начальная цена продажи имущества",
     })
@@ -547,8 +558,22 @@ def parse_individual_lot(
         raise _error("individual price display not labelled as initial price")
     if initial != _amount(displayed[0].get_text(" ", strip=True)) or initial != lot.displayed_price:
         raise _error("individual price sources contradict each other")
+    original_type = property_type
+    details = fields.get(asset_label)
+    if details and re.fullmatch(r"(?:Лот\s*№\s*\d+\s*)?[«\"]?Сооружение[»\"]?\.?", title, re.I):
+        from bankrotai.extractors import extract_cadastral_numbers
+
+        description = details.get_text(" ", strip=True)
+        if (re.match(r"Сооружение\b", description, re.I)
+                and re.search(r"протяженностью\s+\d+\s*м\b", description, re.I)
+                and re.search(r"адрес\s*\(местоположение\):", description, re.I)
+                and len(extract_cadastral_numbers(description)) == 1):
+            title = description
+            property_type = "Недвижимое имущество"
     result = _normalize(procedure, lot, title, initial_price=initial,
                         property_type=property_type, individual_verified=True)
+    if original_type != property_type:
+        result.raw_data.update(source_title=lot.title, source_property_type=original_type)
     if procedure.form == "public_offer":
         from zoneinfo import ZoneInfo
         _period_prices(soup, result, datetime.now(ZoneInfo("Europe/Moscow")).replace(tzinfo=None))

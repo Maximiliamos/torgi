@@ -8,6 +8,11 @@ on:
         required: true
         type: string
 
+      lot_ids:
+        description: Optional comma-separated lot IDs for transient embedded map checks (max 25)
+        required: false
+        type: string
+
 permissions:
   contents: read
 
@@ -24,6 +29,7 @@ jobs:
       E2E_YANDEX_NATIVE_SEARCH: "1"
       E2E_USERNAME: ${{ vars.AUTH_BOOTSTRAP_USERNAME || 'reader' }}
       E2E_PASSWORD: ${{ secrets.AUTH_BOOTSTRAP_PASSWORD }}
+      E2E_MAP_LOT_IDS: ${{ inputs.lot_ids }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -41,6 +47,6 @@ jobs:
         run: npm ci
       - working-directory: WEB
         run: npx playwright install --with-deps chromium
-      - name: Check one public building via the embedded search control
+      - name: Check public addresses via the embedded search control
         working-directory: WEB
         run: npx playwright test e2e/yandex-native-search.spec.ts --workers=1 --retries=0 --trace=off
