@@ -1,5 +1,7 @@
 """Resolve status conflicts only using fresh, exact primary observations."""
 from datetime import datetime, timedelta, timezone
+import re
+from urllib.parse import urlsplit
 
 from sqlalchemy import and_, or_, select
 
@@ -86,7 +88,6 @@ def conflicting_ids(session, external_ids=None):
 
 def _restore_projection(session, source_id, detail, fetched_at, run_id):
     from bankrotai.logic import apply_lot_status
-    from bankrotai.services.map_auction_dates import _torgi_russia_url_matches
     from bankrotai.services.stale_status_review import status_observation
 
     if (detail.auction_status not in {"active", "scheduled"} or status_observation(detail) != "open"
@@ -144,3 +145,18 @@ def hold_unconfirmed_projection(session, row, run_id):
                {"run_id": run_id, "before": row.source_status, "external_id": row.external_id})
     row.source_status, row.is_active, row.archive_reason = "unknown", False, "projection_status_unverified"
     return True
+
+
+def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
+    match = re.fullmatch(r"torgi-russia:(\d+)", external_id)
+    if match is None or not isinstance(url, str) or not url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "xn----etbpba5admdlad.xn--p1ai"
+        and parsed.path.rstrip("/") == f"/lot/{match.group(1)}"
+    )

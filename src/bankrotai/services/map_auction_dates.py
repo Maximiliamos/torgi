@@ -33,6 +33,7 @@ from bankrotai.services.source_auction_facts import (
     clock_outcome, required_gap, AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date, update_akosta_sealed_timing,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
+from bankrotai.services.publication_recovery import _torgi_russia_url_matches
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
 from bankrotai.services.date_review_budget import prioritize_card_review, wave_ids
@@ -352,21 +353,6 @@ def _mets_url_matches(url: object, native_identity: str) -> bool:
         parsed.scheme == "https"
         and parsed.hostname in {"m-ets.ru", "meetings.m-ets.ru"}
         and observed == native_identity
-    )
-
-
-def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
-    match = re.fullmatch(r"torgi-russia:(\d+)", external_id)
-    if match is None or not isinstance(url, str) or not url:
-        return False
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    return (
-        parsed.scheme == "https"
-        and parsed.hostname == "xn----etbpba5admdlad.xn--p1ai"
-        and parsed.path.rstrip("/") == f"/lot/{match.group(1)}"
     )
 
 
