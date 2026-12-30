@@ -783,6 +783,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
                                  prioritize_zero=spec.source_id != "tbankrot.ru",
                                  prioritize_review=prioritize_card_review(self, spec))
+            if self.refresh_closures and self.published_ids is None and spec.source_id == "torgi-russia.ru":
+                from bankrotai.services.publication_recovery import conflicting_ids
+                ids = list(dict.fromkeys(conflicting_ids(session, self.exact_ids) + list(ids)))
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -868,6 +871,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         if observed_row is not None and not restored:
                             record_status_review(
                                 observed_row, fetched_at=fetched_at, outcome=status, detail=detail, run_id=run_id)
+                            if status == "unknown" and observed_row.source_system == "torgi-russia.ru":
+                                from bankrotai.services.publication_recovery import hold_unconfirmed_projection
+                                if hold_unconfirmed_projection(session, observed_row, run_id):
+                                    changes["projection_status"] = "unverified"
                     if self.refresh_geo_inputs and row.processed_lot_id is not None:
                         from bankrotai.services.source_detail_geo_repair import repair_source_details_for_geo
                         repair = repair_source_details_for_geo(
@@ -886,7 +893,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1
                     self.bidexpert_observations["gallery_found" if payload.get("bidexpert_gallery_v1") else "gallery_absent"] += 1
                 outcomes[clock_outcome(detail, observed_fields)] += 1
-                changed = bool(changes or closed or geo_updated or card_facts)
+                changed = bool(changes or closed or restored or geo_updated or card_facts)
                 result.items_updated += changed
                 result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())

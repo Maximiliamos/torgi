@@ -283,6 +283,9 @@ export function ReliabilityView(props: { refreshToken: number; role: string }) {
               <div><Dot tone="bad" /><span>С ошибками</span><b>{n(summary ? failed : null)}</b></div>
               <div><Dot tone="neutral" /><span>Пауза / нет проверки</span><b>{n(summary ? paused + notChecked : null)}</b></div>
               <small>Настроено: {n(configured)} · всего в реестре: {n(loading && !sources.length ? null : sources.length)}. Исторические и пилотные источники не влияют на знаменатель.</small>
+              {sources.some(s => !s.configured && s.overall_status === "failed") && (
+                <small>Ошибки у источников вне расписания — {sources.filter(s => !s.configured && s.overall_status === "failed").map(s => s.canonical_id).join(", ")}.</small>
+              )}
             </div>
           </div>
         </section>

@@ -1028,6 +1028,17 @@ function LotPreview({
         <strong className="mapPreviewPrice">
           {money(lot.current_price ?? lot.start_price)}
         </strong>
+        {lot.current_price == null && lot.start_price != null && (
+          <small>Указана начальная цена. Текущая цена не подтверждена.</small>
+        )}
+        {lot.current_price == null && lot.start_price == null && (
+          <small>{lot.auction_timing_kind === "notice"
+            ? "Информационное сообщение без опубликованной цены."
+            : "Цена не подтверждена. Проверьте условия на площадке."}</small>
+        )}
+        {lot.status_verification?.state === "verified_open" && (
+          <p role="note">Сохранённый срок прошёл. При последней проверке площадка не подтвердила закрытие торгов.</p>
+        )}
         {lot.price_observed_at && (
           <small className="mapPreviewPriceObserved">
             Цена актуальна на {formatMoscowDate(lot.price_observed_at)} МСК
