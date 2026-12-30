@@ -95,12 +95,16 @@ def collect_electro(context, folder: Path) -> None:
             parent = "https://" + et.HOST + obs.identity
             name = obs.identity.strip("/").replace("/", "-")
             try:
-                procedure = et.parse_procedure(download(parent, name+".html"), url=parent, expected=obs)
+                procedure = et.parse_procedure(download(parent, name+".html"), url=parent, expected=obs, active_only=True)
                 for lot in procedure.lots:
                     if et.classify_etp_category(lot.title) == "vehicle":
                         continue
                     source = download(lot.url, name+"-"+lot.native_id+".html")
-                    parsed = et.parse_individual_lot(source, url=lot.url, procedure=procedure)
+                    try:
+                        parsed = et.parse_individual_lot(source, url=lot.url, procedure=procedure)
+                    except et.ElectroCatalogueError as exc:
+                        print("invalid", name, lot.native_id, str(exc), flush=True)
+                        continue
                     print(parsed.external_id, parsed.category, parsed.current_price, flush=True)
             except et.ElectroCatalogueError as exc:
                 print("invalid", name, str(exc), flush=True)

@@ -52,7 +52,7 @@ def verified_electro(data, issues):
         parent = f"https://{et.HOST}/{parts[0]}/{parts[1]}"
         url = f"{parent}/lots/{parts[2]}"
         try:
-            procedure = et.parse_procedure(data["-".join(parts[:2])], url=parent)
+            procedure = et.parse_procedure(data["-".join(parts[:2])], url=parent, active_only=True)
             lot = et.parse_individual_lot(html, url=url, procedure=procedure)
             if lot.category in {"vehicle", "equipment", "debt", "claim", "receivables"}:
                 continue

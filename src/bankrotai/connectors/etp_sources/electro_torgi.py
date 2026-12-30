@@ -269,6 +269,7 @@ def _amount(value: str) -> float:
 
 def parse_procedure(
     html: str | bytes, *, url: str, expected: ProcedureObservation | None = None,
+    active_only: bool = False,
 ) -> ProcedureDetail:
     """Prove the procedure form, exact schedule, declared count and each lot URL."""
     parts = urlsplit(url)
@@ -336,6 +337,12 @@ def parse_procedure(
         number = re.fullmatch(r"Номер лота:\s*([1-9][0-9]*)", number_fields[0].get_text(" ", strip=True)) if len(number_fields) == 1 else None
         if number is None or number.group(1) in numbers or match.group(1) in identities:
             raise _error("lot identity or number not unique")
+        if (active_only and len(status_fields) == 1
+                and status_fields[0].select_one(".lot-status-4")
+                and status_fields[0].get_text(" ", strip=True) == "Статус лота: Торги завершены"):
+            identities.add(match.group(1))
+            numbers.add(number.group(1))
+            continue
         if (len(status_fields) != 1 or not status_fields[0].select_one(".lot-status-3")
                 or status_fields[0].get_text(" ", strip=True) != "Статус лота: " + _ACTIVE_STATUS):
             raise _error("lot status differs from active procedure")
@@ -350,6 +357,21 @@ def parse_procedure(
     return ProcedureDetail(url, procedure, route, form, start, deadline, auction, tuple(result))
 
 
+def _property_category(title: str, structured: str, category: str, cadastres: list[str]) -> str:
+    # Parent and individual titles have already been matched by parse_individual_lot.
+    if structured == "land" and category == "real_estate" and re.match(r"земельный участок\b", title, re.I):
+        return category
+    if (structured == "real_estate" and category == "land"
+            and re.search(r"(?im)^(?:дом|здание)\b", title) and len(cadastres) >= 2):
+        return category
+    if (structured == "vehicle" and category in {"land", "real_estate"} and cadastres
+            and re.match(r"(?:земельный участок|гараж)\b", title, re.I)
+            and re.search(r"площад\w*:?\s*[0-9.,]+\s*кв\.?\s*м", title, re.I)
+            and not re.search(r"\bVIN\b|транспортное средство|автомобил", title, re.I)):
+        return category
+    return structured
+
+
 def _normalize(
     procedure: ProcedureDetail, lot: ProcedureLot, title: str,
     *, initial_price: float | None = None, property_type: str | None = None,
@@ -358,14 +380,21 @@ def _normalize(
     from bankrotai.extractors import extract_cadastral_numbers
     from bankrotai.services.lot_location_documents import asset_address
 
+    # This paired registry label is present even for full ownership.
+    original_title = title
+    title = re.sub(r"(?i)вид права,\s*доля в праве:\s*собственность(?=,|\.?$)",
+                   "вид права: собственность", title)
     address_text = re.sub(
         r"(?i)(?:^|(?<=[.,;]))\s*(?:место\s+нахождения|адрес(?:\s*\(место(?:нахождение|положение)\))?)\s*:",
         " Адрес объекта:", title,
     )
+    address_text = re.sub(r"(?i),\s*по\s+адресу:", ", Адрес объекта:", address_text)
+    address_text = re.sub(r"(?i),\s*местоположение:(?!\s*местоположение установлено)",
+                          ", Адрес объекта:", address_text)
     cadastres = extract_cadastral_numbers(title)
     category = classify_etp_category(title)
     if property_type is not None:
-        structured = classify_etp_category(property_type)
+        structured = _property_category(title, classify_etp_category(property_type), category, list(cadastres))
         if (structured == "real_estate" and category in {"land", "other"}
                 and re.search(r"(?i)\b(?:садовый дом|жилой дом|здание|строение)\b", title)):
             category = structured
@@ -386,6 +415,7 @@ def _normalize(
         detail_level="detail" if individual_verified else "list",
         raw_data={
             "cadastral_numbers": list(cadastres),
+            **({"source_title": original_title} if original_title != title else {}),
             "procedure_number": procedure.procedure, "lot_number": lot.number,
             "individual_lot_identity_verified": True,
             "individual_lot_page_verified": individual_verified,
