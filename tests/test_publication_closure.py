@@ -36,6 +36,14 @@ def test_fresh_primary_closure_preserves_history_and_certifies_only_its_map_remo
         s.add_all([previous, candidate]); s.flush()
         args = dict(previous=previous, candidate=candidate, old_points={lot_id: {}}, new_ids=set())
         assert audited_transition_ids(s, **args) == {lot_id}
+        candidate.created_at += timedelta(days=9)
+        event.created_at = checked.replace(tzinfo=None)
+        s.flush()
+        assert audited_transition_ids(s, **args) == {lot_id}
+        source.last_seen_at = candidate.created_at
+        s.flush()
+        assert audited_transition_ids(s, **args) == set()
+        source.last_seen_at = before_seen
         source.raw_data = {**source.raw_data, "verified_source_fields": {"auction_status": {
             **source.raw_data["verified_source_fields"]["auction_status"], "source_url": "https://different.test/"}}}
         s.flush()
