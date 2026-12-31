@@ -15,6 +15,7 @@ import {
 import { MapView } from "./features/map/MapView";
 import { YandexAddressLink } from "./features/map/YandexAddressLink";
 import { TBankrotView } from "./features/tbankrot/TBankrotView";
+import { LotProcedureCard } from "./features/lots/LotProcedureCard";
 import { ReliabilityView } from "./features/reliability/ReliabilityView";
 import "./styles.css";
 import "./application-theme.css";
@@ -84,8 +85,15 @@ function State({ children, error = false }: { children: React.ReactNode; error?:
 function DetailPanel({ detail, loading, onClose, onOpenDeal, onPreviewAddress }: { detail: LotDetail | null; loading: boolean; onClose: () => void; onOpenDeal: (id: number) => void; onPreviewAddress: (address: string) => void }) {
   const [message, setMessage] = React.useState("");
   const [note, setNote] = React.useState("");
-  const [procedure, setProcedure] = React.useState<Procedure | null>(null);
-  React.useEffect(() => { setMessage(""); setProcedure(null); if (detail) fetchProcedure(detail.id).then(setProcedure).catch(() => setProcedure(null)); }, [detail]);
+  const [procedureState, setProcedureState] = React.useState<{ id: number; value: Procedure | null; error: boolean } | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    setMessage(""); setProcedureState(null);
+    if (detail) fetchProcedure(detail.id).then(value => { if (!cancelled) setProcedureState({ id: detail.id, value, error: false }); })
+      .catch(() => { if (!cancelled) setProcedureState({ id: detail.id, value: null, error: true }); });
+    return () => { cancelled = true; };
+  }, [detail]);
+  const matchingProcedure = procedureState?.id === detail?.id ? procedureState : null;
   if (!detail && !loading) return null;
   return <aside className="detailPanel">
     <div className="detailHeader"><div><span className="eyebrow">Карточка лота</span><h2>{detail?.title || "Выберите лот"}</h2>{detail && <div className="detailContext"><span>ID {detail.id}</span><span>{detail.source_system}</span><span>{detail.auction_status}</span></div>}</div><button className="iconButton" aria-label="Закрыть карточку" onClick={onClose}><X size={18} /></button></div>
@@ -99,7 +107,7 @@ function DetailPanel({ detail, loading, onClose, onOpenDeal, onPreviewAddress }:
         <div><dt>Площадь</dt><dd>{number(detail.building_area || detail.area, " м²")}</dd></div><div><dt>Участок</dt><dd>{number(detail.land_area, " м²")}</dd></div>
       </dl><YandexAddressLink address={detail.address} onPreview={onPreviewAddress} /></section>
       <section className="detailSection"><h3>AI-анализ</h3><p>{detail.ai_recommendation || "Оценка ещё не выполнена. Все расчёты требуют проверки специалистом."}</p></section>
-      {procedure && <section className="detailSection"><h3>Процедура торгов</h3><dl>{Object.entries(procedure).filter(([, value]) => value != null && value !== "" && !Array.isArray(value)).slice(0, 12).map(([key, value]) => <div key={key}><dt>{key.split("_").join(" ")}</dt><dd>{String(value)}</dd></div>)}</dl></section>}
+      <LotProcedureCard procedure={matchingProcedure?.value ?? null} loading={!matchingProcedure} unavailable={!!matchingProcedure?.error || !!matchingProcedure && !matchingProcedure.value} startPrice={detail.start_price} currentPrice={detail.current_price} />
       {detail.geo && <section className="detailSection"><h3>Геоданные</h3>{detail.geo.confidence === "locality" ? <p>Примерное расположение · Центр населённого пункта. Точное место объекта неизвестно.</p> : <p>{detail.geo.source}, {detail.geo.confidence}: {detail.geo.centroid_lat.toFixed(6)}, {detail.geo.centroid_lon.toFixed(6)}</p>}</section>}
       <div className="detailActions">
         <button onClick={async () => { const result = await toggleWatchlist(detail.id); setMessage(result.watchlisted ? "Добавлено в избранное" : "Удалено из избранного"); }}><Heart size={16} /> Избранное</button>

@@ -4,10 +4,10 @@ import { App, AuthenticatedApp, registryActiveFilterCount } from "./main";
 
 vi.mock("./lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("./lib/api")>();
-  return { ...original, fetchLots: vi.fn(), fetchStats: vi.fn(), fetchLotDetail: vi.fn(), fetchCurrentUser: vi.fn(), fetchRegions: vi.fn(), searchOnline: vi.fn() };
+  return { ...original, fetchLots: vi.fn(), fetchStats: vi.fn(), fetchLotDetail: vi.fn(), fetchProcedure: vi.fn(), fetchCurrentUser: vi.fn(), fetchRegions: vi.fn(), searchOnline: vi.fn() };
 });
 
-import { ApiError, fetchCurrentUser, fetchLots, fetchLotDetail, fetchRegions, fetchStats, searchOnline, type LotDetail } from "./lib/api";
+import { ApiError, fetchCurrentUser, fetchLots, fetchLotDetail, fetchProcedure, fetchRegions, fetchStats, searchOnline, type LotDetail } from "./lib/api";
 
 afterEach(async () => {
   cleanup();
@@ -18,6 +18,7 @@ afterEach(async () => {
 
 describe("App states", () => {
   beforeEach(() => {
+    vi.mocked(fetchProcedure).mockResolvedValue({});
     vi.mocked(fetchStats).mockResolvedValue({
       total_lots: 0, active_lots: 0, appraised_lots: 0, average_discount: null, region: "yaroslavl"
     });
@@ -32,6 +33,25 @@ describe("App states", () => {
     await waitFor(() => expect(fetchLots).toHaveBeenCalled());
     expect(screen.getByText("1 / 1")).toBeInTheDocument();
     expect(screen.getByText("По заданным фильтрам лотов нет")).toBeInTheDocument();
+  });
+
+  it("does not show a late procedure response for the previously selected lot", async () => {
+    const first = { id: 101, external_id: "first", title: "First lot", source_system: "example.ru", category: "real_estate", auction_status: "active", current_price: 1000, start_price: 2000 } as LotDetail;
+    const second = { ...first, id: 102, title: "Second lot" };
+    vi.mocked(fetchLots).mockResolvedValue({ items: [first, second], total: 2 });
+    vi.mocked(fetchLotDetail).mockImplementation(async id => id === 101 ? first : second);
+    let resolveFirst!: (value: Awaited<ReturnType<typeof fetchProcedure>>) => void;
+    vi.mocked(fetchProcedure).mockImplementation(id => id === 101
+      ? new Promise(resolve => { resolveFirst = resolve; }) : Promise.resolve({ trade_type: "COMPETITION", trade_type_verified: true }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Реестр" }));
+    fireEvent.click(await screen.findByText("First lot"));
+    await waitFor(() => expect(fetchProcedure).toHaveBeenCalledWith(101));
+    fireEvent.click(screen.getByText("Second lot"));
+    expect(await screen.findByText("Конкурс", { exact: true })).toBeInTheDocument();
+    await act(async () => resolveFirst({ trade_type: "PUBLIC_OFFER", trade_type_verified: true }));
+    expect(screen.queryByText("Публичное предложение", { exact: true })).toBeNull();
+    expect(screen.getByText("Конкурс", { exact: true })).toBeInTheDocument();
   });
 
   it("keeps loaded registry rows visible while a refresh is pending", async () => {
