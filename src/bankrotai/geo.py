@@ -29,7 +29,7 @@ from bankrotai.services.geo_cadastral_properties import (
 )
 from bankrotai.services.geo_address_candidates import (
     build_geocoding_address_candidates,
-    extract_best_numbered_address,
+    bounded_address_attempts,
     extract_explicit_source_coordinates,
     is_incomplete_address,
     is_region_only_address,
@@ -1818,35 +1818,13 @@ def resolve_lot_geo(
         if reestr54 := try_reestr54(candidate, bulk=bulk, address=address, accept=accept, attempts=attempts):
             return reestr54
 
-    # Local Photon is the cheap bulk address provider. The candidate builder
-    # already produces progressively simpler/structured variants, but the bulk
-    # resolver historically discarded all except the first one. Try a small,
-    # bounded set so malformed auction-card prose does not strand an otherwise
-    # geocodable lot. Nominatim remains disabled in bulk unless explicitly
-    # configured, so this adds no public-provider fan-out.
-    address_attempt_limit = 3 if bulk else 1
-    address_attempts: list[str] = []
-    strong_address_candidates = [candidate for candidate in address_candidates if property_number(candidate)]
-    for candidate in [*strong_address_candidates, *provider_address_fallbacks, *address_candidates]:
-        if candidate.casefold() in {item.casefold() for item in address_attempts}:
-            continue
-        address_attempts.append(candidate)
-        if len(address_attempts) >= address_attempt_limit:
-            break
-    provider_address_keys = {item.casefold() for item in provider_address_fallbacks}
     source_text = " ".join(part for part in (title, description) if part)
-    supplemental = extract_best_numbered_address(source_text) if source_text else None
-    if supplemental and not cadastral_number and not address_claim_conflict:
-        supplemental = supplemental.strip(" ,.;")
-        if region_name and region_name.casefold() not in supplemental.casefold():
-            supplemental = f"{supplemental}, {region_name}"
-        if supplemental.casefold() not in {item.casefold() for item in address_attempts}:
-            if len(address_attempts) < address_attempt_limit:
-                address_attempts.append(supplemental)
-            elif bulk and address_attempts:
-                # In bulk mode a numbered address extracted from the card is
-                # more specific than the least-preferred generic candidate.
-                address_attempts[-1] = supplemental
+    address_attempts = bounded_address_attempts(
+        address_candidates, provider_address_fallbacks, source_text,
+        region_name=region_name, cadastral_number=cadastral_number,
+        address_claim_conflict=address_claim_conflict, bulk=bulk,
+    )
+    provider_address_keys = {item.casefold() for item in provider_address_fallbacks}
 
     for candidate_index, candidate in enumerate(address_attempts):
         if candidate.casefold() in provider_address_keys:
