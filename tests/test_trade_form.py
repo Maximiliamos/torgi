@@ -116,3 +116,65 @@ def test_audit_counts_review_backlog_and_excludes_paused():
                                 "recognized": 1, "evidence:exact_native_receipt": 1, "evidence:stored_native_label": 1}
     assert counts["empty"]["active"] == 0
     assert "tbankrot.ru" not in counts
+
+def test_procedure_price_checked_only_for_matching_exact_identity_and_value():
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from bankrotai.services.auction_procedure_payload import _procedure_price
+    from bankrotai.services.source_verification_metadata import verification_value
+    row = SimpleNamespace(source_system="example", external_id="1", start_price=Decimal("1000"))
+    proof = {"source_system": "example", "external_id": "1", "sha256": "a" * 64,
+             "checked_at_utc": "2026-12-31T12:00:00+00:00", "value": verification_value(row.start_price)}
+    row.raw_data = {"verified_source_fields": {"start_price": proof}}
+    assert _procedure_price(row, "start_price") == {"start_price": 1000.0,
+        "start_price_checked_at": datetime(2026, 12, 31, 12, tzinfo=timezone.utc)}
+    proof["external_id"] = "other"
+    assert _procedure_price(row, "start_price")["start_price_checked_at"] is None
+    proof["external_id"] = "1"
+    row.start_price = Decimal("1100")
+    assert _procedure_price(row, "start_price")["start_price_checked_at"] is None
+
+def test_form_lane_bounded_and_nonduplicating():
+    from datetime import datetime, timezone
+    from bankrotai.services.auction_review_queue import interleave_form_reviews
+    stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    ordinary = list(range(1, 81))
+    forms = [(stamp, i) for i in range(71, 81)]
+    got = interleave_form_reviews(ordinary, forms)
+    assert got[:9] == [1, 2, 3, 4, 5, 6, 7, 8, 71]
+    assert got[9:18] == [9, 10, 11, 12, 13, 14, 15, 16, 72]
+    assert len(got) == len(set(got)) == 80
+    assert got[-4:] == [77, 78, 79, 80]
+
+
+def test_form_only_review_due_in_existing_candidates(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from bankrotai.services import map_auction_dates as dates
+
+    now = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    clock = datetime(2027, 1, 5, 12)
+    source = "example"
+    rows = []
+    for ident in range(1, 12):
+        receipt = {"version": dates.VERSION, "source_system": source, "external_id": str(ident),
+                   "checked_at_utc": (now - timedelta(hours=13)).isoformat()}
+        if ident == 1:
+            receipt["checked_at_utc"] = now.isoformat()
+        if ident == 2:
+            receipt["outcome"] = "source_access_error"
+        if ident == 3:
+            receipt.update({"status": "completed", "sha256": "a" * 64,
+                            "observed_auction_type": "Открытый аукцион"})
+        values = {"id": ident, "external_id": str(ident), "source_system": source,
+                  "auction_type": "auction", "application_start_at": clock,
+                  "application_deadline": clock, "auction_at": clock,
+                  "address": "address", "cadastral_number": "1:2:3:4",
+                  "start_price": 100, "current_price": 100,
+                  "raw_data": {dates.RECEIPT: receipt}}
+        rows.append(SimpleNamespace(_mapping=values, **values))
+    monkeypatch.setattr(dates, "_candidate_rows", lambda *_: rows)
+    monkeypatch.setattr(dates, "_latest_catalogue_start", lambda *_: None)
+    monkeypatch.setattr(dates, "_review_priority", lambda *_: None)
+    assert dates.candidates(None, None, source, now=now, prioritize_review=True) == [4, 5, 6, 7, 8, 9]
+    assert dates.candidates(None, None, "tbankrot.ru", now=now, prioritize_review=True) == []
+    assert dates.candidates(None, None, source, now=now, prioritize_review=False) == []

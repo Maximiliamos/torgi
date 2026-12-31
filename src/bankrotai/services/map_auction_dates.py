@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import func, select, text
 
-from bankrotai.services.auction_review_queue import interleave_reviews
+from bankrotai.services.auction_review_queue import interleave_reviews, interleave_form_reviews
 from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
@@ -205,6 +205,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     overdue: set[int] = set()
     zero: set[int] = set()
     priority: list[tuple[datetime, int, int]] = []
+    form_priority: list[tuple[datetime, int]] = []
     latest_catalogue = _latest_catalogue_start(session, source) if prioritize_review else None
     unresolved_points = coincident_bidexpert_rows(session) if prioritize_review and source == "bidexpert.ru" else set()
     for row in rows:
@@ -256,6 +257,18 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         elif (prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None
               and (reason < 2 or not (core_missing or start_missing))):
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
+        elif (prioritize_review and source not in {"tbankrot.ru", "fedresurs.ru"}
+              and not core_missing and not start_missing
+              and (checked is None or current - checked >= MAX_AGE)
+              and receipt.get("outcome") not in {"source_access_error", "publication_unavailable", "schema_mismatch"}):
+            # Only form-only candidates reach this final lane. Existing price,
+            # property, status, and date priorities are not displaced.
+            from bisect import insort
+            from bankrotai.services.trade_form import trade_form_payload
+            if not trade_form_payload(item, include_auction_end=False)["trade_type_verified"]:
+                insort(form_priority, (checked or datetime.min.replace(tzinfo=timezone.utc), row.id))
+                if len(form_priority) > 6:
+                    form_priority.pop()
         if core_missing and start_missing and prioritize_zero and all(
             source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")
         ):
@@ -292,17 +305,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                     scheduled.append(lane.popleft())
             if closures:
                 scheduled.append(closures.popleft())
-        return interleave_reviews(scheduled, priority)
+        return interleave_form_reviews(interleave_reviews(scheduled, priority), form_priority)
     if not include_complete or not complete:
-        return interleave_reviews([entry[2] for entry in ordered], priority)
+        return interleave_form_reviews(interleave_reviews([entry[2] for entry in ordered], priority), form_priority)
     if not gaps:
-        return interleave_reviews([entry[2] for entry in complete], priority)
+        return interleave_form_reviews(interleave_reviews([entry[2] for entry in complete], priority), form_priority)
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
         if i < len(complete):
             output.append(complete[i][2])
-    return interleave_reviews(output, priority)
+    return interleave_form_reviews(interleave_reviews(output, priority), form_priority)
 
 
 def catalogue_on_hold(session) -> bool:
