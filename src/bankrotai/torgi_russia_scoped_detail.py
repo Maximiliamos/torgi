@@ -129,6 +129,7 @@ def parse_structured_lot_page(html, page_url, client_cls):
             "дата проведения торгов", "дата торгов", "дата аукциона", "дата проведения аукциона",
             "дата и время проведения торгов", "дата и время проведения аукциона",
         ),
+        auction_end_at=date_evidence("auction_end_at", "окончание торгов", "дата и время окончания торгов"),
         date_conflicts=conflicts,
         detail_identity_verified=True, detail_external_id=f"torgi-russia:{expected}",
     )

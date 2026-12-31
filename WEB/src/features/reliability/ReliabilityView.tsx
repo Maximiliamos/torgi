@@ -426,6 +426,12 @@ function DataQualityPanel({ model }: { model: ReliabilityModel }) {
   return <section className="rel-card" id="rel-quality">
           <h2><Database size={19} />Полнота и качество данных</h2>
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
+          {quality?.publication_fields && <details>
+            <summary>Требуют проверки среди активных публикаций без двух приостановленных источников · цена {n(quality.publication_fields.filter(r => r.open && r.field === "price").reduce((a,r) => a+r.count,0))} · дата торгов {n(quality.publication_fields.filter(r => r.open && r.field === "date").reduce((a,r) => a+r.count,0))}</summary>
+            <div className="rel-kv">{quality.publication_fields.map(r => <div key={r.source+r.field+r.reason}>
+              <Dot tone={r.open ? "warn" : "neutral"} />{r.source} · {r.field === "price" ? "Цена" : "Дата"} · {r.reason}<b>{n(r.count)}</b>
+            </div>)}</div>
+          </details>}
           {fields ? <>
             <div className="rel-qualityIntro"><span>Общая полнота применимых полей</span><strong>{pct(quality?.completeness_percent)}</strong></div>
             <div className="rel-kv">{Object.entries(fields).map(([key, item]) => <div key={key}><Dot tone={item.invalid || item.partial_invalid || item.applicable_missing ? "warn" : "neutral"} />{item.label_ru}<b>{n(item.present)} / {n(item.applicable_fields)} <small>полнота {pct(item.completeness_percent)} · дефектность {pct(item.defect_percent)}</small></b></div>)}</div>

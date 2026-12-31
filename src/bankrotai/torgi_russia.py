@@ -46,11 +46,9 @@ PUBLIC_REGION_FILTER_EXPECTATIONS: dict[int, str | None] = {
 PUBLIC_REGION_FILTER_IDS = tuple(PUBLIC_REGION_FILTER_EXPECTATIONS)
 PUBLIC_OTHER_REGION_TITLE = "Иные территории, включая город и космодром Байконур"
 
-
 LOT_OBJECT_START_RE = re.compile(r'\{"id":\d+,"title":')
 TORGI_RUSSIA_RETRY_DELAYS_SECONDS = (1, 2, 4, 8)
 TORGI_RUSSIA_RETRY_STATUS_CODES = frozenset({502, 503, 504})
-
 
 
 @dataclass(slots=True)
@@ -68,6 +66,7 @@ class TorgiRussiaDetails:
     application_start_at: datetime | None = None
     application_deadline: datetime | None = None
     auction_at: datetime | None = None
+    auction_end_at: datetime | None = None
     trade_form: str | None = None
     detail_identity_verified: bool = False
     detail_external_id: str | None = None
@@ -86,6 +85,7 @@ class TorgiRussiaDetails:
             "auction_status": self.auction_status,
             "application_start_at": self.application_start_at.isoformat() if self.application_start_at else None,
             "application_deadline": self.application_deadline.isoformat() if self.application_deadline else None,
+            "auction_end_at": self.auction_end_at.isoformat() if self.auction_end_at else None,
             "auction_at": self.auction_at.isoformat() if self.auction_at else None,
             "date_conflicts": sorted(self.date_conflicts),
             "detail_identity_verified": self.detail_identity_verified,

@@ -149,7 +149,7 @@ def _candidate_rows(session, published_ids, source):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
                        SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
-                       SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price).where(
+                       SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price, SourceLot.current_price).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
         yield from session.execute(query)
@@ -237,7 +237,11 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         from bankrotai.services.roseltorg_dates import confirmed_day
         start_missing = (source_auction_date(item, "application_start_at") is None and not confirmed_day(item)
                          and auction_timing_kind(item) != "direct_sale")
-        if (prioritize_review and source == "bidexpert.ru" and not row.start_price
+        from bankrotai.services.publication_fields import reasons, RESOLVED
+        price_gap = prioritize_review and any(f == "price" and k not in RESOLVED for f, k in reasons(item, raw))
+        if price_gap and not core_missing and not start_missing:
+            priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), -2, row.id))
+        elif (prioritize_review and source == "bidexpert.ru" and not row.start_price
                 and (not exact_receipt or not receipt.get("bidexpert_facts_checked")
                      or (receipt.get("initial_price_observed") is True
                          and not receipt.get("bidexpert_facts_attempted_v1")))):
@@ -561,7 +565,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "observed": {k: v.isoformat() for k, v in observed.items()},
         "observed_auction_type": detail.auction_type,
         "auction_at_applicable": not (auction_timing_kind(detail) in {
-            "public_offer", "minimum_price", "sealed_bids", "notice", "competition", "own_price"} and "auction_at" not in observed),
+            "public_offer", "minimum_price", "sealed_bids", "notice", "competition", "own_price", "direct_sale"} and "auction_at" not in observed),
     }
     if isinstance(schema_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", schema_fingerprint):
         evidence["schema_fingerprint"] = schema_fingerprint
@@ -638,6 +642,8 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
         "status": outcome, "outcome": outcome, "outcome_version": 1, "gap_checked": True,
         **({"start_day_proof": detail_raw["start_day_proof"]} if detail_raw.get("start_day_proof") else {}),
         "sales_deferred": detail_raw.get("sales_deferred") is True,
+        **({"auction_end_at": detail_raw["auction_end_at"]} if "auction_end_at" in detail_raw else {}),
+        "positive_price_seen": any(v and v > 0 for v in (detail.start_price, detail.current_price)),
         "observed_fields": sorted(observed), "sha256": digest,
         "unobserved_date_fields": sorted(set(AUCTION_DATE_FIELDS) - set(observed) - not_applicable - set(conflicts)),
         "not_applicable_date_fields": sorted(not_applicable), "conflicting_date_fields": sorted(conflicts),
