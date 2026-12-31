@@ -52,4 +52,3 @@ def describe_retained_control(metadata, snapshots):
         results.append(item)
     return {"control_publications":len(results), "agreement":dict(Counter(x["agreement"] for x in results)),
             "verified_judgements":0, "original_provider_responses_verified":0, "items":results}
-
