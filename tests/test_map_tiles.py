@@ -578,18 +578,33 @@ def test_empty_dataset_cannot_replace_nonempty_current(monkeypatch):
     monkeypatch.setattr(map_builder.logger, "warning", warning)
     rejected = build_map_dataset(factory)
 
-    assert rejected["build_status"] == "success"
+    assert rejected["build_status"] == "skipped"
+    assert rejected["stage"] == "coverage_preflight"
+    assert rejected["tile_count"] == 0
     assert rejected["promotion_status"] == "rejected"
-    assert rejected["status"] == "rejected"
     assert rejected["reason"] == "empty_dataset_would_replace_nonempty_current"
-    assert any("build succeeded" in call.args[0] for call in info.call_args_list)
     assert "promotion rejected by coverage guard" in warning.call_args.args[0]
-    assert any("rejected" in call.args for call in info.call_args_list)
     with factory() as session:
         old = session.scalar(select(MapDataset).where(MapDataset.version == old_result["version"]))
         new = session.scalar(select(MapDataset).where(MapDataset.version == rejected["version"]))
         assert old is not None and old.is_current is True
         assert new is not None and new.is_current is False and new.status == "rejected"
+
+
+def test_dimension_preflight_skips_encoding_and_upload(monkeypatch):
+    factory = _database()
+    original = build_map_dataset(factory)
+    def reject(_session, **kwargs):
+        assert kwargs["new_ids"]
+        return [{"dimension": "region", "value": "79"}]
+    monkeypatch.setattr(map_builder, "_dimension_coverage_failures", reject)
+    for name in ("_encoded_tile", "publish_dataset_to_regional_bundles", "publish_dataset_to_object_store"):
+        monkeypatch.setattr(map_builder, name, Mock(side_effect=AssertionError(name)))
+    result = build_map_dataset(factory)
+    assert result["reason"] == "dataset_dimension_coverage_below_threshold"
+    assert result["point_count"] > 0 and result["tile_count"] == 0
+    with factory() as session:
+        assert session.scalar(select(MapDataset.version).where(MapDataset.is_current.is_(True))) == original["version"]
 
 
 def test_empty_dataset_is_allowed_for_initial_bootstrap():

@@ -11,7 +11,7 @@ class FakeRedis:
     def from_url(cls, *_args, **_kwargs):
         return cls()
 
-    def set(self, key: str, value: str) -> None:
+    def set(self, key: str, value: str, **_kwargs) -> None:
         self.values[key] = str(value)
 
     def setnx(self, key: str, value: str) -> bool:
@@ -282,6 +282,17 @@ def test_map_build_failure_retains_retry_generation_until_success(monkeypatch):
     assert tasks.build_map_dataset_task.run()["promotion_status"] == "published"
     assert len(builds) == 2
     assert FakeRedis.values[tasks._MAP_SOURCE_FINGERPRINT_KEY] == "fresh-fingerprint"
+    def reject(_factory):
+        builds.append(1)
+        return {"stage": "coverage_preflight", "promotion_status": "rejected", "status": "rejected"}
+    monkeypatch.setattr(map_builder, "build_map_dataset", reject)
+    assert tasks.build_map_dataset_task.run()["status"] == "rejected"
+    assert tasks.build_map_dataset_task.run()["reason"] == "unchanged-coverage-rejection"
+    assert len(builds) == 3
+    monkeypatch.setattr(map_builder, "map_source_fingerprint", lambda _session: "changed")
+    assert tasks.build_map_dataset_task.run()["status"] == "rejected"
+    assert len(builds) == 4
+
 
 
 def test_map_build_defers_before_heavy_work_while_ingestion_is_running(monkeypatch):

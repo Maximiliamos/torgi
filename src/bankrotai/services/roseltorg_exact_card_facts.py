@@ -67,4 +67,41 @@ def apply_requested_card_facts(session, *, source_id, detail, fetched_at, run_id
     if detail.source_system == "roseltorg.ru" and apply_roseltorg_rental(
             session, source_id=source_id, detail=detail, fetched_at=fetched_at, run_id=run_id):
         return {FLAG}
+    if detail.source_system == "roseltorg.ru" and _update_pause(session, source_id, detail, fetched_at, run_id):
+        return {"auction_status"}
     return set()
+
+
+def _update_pause(session, source_id, detail, fetched_at, run_id):
+    from bankrotai.logic import apply_lot_status
+
+    raw = detail.raw_data or {}
+    text = str(raw.get("source_status_text") or "").casefold()
+    status = {"приостановлена": "paused", "прием заявок": "active", "приём заявок": "active"}.get(text)
+    if (not status or detail.auction_status != status or raw.get("detail_identity_verified") is not True
+            or raw.get("detail_external_id") != detail.external_id or not fetched_at.tzinfo
+            or not timedelta(0) <= datetime.now(timezone.utc) - fetched_at <= timedelta(hours=1)
+            or not re.fullmatch(r"[a-f0-9]{64}", str(raw.get("detail_evidence_sha256", "")))):
+        return False
+    source = session.scalar(select(SourceLot).where(SourceLot.id == source_id).with_for_update())
+    if (not source or not source.is_active or source.is_archived or source.source_system != detail.source_system
+            or source.external_id != detail.external_id or not detail.lot_url
+            or detail.lot_url != (source.lot_url or source.source_url)
+            or source.source_status not in {"active", "scheduled", "paused"} or source.source_status == status
+            or "paused" not in {source.source_status, status}
+            or (source.last_seen_at and source.last_seen_at > fetched_at.replace(tzinfo=None))):
+        return False
+    lot = session.scalar(select(ProcessedLot).where(
+        ProcessedLot.id == source.processed_lot_id, ProcessedLot.external_id == source.external_id,
+        ProcessedLot.source_system == source.source_system, ProcessedLot.is_archived.is_(False),
+        ProcessedLot.auction_status == source.source_status,
+    ).with_for_update())
+    if lot is None:
+        return False
+    log_action(session, "system", "roseltorg_pause_change", "lot", str(lot.id),
+               {"run_id": run_id, "before": source.source_status, "after": status,
+                "checked_at_utc": fetched_at.isoformat(), "sha256": raw["detail_evidence_sha256"]})
+    source.source_status = status
+    apply_lot_status(session, lot, status, source.source_system)
+    session.flush()
+    return True

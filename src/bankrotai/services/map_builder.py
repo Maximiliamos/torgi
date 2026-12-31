@@ -392,10 +392,12 @@ def _dimension_coverage_failures(
     current_dataset_id: int,
     new_dataset_id: int,
     minimum_ratio: float,
+    new_ids: set[int] | None = None,
 ) -> list[dict[str, object]]:
     old_points = _dataset_lot_points(session, current_dataset_id)
     old_ids = set(old_points)
-    new_ids = _dataset_lot_ids(session, new_dataset_id)
+    if new_ids is None:
+        new_ids = _dataset_lot_ids(session, new_dataset_id)
     if not old_ids:
         return []
     previous = session.get(MapDataset, current_dataset_id)
@@ -455,6 +457,69 @@ def _dimension_coverage_failures(
                 }
             )
     return failures
+
+
+def _coverage_rejection(session, current, dataset, dimension_failures=None, *, new_ids=None) -> dict | int:
+    """Use selected IDs before encoding and persisted IDs under the final publication lock."""
+    settings = get_settings()
+    minimum_points = 0
+    certified_removed_ids: set[int] = set()
+    if current is not None and current.point_count > 0:
+        certified_removed_ids = audited_transition_ids(session, previous=current, candidate=dataset,
+            old_points=_dataset_lot_points(session, current.id),
+            new_ids=new_ids if new_ids is not None else _dataset_lot_ids(session, dataset.id))
+        minimum_points = max(
+            settings.min_map_points,
+            math.ceil((current.point_count-len(certified_removed_ids)) * settings.min_map_coverage_ratio),
+        )
+    if current is not None and current.point_count > 0 and dataset.point_count < minimum_points:
+        dataset.status = "rejected"
+        session.commit()
+        logger.warning(
+            "Map dataset %s promotion rejected by coverage guard: "
+            "previous_points=%s new_points=%s required_points=%s ratio=%s",
+            dataset.version,
+            current.point_count,
+            dataset.point_count,
+            minimum_points,
+            settings.min_map_coverage_ratio,
+        )
+        return {
+            "status": "rejected",
+            "reason": (
+                "empty_dataset_would_replace_nonempty_current"
+                if dataset.point_count == 0
+                else "dataset_coverage_below_threshold"
+            ),
+            "current_dataset_id": current.id,
+            "previous_point_count": current.point_count,
+            "new_point_count": dataset.point_count,
+            "minimum_point_count": minimum_points,
+        }
+
+    # Recheck source/region certificates under the same locks as promotion.
+    # Proof metadata can change without changing marker coordinates.
+    if current is not None and not dimension_failures:
+        dimension_failures = _dimension_coverage_failures(
+            session, current_dataset_id=current.id, new_dataset_id=dataset.id,
+            minimum_ratio=settings.min_map_coverage_ratio, new_ids=new_ids,
+        )
+    if dimension_failures:
+        dataset.status = "rejected"
+        session.commit()
+        logger.warning(
+            "Map dataset %s promotion rejected by dimensional coverage guard: %s",
+            dataset.version,
+            dimension_failures,
+        )
+        return {
+            "status": "rejected",
+            "reason": "dataset_dimension_coverage_below_threshold",
+            "current_dataset_id": current.id if current else None,
+            "coverage_failures": dimension_failures,
+        }
+
+    return len(certified_removed_ids)
 
 
 def _promote_map_dataset(
@@ -536,63 +601,9 @@ def _promote_map_dataset(
                 f"Map dataset {dataset.version} is incomplete: "
                 f"status={dataset.status}, expected_tiles={dataset.tile_count}, actual_tiles={actual_tile_count}"
             )
-        settings = get_settings()
-        minimum_points = 0
-        certified_removed_ids: set[int] = set()
-        if current is not None and current.point_count > 0:
-            certified_removed_ids = audited_transition_ids(session, previous=current, candidate=dataset,
-                old_points=_dataset_lot_points(session, current.id),
-                new_ids=_dataset_lot_ids(session, dataset.id))
-            minimum_points = max(
-                settings.min_map_points,
-                math.ceil((current.point_count-len(certified_removed_ids)) * settings.min_map_coverage_ratio),
-            )
-        if current is not None and current.point_count > 0 and dataset.point_count < minimum_points:
-            dataset.status = "rejected"
-            session.commit()
-            logger.warning(
-                "Map dataset %s promotion rejected by coverage guard: "
-                "previous_points=%s new_points=%s required_points=%s ratio=%s",
-                dataset.version,
-                current.point_count,
-                dataset.point_count,
-                minimum_points,
-                settings.min_map_coverage_ratio,
-            )
-            return {
-                "status": "rejected",
-                "reason": (
-                    "empty_dataset_would_replace_nonempty_current"
-                    if dataset.point_count == 0
-                    else "dataset_coverage_below_threshold"
-                ),
-                "current_dataset_id": current.id,
-                "previous_point_count": current.point_count,
-                "new_point_count": dataset.point_count,
-                "minimum_point_count": minimum_points,
-            }
-
-        # Recheck source/region certificates under the same locks as promotion.
-        # Proof metadata can change without changing marker coordinates.
-        if current is not None and not dimension_failures:
-            dimension_failures = _dimension_coverage_failures(
-                session, current_dataset_id=current.id, new_dataset_id=dataset.id,
-                minimum_ratio=settings.min_map_coverage_ratio,
-            )
-        if dimension_failures:
-            dataset.status = "rejected"
-            session.commit()
-            logger.warning(
-                "Map dataset %s promotion rejected by dimensional coverage guard: %s",
-                dataset.version,
-                dimension_failures,
-            )
-            return {
-                "status": "rejected",
-                "reason": "dataset_dimension_coverage_below_threshold",
-                "current_dataset_id": current.id if current else None,
-                "coverage_failures": dimension_failures,
-            }
+        coverage = _coverage_rejection(session, current, dataset, dimension_failures)
+        if isinstance(coverage, dict):
+            return coverage
 
         # Keep both sides of the current-dataset switch as explicit SQL in the
         # advisory-locked transaction. Mixing a bulk UPDATE with later ORM
@@ -616,7 +627,7 @@ def _promote_map_dataset(
             current_id,
         )
         return {"status": "published", "current_dataset_id": dataset.id,
-                "certified_obsolete_previous_members": len(certified_removed_ids)}
+                "certified_obsolete_previous_members": coverage}
 
 
 def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
@@ -748,6 +759,20 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                 spatial_rejection_counts,
             )
         selection_duration_ms = round((time.monotonic() - started) * 1000)
+        if expected_current_id is not None:
+            with session_factory() as session:
+                previous = session.get(MapDataset, expected_current_id)
+                candidate = session.get(MapDataset, dataset_id)
+                if previous is None or not previous.is_current or candidate is None:
+                    raise RuntimeError("Map baseline changed before tile build")
+                candidate.point_count = len(points)
+                rejection = _coverage_rejection(session, previous, candidate,
+                                                new_ids={point["id"] for point in points})
+                if isinstance(rejection, dict):
+                    return {**rejection, "version": version, "promotion_status": "rejected",
+                            "build_status": "skipped", "stage": "coverage_preflight",
+                            "point_count": len(points), "tile_count": 0, "duration_ms": round(
+                                (time.monotonic() - started) * 1000)}
         tile_started_at = time.monotonic()
         with session_factory() as session:
             for zoom in range(MAX_DATASET_ZOOM + 1):
@@ -828,15 +853,6 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
             build_duration_ms,
         )
         build_completed = True
-        dimension_failures: list[dict[str, object]] = []
-        if expected_current_id is not None:
-            with session_factory() as session:
-                dimension_failures = _dimension_coverage_failures(
-                    session,
-                    current_dataset_id=expected_current_id,
-                    new_dataset_id=dataset_id,
-                    minimum_ratio=get_settings().min_map_coverage_ratio,
-                )
         with session_factory() as session:
             dataset_snapshot = session.get(MapDataset, dataset_id)
             if dataset_snapshot is None:
@@ -867,7 +883,6 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
             session_factory,
             dataset_id=dataset_id,
             expected_current_id=expected_current_id,
-            dimension_failures=dimension_failures,
             expected_source_fingerprint=expected_source_fingerprint,
         )
         promotion_duration_ms = round((time.monotonic() - promotion_started_at) * 1000)
