@@ -380,3 +380,24 @@ def test_equivalent_numbered_asset_claims_keep_candidates():
     description = "Адрес имущества: город Тверь, улица Лесная, дом 12, корпус 2"
     assert extract_asset_property_address(title=title, description=description)
     assert build_geocoding_address_candidates(None, title=title, description=description)
+
+
+def test_resolver_does_not_send_conflicting_claim_to_address_reserves(monkeypatch):
+    from bankrotai.services import nspdmps, yandex_geocoder
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("conflicting address reached provider")
+
+    monkeypatch.setattr(geo.CADASTRAL_GEOCODER, "search_by_address", forbidden)
+    monkeypatch.setattr(nspdmps, "lookup", forbidden)
+    monkeypatch.setattr(yandex_geocoder, "try_yandex", forbidden)
+    monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "true")
+    left = "Тверская область, г. Тверь, ул. Лесная, д. 12/1"
+    right = "Тверская область, г. Тверь, ул. Лесная, д. 12, корпус 1"
+    result = geo.resolve_lot_geo(
+        address=left, title="Адрес имущества: " + left,
+        description="Адрес имущества: " + right, bulk=True,
+    )
+    assert result is not None and result.lat is None
+    assert {"source": "asset_address", "valid": False,
+            "reason": "conflicting_asset_address_claims"} in result.attempts
