@@ -33,3 +33,22 @@ def interleave_form_reviews(ordinary: list[int], forms: list[tuple[datetime, int
             output.append(pending.popleft())
     output.extend(pending)
     return output
+
+def consider_form_review(priority, item, source, current, checked, exact_receipt, receipt, max_age):
+    """Keep the six oldest active, due, unresolved form-only cards per source."""
+    from bisect import insort
+    from datetime import timezone
+    from bankrotai.services.publication_fields import PAUSED
+    from bankrotai.services.trade_form import trade_form_payload
+
+    if (source in PAUSED or getattr(item, "is_active", False) is not True
+            or (checked is not None and current - checked < max_age)
+            or (exact_receipt and receipt.get("outcome") in {
+                "source_access_error", "publication_unavailable", "schema_mismatch"
+            })):
+        return
+    if trade_form_payload(item, include_auction_end=False)["trade_type_verified"]:
+        return
+    insort(priority, (checked or datetime.min.replace(tzinfo=timezone.utc), item.id))
+    if len(priority) > 6:
+        priority.pop()
