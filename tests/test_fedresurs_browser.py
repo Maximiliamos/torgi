@@ -270,3 +270,61 @@ def test_native_production_cli_verifies_saved_pair_without_network(tmp_path, mon
     summary = json.loads(capsys.readouterr().out)
     assert summary["observed_individual_lots"] == 1 and summary["procedure_identity_corroborated"]
     assert not summary["production_enabled"] and not summary["writes"] and not summary["catalogue_end_reached"]
+
+
+def test_registry_explicit_browser_candidate_is_no_network_and_no_ingestion(monkeypatch):
+    from bankrotai.connectors.registry import connector_registry
+    from bankrotai.connectors.registry.fedresurs_browser_adapter import FedresursBrowserCandidateConnector
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector, FedresursBiddingsFilters
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Candidate attempted an underlying JSON request or browser launch")
+
+    monkeypatch.setattr(FedresursBiddingsConnector, "_request", unexpected)
+    monkeypatch.setattr("playwright.async_api.async_playwright", unexpected)
+    monkeypatch.delenv("FEDRESURS_TRANSPORT", raising=False)
+    assert isinstance(connector_registry.create("fedresurs.ru"), FedresursBiddingsConnector)
+    monkeypatch.setenv("FEDRESURS_TRANSPORT", "browser_candidate")
+    connector = connector_registry.create("fedresurs.ru")
+    assert isinstance(connector, FedresursBrowserCandidateConnector)
+    assert not connector.safe_for_reconciliation
+    for cursor in (None, "15:0:-"):
+        with pytest.raises(FedresursPublicError, match="production browser not certified"):
+            asyncio.run(connector.search(FedresursBiddingsFilters(), cursor))
+    with pytest.raises(FedresursPublicError, match="production browser not certified"):
+        asyncio.run(connector.fetch_lot(PROD_GUID + ":1"))
+    health = asyncio.run(connector.healthcheck())
+    assert not health.metadata["production_enabled"] and not health.metadata["network_access"]
+    monkeypatch.setenv("FEDRESURS_TRANSPORT", "browser")
+    with pytest.raises(FedresursPublicError, match="Unknown Fedresurs transport"):
+        connector_registry.create("fedresurs.ru")
+
+
+def test_browser_candidate_reconciles_observed_cards_but_not_terminal_scope():
+    from bankrotai.connectors.registry.fedresurs_browser_adapter import FedresursBrowserCandidateConnector
+
+    connector = FedresursBrowserCandidateConnector()
+    url = SITE + "/" + PROD_GUID
+    page = connector.inspect_saved_dom(listing_url=SITE, listing_html=production_listing(), cards={url: production_card()})
+    assert len(page.items) == 1 and page.items[0].external_id == PROD_GUID + ":1"
+    assert page.items[0].source_system == "fedresurs-browser-candidate"
+    assert page.metadata["observed_cards_reconciled"]
+    for flag in ("production_enabled", "filter_selected_proven", "native_lot_total_proven",
+                 "catalogue_end_reached", "catalogue_walk_complete", "complete_source_inventory", "archival_enabled"):
+        assert page.metadata[flag] is False
+    for cards in ({}, {url: production_card(), SITE + "/" + GUID: production_card()}):
+        with pytest.raises(FedresursPublicError, match="procedure-card set"):
+            connector.inspect_saved_dom(listing_url=SITE, listing_html=production_listing(), cards=cards)
+
+
+def test_explicit_browser_candidate_also_stops_direct_legacy_json_call(monkeypatch):
+    from bankrotai.connectors.registry.fedresurs_public import FedresursBiddingsConnector
+
+    class NeverNetwork:
+        def get(self, *args, **kwargs):
+            pytest.fail("Direct legacy caller must not perform JSON request in browser candidate mode")
+
+    monkeypatch.setenv("FEDRESURS_TRANSPORT", "browser_candidate")
+    connector = FedresursBiddingsConnector(session=NeverNetwork())
+    with pytest.raises(FedresursPublicError, match="JSON request stopped"):
+        connector._request("biddings")

@@ -124,3 +124,23 @@ prints aggregate results only, not raw HTML, personal data or captured payloads.
    integration and operator decision to lift the existing Fedresurs pause.
    Production date/price completeness and Reliability remain unverified until
    actual accepted source runs. No deployment or source reactivation in this PR.
+
+## Disabled registry transport boundary
+
+The regular source registry defaults to the existing public JSON connector.
+An explicit environment value `FEDRESURS_TRANSPORT=browser_candidate` selects
+the browser candidate instead, but deliberately refuses both live search and
+single-lot fetch. It never starts a browser or falls back to JSON. Unknown
+transport values fail closed. This is not the live browser activation setting.
+
+`FedresursBrowserCandidateConnector.inspect_saved_dom` is a separate read-only
+call for sanitized saved DOM captures. It enforces exact set equality between
+observed native procedure links and supplied card URLs and returns candidate
+lot identities with the existing ConnectorPage contract. The source identity
+remains isolated from production and all completion/reconciliation flags are
+false. A matching set is evidence for those observed cards only, not evidence
+for a complete filtered catalogue or nested lot inventory.
+
+Do not set the candidate mode in production. Before implementing a live
+transport, obtain native selected-filter and terminal/pagination evidence,
+approved resource/navigation scope, applicable rules and durable quota design.
