@@ -348,6 +348,11 @@ class TorgiGovClient:
             raise TorgiGovClientError(f"GIS catalogue schema is unverified: {structure_warning}")
         total_pages = self._extract_total_pages(payload)
         page_info = self._extract_page_info(payload)
+        native_pages = page_info.get("totalPages")
+        if type(native_pages) is int or (isinstance(native_pages, str) and native_pages.isdecimal()):
+            if total_pages is not None and total_pages != int(native_pages):
+                raise TorgiGovClientError("GIS contradictory catalogue page metadata: totalPages")
+            total_pages = int(native_pages)
 
         normalize_started = time.perf_counter()
         lots: list[NormalizedLot] = []
@@ -1428,13 +1433,33 @@ class TorgiGovClient:
     def _extract_page_info(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
             return {}
-        source = payload.get("page") if isinstance(payload.get("page"), dict) else payload
         info: dict[str, Any] = {}
-        for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
-            if isinstance(source, dict) and key in source:
-                info[key] = source.get(key)
-            elif key in payload:
-                info[key] = payload.get(key)
+
+        def merge(source: dict[str, Any]) -> None:
+            for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
+                value = source.get(key)
+                if value is None:
+                    continue
+                if key in ("number", "size", "totalPages", "totalElements") and isinstance(value, str) and value.isdecimal():
+                    value = int(value)
+                if key in info and (type(info[key]) is not type(value) or info[key] != value):
+                    raise TorgiGovClientError(f"GIS contradictory catalogue page metadata: {key}")
+                info[key] = value
+
+        # Follow the same recognized content envelope as _extract_items.
+        # Native count/position proof can be inside data.content or data.page,
+        # rather than next to the root response. Do not merge sibling branches
+        # that did not supply the actual lot list.
+        merge(payload)
+        if isinstance(payload.get("page"), dict):
+            merge(payload["page"])
+        for key in ("content", "items", "data", "results", "lotCards", "lots", "records"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                break
+            if isinstance(value, dict) and self._extract_items(value)[2] is None:
+                merge(self._extract_page_info(value))
+                break
         return info
 
     def _external_base_from_payload(self, payload: dict[str, Any]) -> str | None:
