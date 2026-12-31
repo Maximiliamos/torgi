@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import re
 from pathlib import Path
+from typing import Any
 import hashlib
 
 from sqlalchemy import and_, func, or_, select, text
@@ -271,17 +272,17 @@ def read_report(directory):
     file = directory / "snapshot.jsonl"
     digest = hashlib.sha256()
     now = datetime.fromisoformat(manifest["snapshot_at_utc"])
-    counters = Counter()
-    by_source = {}
-    reasons = Counter()
-    legacy_reasons = Counter()
+    counters: Counter[str] = Counter()
+    by_source: dict[str, Counter[str]] = {}
+    reasons: Counter[str] = Counter()
+    legacy_reasons: Counter[str] = Counter()
     canonical = set()
     publications = set()
     projections = set()
-    map_exclusions = Counter()
-    queue = Counter()
-    queue_age = Counter()
-    next_retry = {}
+    map_exclusions: Counter[str] = Counter()
+    queue: Counter[str] = Counter()
+    queue_age: Counter[str] = Counter()
+    next_retry: dict[str, str] = {}
     examples = {}
     with file.open("rb") as stream:
         for line in stream:
@@ -391,7 +392,7 @@ def main():
     with SessionLocal() as session:
         session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         session.execute(text("SET LOCAL statement_timeout = '60s'"))
-        choices = {}
+        choices: dict[tuple[str, str], dict[str, Any]] = {}
         for row in snapshot(session, args.sha):
             print(json.dumps(row, ensure_ascii=True, separators=(",", ":")))
             if row["type"] == "row" and row["active_publication"] and row["processed_lot_id"] is not None:
@@ -399,8 +400,8 @@ def main():
                 prior = choices.get(key)
                 if prior is None or row["processed_lot_id"] < prior["processed_lot_id"]:
                     choices[key] = row
-        selected = []
-        counts = Counter()
+        selected: list[dict[str, Any]] = []
+        counts: Counter[str] = Counter()
         for key in sorted(choices, key=lambda key: (key[1], key[0])):
             if counts[key[1]] < 6 and len(selected) < 72:
                 selected.append(choices[key])

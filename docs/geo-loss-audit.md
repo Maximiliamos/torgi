@@ -39,7 +39,7 @@ Same snapshot coarse view before diagnostic: 38,904 DB coords, 5,258 deferred no
 | Other retry wait | 5 |
 | **Total** | **56,965** |
 
-All 931 formerly unknown rows had multiple cadastral numbers (2+), no address, active nonduplicate projection, source identity proven, no failure and no worker pending/eligible status. The worker population requires the *singular* cadastral field or an address. This explains exclusion, not whether the bundle could safely receive a point. No queue predicate is changed here.
+All 931 formerly unknown rows had multiple cadastral numbers (2+), no address, active nonduplicate projection, source identity proven, no failure and no worker pending/eligible status. The worker population requires the *singular* cadastral field or an address. A six-ID sample re-read found all 25 processed cadastral links already present in SourceLot.raw_data.cadastral_numbers despite empty singular source cadastral fields: 11 also appeared in descriptions without unambiguous per-asset attribution, 14 were raw-array-only. This is sample-limited evidence, not a population-wide role or object proof. The problem is the missing singular input, not missing all source cadastral evidence. This explains exclusion, not whether the bundle could safely receive a point. No queue predicate is changed here.
 
 The historical snapshot group includes any latest stored snapshot, not independent proof of still-valid coordinates; 421 have latest high-confidence NSPD evidence. Do not restore those points without identity/region/receipt revalidation. No exact historic 1,252-ID cohort was provided. Provider waits also overlap historical groups as a secondary dimension.
 
