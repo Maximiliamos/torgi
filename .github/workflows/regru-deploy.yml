@@ -165,6 +165,8 @@ jobs:
         shell: bash
         env:
           VITE_YANDEX_MAPS_API_KEY: ${{ secrets.YANDEX_MAPS_API_KEY }}
+          VITE_YANDEX_ISOLATED_FRAME_ENABLED: ${{ vars.YANDEX_ISOLATED_FRAME_ENABLED }}
+          VITE_YANDEX_MAP_FRAME_ORIGIN: ${{ vars.YANDEX_MAP_FRAME_ORIGIN }}
           DIRECT_MAP_TILES: ${{ vars.VITE_DIRECT_MAP_TILES || 'true' }}
         run: |
           set -euo pipefail

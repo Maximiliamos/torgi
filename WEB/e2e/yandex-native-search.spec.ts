@@ -37,7 +37,7 @@ test("native Yandex map finds the exact Tver building", async ({ page }) => {
   if (requested) {
     test.setTimeout(480_000);
     expect(requested).toMatch(/^\d{1,10}(,\d{1,10}){0,24}$/u);
-    const frame = page.frames().find(f => f.url() === "about:srcdoc");
+    const frame = await page.locator('iframe[title="Яндекс.Карта лотов"]').elementHandle().then(handle => handle?.contentFrame());
     if (!frame) throw new Error("Missing native map");
     let checked = 0;
     for (const id of new Set(requested.split(","))) {
