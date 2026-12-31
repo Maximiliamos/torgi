@@ -321,3 +321,12 @@ def test_sistematorg_detail_leaves_date_only_start_unset_and_public_offer_has_no
     assert lot.application_start_at is None
     assert lot.application_deadline.isoformat() == "2026-11-20T00:00:00"
     assert lot.auction_at is None
+
+
+def test_sistematorg_conflicting_lot_price_labels_are_unverified():
+    from bankrotai.connectors.etp_sources.sistematorg_contract import _labelled_money
+    label = r"начальная\s+цена"
+    first = "Начальная цена: 1 000.00 руб."
+    second = first.replace("1 000", "2 000")
+    assert _labelled_money(first + " " + second, label) is None
+    assert _labelled_money(first + " " + first, label) == 1000

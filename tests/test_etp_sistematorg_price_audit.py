@@ -46,3 +46,20 @@ def test_probe_rejects_unsafe_budgets(limit, delay):
         asyncio.run(audit_price_evidence(
             connector=FakeConnector(), max_details=limit, delay_seconds=delay,
         ))
+
+
+def test_legacy_procedure_report_does_not_alias_even_a_single_lot():
+    from bankrotai.services.etp_sistematorg_price_audit import inspect_legacy_procedure_html
+    html = ("Всего лотов: 1. "
+            "Лот № 1: Земельный участок "
+            "Номер лота: 1 Наименование имущества: Земельный участок "
+            "Начальная цена: 10 994 000.00 руб. "
+            "Статус торгов: Торги приостановлены").encode()
+    result = inspect_legacy_procedure_html(legacy_external_id="sistematorg.com:32968", html=html)
+    assert not result["alias_verified"]
+    assert result["production_database_writes"] == 0
+    assert result["candidates"][0]["external_id"] == "sistematorg.com:32968:1"
+    assert result["candidates"][0]["start_price"] == 10994000
+    assert result["candidates"][0]["auction_status"] == "paused"
+    with pytest.raises(ValueError):
+        inspect_legacy_procedure_html(legacy_external_id="sistematorg.com:32968:1", html=html)

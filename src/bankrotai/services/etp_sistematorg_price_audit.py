@@ -9,6 +9,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
+from pathlib import Path
 from collections import Counter
 
 from bankrotai.connectors.etp_sources.sistematorg_contract import (
@@ -210,13 +212,64 @@ async def audit_price_evidence(
     }
 
 
+def inspect_legacy_procedure_html(*, legacy_external_id: str, html: bytes) -> dict:
+    """Identify exact lot candidates from an owner-saved procedure response.
+
+    A legacy procedure identifier never becomes an alias for a numbered lot.
+    Even one observed detail is not proof of the historic row's asset. This
+    receipt deliberately cannot authorize an update, archive or map change.
+    """
+    match = re.fullmatch(r"sistematorg\.com:([1-9]\d{0,11})", legacy_external_id)
+    if match is None:
+        raise ValueError("expected a legacy procedure-only Sistematorg ID")
+    trade_id = match.group(1)
+    url = f"https://sistematorg.com/trade_view.php?trade_nid={trade_id}"
+    lots = parse_sistematorg_detail_lots(html, detail_url=url)
+    return {
+        "source": "sistematorg.com",
+        "mode": "legacy_procedure_candidates_read_only",
+        "legacy_external_id": legacy_external_id,
+        "source_url": url,
+        "content_sha256": hashlib.sha256(html).hexdigest(),
+        "identity_resolution": "requires_independent_historical_asset_match",
+        "candidates": [{
+            "external_id": lot.external_id,
+            "category": lot.category,
+            "start_price": lot.start_price,
+            "current_price": lot.current_price,
+            "auction_status": lot.auction_status,
+            "auction_type": lot.auction_type,
+            "application_start_at": lot.application_start_at.isoformat() if lot.application_start_at else None,
+            "application_deadline": lot.application_deadline.isoformat() if lot.application_deadline else None,
+            "auction_at": lot.auction_at.isoformat() if lot.auction_at else None,
+            "auction_timezone": lot.auction_timezone,
+            "observed_detail_lot_count": lot.raw_data.get("observed_detail_lot_count"),
+            "declared_detail_lot_count": lot.raw_data.get("declared_detail_lot_count"),
+        } for lot in lots],
+        "alias_verified": False,
+        "production_database_writes": 0,
+        "archival_allowed": False,
+        "reconciliation_allowed": False,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-details", type=int, default=30)
     parser.add_argument("--max-pages", type=int, default=1000)
     parser.add_argument("--delay-seconds", type=float, default=0.5)
     parser.add_argument("--passes", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--legacy-external-id")
+    parser.add_argument("--legacy-html", type=Path, help="Owner-saved exact public procedure HTML; no live request")
     args = parser.parse_args()
+    if args.legacy_external_id or args.legacy_html:
+        if not args.legacy_external_id or not args.legacy_html:
+            parser.error("--legacy-external-id and --legacy-html must be supplied together")
+        report = inspect_legacy_procedure_html(
+            legacy_external_id=args.legacy_external_id, html=args.legacy_html.read_bytes(),
+        )
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return
     report = asyncio.run(audit_sistematorg(
         max_details=args.max_details, max_pages=args.max_pages,
         delay_seconds=args.delay_seconds, passes=args.passes,
