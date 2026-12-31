@@ -160,3 +160,11 @@ def test_verified_finished_label_is_terminal_only_on_its_own_badge(monkeypatch):
         fetch(monkeypatch, html.replace("Процедура завершена", "Прием заявок"))
     with pytest.raises(SourceSchemaError):
         fetch(monkeypatch, html.replace("--finished", "--finished lot-sidebar__status--acceptance"))
+
+
+def test_verified_pause_is_not_a_closure(monkeypatch):
+    html = card().replace('lot-sidebar__status--acceptance">Прием заявок',
+                          'lot-sidebar__status lot-sidebar__status--paused">Приостановлена')
+    assert fetch(monkeypatch, html).auction_status == "paused"
+    with pytest.raises(SourceSchemaError):
+        fetch(monkeypatch, html.replace("Приостановлена", "Прием заявок"))
