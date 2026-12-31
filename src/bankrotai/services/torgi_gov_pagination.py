@@ -40,4 +40,3 @@ def extract_page_info(
             merge(extract_page_info(value, has_items=has_items, error_type=error_type))
             break
     return info
-
