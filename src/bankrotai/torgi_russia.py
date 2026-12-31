@@ -652,6 +652,12 @@ class TorgiRussiaClient:
                 ).strip() or None
             else:
                 auction_type = str(trade_type_value or "").strip() or None
+            # The site exposes a market/section taxonomy separately from the
+            # actual trade form. The exact catalogue form must win when present
+            # (the same field is used by the lot detail adapter).
+            trade_form = item.get("trade_form")
+            if isinstance(trade_form, str) and trade_form.strip():
+                auction_type = trade_form.strip()[:100]
             lots.append(
                 NormalizedLot(
                     external_id=f"torgi-russia:{external_id}",
