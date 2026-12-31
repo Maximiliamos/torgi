@@ -655,7 +655,8 @@ def reliability_sources(session: Session) -> dict[str, Any]:
 def _current_quality(session: Session) -> dict[str, Any]:
     from bankrotai.services.data_quality_kpi import current_data_quality_kpi
 
-    return current_data_quality_kpi(session)
+    from bankrotai.services.publication_fields import field_quality
+    return {**current_data_quality_kpi(session), "publication_fields": field_quality(session)}
 
 
 def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
@@ -809,6 +810,8 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
         reasons.append("Публикация карты не прошла сверку")
 
     incident = critical or manifest_problem or host.get("backup_healthy") is False or disk_status == "critical"
+    if any(item["open"] for item in current_quality.get("publication_fields", [])):
+        reasons.append("Не завершена проверка цен или дат торгов")
     urgent_reasons = []
     if map_critical:
         urgent_reasons.append("Нарушена целостность карты или набора данных")

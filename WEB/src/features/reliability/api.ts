@@ -126,6 +126,7 @@ export type ReliabilitySummary = {
     runner_diagnostic?: { checked_at?: string | null; status?: string };
   };
   data_quality: {
+    publication_fields?: Array<{source: string; field: string; reason: string; count: number; open: boolean}>;
     population: number;
     current_population?: number;
     missing_address: number;

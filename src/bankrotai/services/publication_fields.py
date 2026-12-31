@@ -1,0 +1,89 @@
+"""Field-level audit of active publications, independent of successful HTTP requests."""
+from collections import Counter, defaultdict
+from sqlalchemy import case, or_, select
+from bankrotai.db import SourceLot as S
+
+PAUSED = ("tbankrot.ru", "fedresurs.ru")
+RECEIPT = "map_auction_dates_refresh"
+LABELS = {
+    "notice": "Извещение о предоставлении, нет цены продажи",
+    "schedule": "Форма торгов без отдельной даты",
+    "zero": "В карточке указана нулевая начальная цена",
+    "excluded": "Цена найдена, запись исключена фильтром продаж",
+    "lost": "Значение найдено, требуется сверка записи",
+    "access": "Доступ ограничен, требуется повтор",
+    "identity": "В каталоге процедура без подтверждённого номера лота",
+    "conflict": "Противоречивые даты",
+    "unavailable": "Карточка недоступна",
+    "parser": "Ошибка разбора карточки",
+    "review": "Причина не установлена, проверить карточку и документы",
+}
+RESOLVED = {"notice", "schedule", "zero", "excluded"}
+
+
+def receipt_for(row, raw):
+    r = raw.get(RECEIPT)
+    if (isinstance(r, dict) and r.get("version") == 1 and r.get("external_id") == row.external_id
+            and r.get("source_system") == row.source_system and r.get("source_lot_id") == row.id):
+        return r
+    return {}
+
+
+def reasons(row, raw):
+    r = receipt_for(row, raw)
+    verified = isinstance(r.get("sha256"), str) and len(r["sha256"]) == 64
+    fallback = {"publication_unavailable": "unavailable", "source_access_error": "access",
+                "schema_mismatch": "parser"}.get(r.get("outcome") if isinstance(r.get("outcome"), str) else "", "review")
+    if row.source_system == "aukcioncenter.ru" and raw.get("trade_level_listing") is True and raw.get("individual_lot_identity_verified") is False:
+        fallback = "identity"
+    if not any(v and v > 0 for v in (row.start_price, row.current_price)):
+        price = fallback
+        if row.source_system == "torgi.gov.ru" and row.auction_type == "Сообщение о предоставлении (реализации)" and verified:
+            price = "notice"
+        elif verified and row.source_system == "bidexpert.ru":
+            if r.get("initial_price_state") == "zero":
+                price = "zero"
+            elif r.get("initial_price_state") == "positive":
+                price = "excluded" if raw.get("source_sale_eligibility") is False else "lost"
+        elif verified and r.get("positive_price_seen") is True:
+            price = "lost"
+        yield "price", price
+    if row.auction_at is None:
+        date = fallback
+        if "auction_at" in (r.get("conflicting_date_fields") or []):
+            date = "conflict"
+        elif verified and "auction_at" in (r.get("observed_fields") or []):
+            date = "lost"
+        elif verified and ((r.get("auction_at_applicable") is False
+                            and "auction_at" in (r.get("not_applicable_date_fields") or []))
+                           or r.get("observed_auction_type") == "Прямая продажа"):
+            date = "schedule"
+        elif (raw.get("chrome_verified") is True and row.auction_type in {"Публичное предложение", "public_offer"}
+              and (raw.get("price_period") or raw.get("source_schedule"))):
+            date = "schedule"
+        yield "date", date
+
+
+def gaps(session):
+    keys = (RECEIPT, "source_sale_eligibility", "trade_level_listing", "individual_lot_identity_verified",
+            "chrome_verified", "price_period", "source_schedule")
+    query = select(S.id, S.external_id, S.source_system, S.auction_type, S.start_price, S.current_price,
+                   S.auction_at, S.lot_url, S.raw_data[RECEIPT].label(RECEIPT),
+                   *(case((S.source_system.in_(sources), S.raw_data[key])).label(key)
+                     for key, sources in zip(keys[1:], [("bidexpert.ru",), ("aukcioncenter.ru",),
+                         ("aukcioncenter.ru",), ("electro-torgi.ru", "sberbank-ast.ru"),
+                         ("electro-torgi.ru",), ("sberbank-ast.ru",)], strict=True))).where(
+        S.is_active.is_(True), S.is_archived.is_(False), S.source_system.not_in(PAUSED),
+        or_(S.auction_at.is_(None), (S.start_price.is_(None) | (S.start_price <= 0))
+            & (S.current_price.is_(None) | (S.current_price <= 0))))
+    for row in session.execute(query.execution_options(yield_per=200)):
+        for field, reason in reasons(row, row._mapping):
+            yield row, field, reason
+
+
+def field_quality(session):
+    counts: dict[str, Counter] = defaultdict(Counter)
+    for row, field, reason in gaps(session):
+        counts[row.source_system][field, reason] += 1
+    return [{"source": source, "field": field, "reason": LABELS[key], "count": n, "open": key not in RESOLVED}
+            for source, counter in sorted(counts.items()) for (field, key), n in counter.most_common()]
