@@ -28,10 +28,11 @@ def queries(address, variants, city, street, house, region):
             and re.fullmatch(r"[0-9а-яёa-z/-]{1,22}", house)):
         kind, name = street
         number = house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
-        # Photon structured search rejects fractional numbers and digit-hyphen-digit
-        # house syntax (observed HTTP 400, while equivalent /api queries succeed).
-        # Keep the complete number for free text and exact result validation.
-        if "/" not in number and not re.search(r"\d-\d", number):
+        # Local Photon structured search rejects compound house locators with
+        # slash or retained hyphen, including letter/digit combinations
+        # (HTTP 400; the equivalent free-text API responds normally).
+        # Preserve all characters for free-text search and exact validation.
+        if "/" not in number and "-" not in number:
             yield "structured", dict(base, city=city, street=f"{name} {kind}", housenumber=number)
         else:
             yield "api", dict(base, q=f"{city}, {kind} {name}, дом {number}", layer="house")
