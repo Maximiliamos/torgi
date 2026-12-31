@@ -31,3 +31,36 @@ def test_skip_non_auctions_pauses_and_conflicts():
         row = lot()
         setattr(row, field, value)
         assert elapsed(row, now) is None
+
+
+def test_archive_rejects_conflicting_or_explicitly_inapplicable_clocks():
+    now = datetime(2026, 12, 31, 12)
+    row = lot()
+    row.raw_data = {"auction_at_applicable": False}
+    assert elapsed(row, now) is None
+    receipt = {"version": 1, "external_id": row.external_id, "source_system": row.source_system,
+               "source_lot_id": row.id, "auction_end_at": "2026-12-30T11:00:00+03:00"}
+    row.raw_data = {"auction_end_at": "2027-01-02T10:00:00+03:00", "map_auction_dates_refresh": receipt}
+    assert elapsed(row, now) is None
+    receipt["auction_end_at"] = None
+    assert elapsed(row, now) is None
+    receipt["auction_end_at"] = row.raw_data["auction_end_at"]
+    assert elapsed(row, now) is None
+    assert elapsed(row, datetime(2027, 1, 2, 10)) == "auction_end_elapsed"
+
+
+def test_suspended_rescheduled_and_accepting_publications_are_not_expired():
+    now = datetime(2026, 12, 31, 12)
+    for status in ("paused", "suspended", "postponed", "rescheduled", "unknown"):
+        row = lot()
+        row.source_status = status
+        assert elapsed(row, now) is None
+    row = lot()
+    row.auction_at = datetime(2027, 1, 1, 10)
+    assert elapsed(row, now) is None
+    row = lot()
+    row.application_deadline = datetime(2027, 1, 1, 10)
+    assert elapsed(row, now) is None
+    row = lot()
+    row.next_price_reduction_at = datetime(2027, 1, 1, 10)
+    assert elapsed(row, now) is None

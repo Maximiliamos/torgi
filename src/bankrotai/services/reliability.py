@@ -655,8 +655,8 @@ def reliability_sources(session: Session) -> dict[str, Any]:
 def _current_quality(session: Session) -> dict[str, Any]:
     from bankrotai.services.data_quality_kpi import current_data_quality_kpi
 
-    from bankrotai.services.publication_fields import field_quality
-    return {**current_data_quality_kpi(session), "publication_fields": field_quality(session)}
+    from bankrotai.services.publication_fields import field_quality_with_pages
+    return {**current_data_quality_kpi(session), **field_quality_with_pages(session)}
 
 
 def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
@@ -911,6 +911,9 @@ def _refresh_summary_snapshot():
         with _SUMMARY_CACHE_LOCK:
             _SUMMARY_CACHE.update({"at": time.monotonic(), "snapshot": deepcopy(result),
                                    "failed": False, "retry_at": 0.0})
+        # Publish the normal summary first; form audit cannot delay that cache.
+        from bankrotai.services.trade_form_snapshot import refresh_trade_form_snapshot_if_due
+        refresh_trade_form_snapshot_if_due(SessionLocal)
     except Exception:
         with _SUMMARY_CACHE_LOCK:
             _SUMMARY_CACHE.update({"failed": True, "retry_at": time.monotonic() + 30.0})
@@ -926,8 +929,9 @@ def reliability_summary(session: Session) -> dict[str, Any]:
     expiry never blocks browser requests on aggregate SQL. A stale snapshot
     keeps its original timestamp and is explicitly marked, never silently green.
     """
+    from bankrotai.services.trade_form_snapshot import with_trade_form_snapshot
     if not _summary_cache_enabled(session):
-        return _reliability_summary_uncached(session)
+        return with_trade_form_snapshot(_reliability_summary_uncached(session))
     launch = False
     with _SUMMARY_CACHE_LOCK:
         now = time.monotonic()
@@ -935,7 +939,7 @@ def reliability_summary(session: Session) -> dict[str, Any]:
         if not isinstance(snapshot, dict):
             result = _reliability_summary_uncached(session)
             _SUMMARY_CACHE.update({"at": time.monotonic(), "snapshot": deepcopy(result), "failed": False})
-            return {**result, "refresh_state": "fresh"}
+            return with_trade_form_snapshot({**result, "refresh_state": "fresh"})
         fresh = now - float(_SUMMARY_CACHE.get("at") or 0.0) < _SUMMARY_CACHE_TTL_SECONDS
         if not fresh and not _SUMMARY_CACHE.get("running") and now >= float(_SUMMARY_CACHE.get("retry_at") or 0):
             _SUMMARY_CACHE["running"] = launch = True
@@ -956,4 +960,4 @@ def reliability_summary(session: Session) -> dict[str, Any]:
         except RuntimeError:
             with _SUMMARY_CACHE_LOCK:
                 _SUMMARY_CACHE.update({"running": False, "failed": True, "retry_at": now + 30.0})
-    return result
+    return with_trade_form_snapshot(result)

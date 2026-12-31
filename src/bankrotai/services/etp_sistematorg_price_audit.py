@@ -9,6 +9,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
+from pathlib import Path
 from collections import Counter
 
 from bankrotai.connectors.etp_sources.sistematorg_contract import (
@@ -210,13 +212,128 @@ async def audit_price_evidence(
     }
 
 
+def inspect_legacy_procedure_html(*, legacy_external_id: str, html: bytes) -> dict:
+    """Identify exact lot candidates from an owner-saved procedure response.
+
+    A legacy procedure identifier never becomes an alias for a numbered lot.
+    Even one observed detail is not proof of the historic row's asset. This
+    receipt deliberately cannot authorize an update, archive or map change.
+    """
+    match = re.fullmatch(r"sistematorg\.com:([1-9]\d{0,11})", legacy_external_id)
+    if match is None:
+        raise ValueError("expected a legacy procedure-only Sistematorg ID")
+    trade_id = match.group(1)
+    url = f"https://sistematorg.com/trade_view.php?trade_nid={trade_id}"
+    lots = parse_sistematorg_detail_lots(html, detail_url=url)
+    return {
+        "source": "sistematorg.com",
+        "mode": "legacy_procedure_candidates_read_only",
+        "legacy_external_id": legacy_external_id,
+        "source_url": url,
+        "content_sha256": hashlib.sha256(html).hexdigest(),
+        "identity_resolution": "requires_independent_historical_asset_match",
+        "candidates": [{
+            "external_id": lot.external_id,
+            "category": lot.category,
+            "cadastral_number": lot.cadastral_number,
+            "cadastral_numbers": lot.raw_data.get("cadastral_numbers"),
+            "individual_identity_verified": lot.raw_data.get("individual_lot_identity_verified") is True,
+            "start_price": lot.start_price,
+            "current_price": lot.current_price,
+            "auction_status": lot.auction_status,
+            "auction_type": lot.auction_type,
+            "application_start_at": lot.application_start_at.isoformat() if lot.application_start_at else None,
+            "application_deadline": lot.application_deadline.isoformat() if lot.application_deadline else None,
+            "auction_at": lot.auction_at.isoformat() if lot.auction_at else None,
+            "auction_timezone": lot.auction_timezone,
+            "observed_detail_lot_count": lot.raw_data.get("observed_detail_lot_count"),
+            "declared_detail_lot_count": lot.raw_data.get("declared_detail_lot_count"),
+        } for lot in lots],
+        "alias_verified": False,
+        "production_database_writes": 0,
+        "archival_allowed": False,
+        "reconciliation_allowed": False,
+    }
+
+
+def match_legacy_candidate(report: dict, historical: dict, *, existing_exact_ids: set[str]) -> dict:
+    """Read-only reconciliation proposal; caller must supply entire exact-ID inventory.
+
+    Historical facts must have independent primary evidence. This function does
+    not authenticate that evidence or authorize a database mutation. A matching
+    candidate is a proposal requiring review and a fresh collision check.
+    """
+    def review(reason: str, candidate_id: str | None = None) -> dict:
+        return {"status": "candidate_for_review" if candidate_id else "unresolved",
+                "reason": reason, "candidate_external_id": candidate_id,
+                "alias_verified": False, "production_database_writes": 0}
+
+    source = "sistematorg.com"
+    legacy = report.get("legacy_external_id")
+    match = re.fullmatch(r"sistematorg\.com:([1-9]\d{0,11})", legacy or "")
+    if (match is None or report.get("source") != source or historical.get("source_system") != source
+            or historical.get("external_id") != legacy):
+        return review("source_or_legacy_identity_mismatch")
+    trade = match.group(1)
+    raw = historical.get("raw_data") or {}
+    number = str(raw.get("lot_id") or "")
+    count = raw.get("declared_detail_lot_count")
+    if (not re.fullmatch(r"[1-9]\d{0,4}", number) or str(raw.get("trade_id")) != trade
+            or raw.get("individual_lot_identity_verified") is not True
+            or raw.get("per_lot_detail_verified") is not True
+            or type(count) is not int or count < 1 or raw.get("observed_detail_lot_count") != count):
+        return review("no_independently_bound_historical_lot_receipt")
+    expected_url = f"https://sistematorg.com/trade_view.php?trade_nid={trade}"
+    if historical.get("source_url") != expected_url or report.get("source_url") != expected_url:
+        return review("historical_source_url_mismatch")
+    cadastre = historical.get("cadastral_number")
+    if (historical.get("cadastral_number_verified") is not True
+            or not isinstance(cadastre, str) or not re.fullmatch(r"\d{2}:\d{2}:\d{6,7}:\d{1,12}", cadastre)
+            or historical.get("category") not in PROPERTY_CATEGORIES
+            or historical.get("cadastral_numbers") != [cadastre]):
+        return review("no_independent_unique_historical_asset_identity")
+    candidates = report.get("candidates") or []
+    identities = [row.get("external_id") for row in candidates]
+    if (len(candidates) != count or len(set(identities)) != count
+            or any(not isinstance(row.get("external_id"), str)
+                   or not re.fullmatch(rf"sistematorg\.com:{trade}:[1-9]\d{{0,4}}", row["external_id"])
+                   or row.get("individual_identity_verified") is not True
+                   or row.get("declared_detail_lot_count") != count
+                   or row.get("observed_detail_lot_count") != count for row in candidates)):
+        return review("individual_inventory_not_proven")
+    exact_id = f"{source}:{trade}:{number}"
+    if raw.get("detail_external_id") not in (None, exact_id):
+        return review("conflicting_historical_detail_identity")
+    if not isinstance(existing_exact_ids, set):
+        return review("exact_identity_inventory_required")
+    matching = [row for row in candidates if cadastre in (row.get("cadastral_numbers") or [])]
+    if (len(matching) != 1 or matching[0].get("external_id") != exact_id
+            or matching[0].get("category") != historical.get("category")
+            or matching[0].get("cadastral_number") != cadastre
+            or matching[0].get("cadastral_numbers") != [cadastre]):
+        return review("asset_or_number_ambiguous")
+    if exact_id in existing_exact_ids:
+        return review("exact_identity_already_exists")
+    return review("independent_historical_match_requires_review", exact_id)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-details", type=int, default=30)
     parser.add_argument("--max-pages", type=int, default=1000)
     parser.add_argument("--delay-seconds", type=float, default=0.5)
     parser.add_argument("--passes", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--legacy-external-id")
+    parser.add_argument("--legacy-html", type=Path, help="Owner-saved exact public procedure HTML; no live request")
     args = parser.parse_args()
+    if args.legacy_external_id or args.legacy_html:
+        if not args.legacy_external_id or not args.legacy_html:
+            parser.error("--legacy-external-id and --legacy-html must be supplied together")
+        report = inspect_legacy_procedure_html(
+            legacy_external_id=args.legacy_external_id, html=args.legacy_html.read_bytes(),
+        )
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return
     report = asyncio.run(audit_sistematorg(
         max_details=args.max_details, max_pages=args.max_pages,
         delay_seconds=args.delay_seconds, passes=args.passes,

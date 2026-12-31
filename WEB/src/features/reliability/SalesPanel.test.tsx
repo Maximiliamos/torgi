@@ -100,3 +100,15 @@ it("shows a skipped scheduled attempt without replacing the real catalogue or so
   expect(screen.getByText(/Последний запуск каталога/)).toBeTruthy();
   expect(screen.getByText("В работе · 2")).toBeTruthy();
 });
+
+it("filters sources with unresolved prices without treating a zero-price notice as a defect", () => {
+  const data = snapshot();
+  data.items[0].counts!.notice_zero = 4;
+  data.items[1].counts!.price_unchecked = 3;
+  render(<SalesPanel snapshot={data} sources={[]} />);
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "prices" } });
+  expect(screen.queryByText("first.ru")).toBeNull();
+  expect(screen.getByText("second.ru")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^Цены$/ }));
+  expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+});

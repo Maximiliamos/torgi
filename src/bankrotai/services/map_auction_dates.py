@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import func, select, text
 
-from bankrotai.services.auction_review_queue import interleave_reviews
+from bankrotai.services.auction_review_queue import interleave_reviews, interleave_form_reviews, consider_form_review
 from bankrotai.business_time import to_moscow_datetime
 from bankrotai.connectors.exact_publication_unavailable import ExactPublicationUnavailable
 from bankrotai.db import AppSetting, LotSyncRun, LotSyncSourceRun, MapDataset, MapTile, ProcessedLot, SourceHealthState, SourceLot, utc_now
@@ -148,7 +148,7 @@ def _candidate_rows(session, published_ids, source):
     for offset in range(0, len(ids), _DATE_BATCH):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
-                       SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
+                       SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at, SourceLot.is_active,
                        SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price, SourceLot.current_price).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
@@ -205,6 +205,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     overdue: set[int] = set()
     zero: set[int] = set()
     priority: list[tuple[datetime, int, int]] = []
+    form_priority: list[tuple[datetime, int]] = []
     latest_catalogue = _latest_catalogue_start(session, source) if prioritize_review else None
     unresolved_points = coincident_bidexpert_rows(session) if prioritize_review and source == "bidexpert.ru" else set()
     for row in rows:
@@ -256,6 +257,8 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         elif (prioritize_review and (reason := _review_priority(item, current, latest_catalogue)) is not None
               and (reason < 2 or not (core_missing or start_missing))):
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
+        elif prioritize_review and not core_missing and not start_missing:
+            consider_form_review(form_priority, item, source, current, checked, exact_receipt, receipt, MAX_AGE)
         if core_missing and start_missing and prioritize_zero and all(
             source_auction_date(item, field) is None for field in ("application_deadline", "auction_at")
         ):
@@ -272,8 +275,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
     ordered = sorted(result)
     gaps = [entry for entry in ordered if entry[1] < 2]
     complete = [entry for entry in ordered if entry[1] == 2]
-    # Keep the existing gap/closure allocation: order stale clocks first
-    # only inside its closure lane, never mark their projection closed.
+    # Order stale clocks only inside their closure lane; never mark closed.
     if include_complete:
         complete.sort(key=lambda entry: (entry[0], entry[2] not in overdue, entry[2]))
     if zero:
@@ -292,17 +294,17 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                     scheduled.append(lane.popleft())
             if closures:
                 scheduled.append(closures.popleft())
-        return interleave_reviews(scheduled, priority)
+        return interleave_form_reviews(interleave_reviews(scheduled, priority), form_priority)
     if not include_complete or not complete:
-        return interleave_reviews([entry[2] for entry in ordered], priority)
+        return interleave_form_reviews(interleave_reviews([entry[2] for entry in ordered], priority), form_priority)
     if not gaps:
-        return interleave_reviews([entry[2] for entry in complete], priority)
+        return interleave_form_reviews(interleave_reviews([entry[2] for entry in complete], priority), form_priority)
     output: list[int] = []
     for i in range(max((len(gaps) + 2) // 3, len(complete))):
         output.extend(entry[2] for entry in gaps[i * 3:i * 3 + 3])
         if i < len(complete):
             output.append(complete[i][2])
-    return interleave_reviews(output, priority)
+    return interleave_form_reviews(interleave_reviews(output, priority), form_priority)
 
 
 def catalogue_on_hold(session) -> bool:

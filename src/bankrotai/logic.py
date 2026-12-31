@@ -789,12 +789,13 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
                 source=normalized.source or "import",
             ))
     else:
+        from bankrotai.services.geo_cadastral_retention import source_geo_input, refresh_geo_for_source_changes
+        previous_geo_input = source_geo_input(processed, _processed_lot_cadastral_numbers(processed))
         # A review records a user's decision, not a freeze of primary facts.
         if (processed.review_status is not None
                 and processed.source_system == normalized.source_system
                 and processed.external_id == normalized.external_id):
-            from bankrotai.services.source_fact_refresh import GEO_INPUT_FIELDS, SOURCE_FACT_FIELDS
-            previous_inputs = tuple(getattr(processed, name) for name in GEO_INPUT_FIELDS)
+            from bankrotai.services.source_fact_refresh import SOURCE_FACT_FIELDS
             for name in SOURCE_FACT_FIELDS - {"region_code", "cadastral_numbers"}:
                 value = getattr(normalized, name)
                 if value not in (None, "", []):
@@ -804,23 +805,9 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
             region_code = normalize_region_code(str(normalized.raw_data.get("region_code") or ""))
             if region_code:
                 processed.region_code = region_code
-            if tuple(getattr(processed, name) for name in GEO_INPUT_FIELDS) != previous_inputs:
-                processed.needs_geo_check = True
-                processed.geo_input_hash = None
-                processed.current_geo_lat = processed.current_geo_lon = None
-                processed.current_geo_source = processed.current_geo_confidence = None
-                processed.current_geo_observed_at = None
 
         # Обновляем существующий лот, если он еще не прошел ручную проверку
         if processed.review_status is None:
-            previous_geo_input = (
-                processed.address,
-                processed.cadastral_number,
-                frozenset(_processed_lot_cadastral_numbers(processed)),
-                processed.title,
-                processed.description,
-                processed.region_name,
-            )
             processed.title = normalized.title
             processed.description = normalized.description
             processed.category = normalized.category
@@ -850,28 +837,8 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
             processed.object_name = normalized.object_name or processed.object_name
             processed.property_type = normalized.property_type or processed.property_type
             processed.vin = normalized.vin or processed.vin
-            current_geo_input = (
-                processed.address,
-                processed.cadastral_number,
-                frozenset(_processed_lot_cadastral_numbers(processed)),
-                processed.title,
-                processed.description,
-                processed.region_name,
-            )
-            if current_geo_input != previous_geo_input:
-                from bankrotai.services.geo_cadastral_retention import retain_verified_cadastral_point
-
-                retain_point = retain_verified_cadastral_point(
-                    session, processed, previous_cadastral_number=previous_geo_input[1],
-                )
-                processed.needs_geo_check = True
-                processed.geo_input_hash = None
-                if not retain_point:
-                    processed.current_geo_lat = None
-                    processed.current_geo_lon = None
-                    processed.current_geo_source = None
-                    processed.current_geo_confidence = None
-                    processed.current_geo_observed_at = None
+        refresh_geo_for_source_changes(session, processed, previous_geo_input,
+            source_geo_input(processed, _processed_lot_cadastral_numbers(processed)))
 
         if normalized.start_price is not None:
             processed.start_price = _to_decimal(normalized.start_price)
@@ -896,7 +863,10 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
     if duplicate_primary is not None:
         primary_link = _ensure_processed_source_lot(session, duplicate_primary)
         canonical_hint = session.get(CanonicalLot, primary_link.canonical_lot_id)
+    from bankrotai.services.geo_cadastral_retention import refresh_geo_for_linked_region_change
+    previous_region = processed.region_code
     _sync_source_lot(session, processed, normalized, canonical_hint=canonical_hint, isolate_source=isolate_source)
+    refresh_geo_for_linked_region_change(processed, previous_region)
     if (
         duplicate_primary is not None
         and duplicate_primary.is_archived
