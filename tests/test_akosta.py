@@ -250,3 +250,135 @@ def test_exact_asset_conflict_quarantined_but_network_and_identity_errors_stop(m
     for error in (requests.ConnectionError("offline"), SourceSchemaError("identity mismatch")):
         with pytest.raises(type(error)):
             make_reader(error)._read_page(1)
+
+
+def test_exact_8944_fractional_land_conflict_is_resolved_but_share_remains_excluded():
+    from dataclasses import replace
+    from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+
+    native = "8944-ОТПП"
+    token = "707267682048474C573E6F727758716C672038353834373B"
+    url = a.CARD + "?parm=" + token
+    external_id = f"akosta.info:{native}:1:{token}"
+    title = "3/4 доли на земельный участок Московская область, Рузский район, д. Брыньково"
+    description = ("Земельный участок, площадь 948 кв.м. (9,48 сотки), назначение: земли населенных пунктов, "
+                   "кадастровый (условный) номер: 50:19:0040202:587 Находится в долевой собственности, размер доли: 3/4")
+    label = "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Автомобили"
+    row = replace(a.filtered_catalogue(soup(listing()))[2][0], notice=native, title=title,
+                  kind="Продажа посредством публичного предложения", start=None, auction=None)
+    base = detail(True).replace(PUBLIC_NUMBER, native)
+    base = base.replace(item("Лот № 1", "Земельный участок"), item("Лот № 1", title))
+    base = base.replace(item("Предмет торгов (полностью)",
+                            "Земельный участок площадью 600 кв. м, кадастровый номер 34:02:110003:509, адрес: тестовый адрес"),
+                        item("Предмет торгов (полностью)", description))
+    base = base.replace("Земельные участки", label)
+    notice_doc = soup(notice(True).replace(PUBLIC_NUMBER, native))
+    lot = a.parse_lot(soup(base), notice_doc, url, row, external_id=external_id)
+    assert lot.external_id == external_id
+    assert lot.category == "land"
+    assert lot.cadastral_number == "50:19:0040202:587"
+    assert lot.raw_data["classification_correction"]
+    assert not is_sale_real_estate_lot(lot)
+    assert exclusion_reason(lot) == "share_or_heritage"
+
+    for bad_title, bad_description, bad_listing in (
+        ("3/4 доли на автомобиль", description, title),
+        ("3/4 доли на оборудование", description, title),
+        (title, description.replace("размер доли: 3/4", "размер доли: 1/4"), title),
+        (title, description, title.replace("3/4", "1/4")),
+        (title, description + "; гараж", title),
+        (title, description + "; земельный участок 50:19:0040202:588", title),
+        (title, description.replace("50:19:0040202:587", "номер не указан"), title),
+    ):
+        assert not a.exact_land_overrides_vehicle_classifier(label, bad_title, bad_description, bad_listing)
+
+    with pytest.raises(SourceSchemaError, match="identity mismatch"):
+        a.parse_lot(soup(base), notice_doc, url, row, external_id=external_id.replace(":1:", ":2:"))
+
+
+@pytest.mark.parametrize(("number", "token", "title"), [
+    (10, "707267682048474C573E6F727758716C67203835355F3A3B", "Деревянный приставной столик"),
+    (40, "707267682048474C573E6F727758716C672038353638343B",
+     "Компактная прикроватная тумба из светлого дерева с тремя выдвижными ящиками"),
+    (80, "707267682048474C573E6F727758716C67203835363A343B",
+     "Классический кожаный диван в стиле Честерфилд с характерной каретной стяжкой (капитоне) и закругленными подлокотниками"),
+])
+def test_exact_8925_furniture_review_can_be_excluded_without_archival(number, token, title):
+    from dataclasses import replace
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import PROOF
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+    from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+
+    native = "8925-ОАОФ"
+    url = a.CARD + "?parm=" + token
+    external_id = f"akosta.info:{native}:{number}:{token}"
+    row = replace(a.filtered_catalogue(soup(listing()))[2][0], notice=native, number=number, title=title)
+    base = detail().replace(NUMBER, native)
+    base = base.replace(item("Лот № 1", "Земельный участок"), item(f"Лот № {number}", title))
+    base = base.replace("Лот № 1 (извещение", f"Лот № {number} (извещение")
+    base = base.replace(item("Предмет торгов (полностью)",
+                             "Земельный участок площадью 600 кв. м, кадастровый номер 34:02:110003:509, адрес: тестовый адрес"),
+                        item("Предмет торгов (полностью)", title))
+    base = base.replace("Земельные участки", "Банкротство / Прочее")
+    notice_doc = soup(notice().replace(NUMBER, native))
+    lot = a.parse_lot(soup(base), notice_doc, url, row, external_id=external_id)
+    assert lot.external_id == external_id and lot.raw_data[PROOF]["external_id"] == external_id
+    assert lot.category == "other" and not is_sale_real_estate_lot(lot)
+    assert exclusion_reason(lot) == "explicit_akosta_exact_movable"
+    from bankrotai.connectors.base import ConnectorPage
+    from bankrotai.services.sale_evidence import Walk, record_page
+    page = ConnectorPage([lot], None, {"terminal_page_proven": True})
+    result = SimpleNamespace(page_evidence=Walk("akosta.info").page(None, page),
+        filter_signature=None, connector_checkpoint=None, resume_cursor=None,
+        review_pending=0, pages_scanned=1, source_system="akosta.info")
+    added = []
+    record_page(SimpleNamespace(add=added.append), "test-run", result, [], set(), [lot], set())
+    assert result.review_pending == 0
+    assert added[0].evidence["counts"] == {"explicit_akosta_exact_movable": 1}
+    conflict = a.parse_lot(soup(base), notice_doc, url, replace(row,title="Дом с мебелью"), external_id=external_id)
+    assert PROOF not in conflict.raw_data and exclusion_reason(conflict) != "explicit_akosta_exact_movable"
+    for patch in (
+        {"title": "Дом с мебелью"}, {"title": "Мебельный комплекс"}, {"title": "Имущественный комплекс"},
+        {"description": title + "; жилой дом"}, {"description": title + " или другое имущество"},
+        {"cadastral_number": "50:19:0040202:587"}, {"address": "г. Москва, ул. Ленина, д. 1"},
+        {"external_id": external_id.replace(f":{number}:", ":99:")},
+        {"lot_url": URL}, {"detail_level": "search"},
+        {"raw_data": {**lot.raw_data, "classifier": "Земельные участки"}},
+        {"raw_data": {k: v for k, v in lot.raw_data.items() if k != PROOF}},
+    ):
+        assert exclusion_reason(replace(lot, **patch)) != "explicit_akosta_exact_movable"
+    with pytest.raises(SourceSchemaError, match="identity mismatch"):
+        a.parse_lot(soup(base), notice_doc, url, row, external_id=external_id.replace(f":{number}:", ":99:"))
+
+
+@pytest.mark.parametrize("title", [
+    "Массивный прямоугольный обеденный стол из натурального дерева с толстыми квадратными ножками",
+    "Большой распашной шкаф из дерева с темной текстурой и лаконичными круглыми ручками",
+    "Прикроватная тумба",
+    "Деревянный консольный столик в традиционном китайском стиле",
+    "Классический деревянный комод из массива дерева",
+])
+def test_akosta_bounded_grammar_requires_exact_native_detail(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=title, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    assert movable_receipt(**kwargs) is not None
+    assert movable_receipt(**{**kwargs, "description": title + "; участок"}) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Дом с мебелью", "Мебельный комплекс", "Имущественный комплекс",
+    "Диван и дом", "Диван с земельным участком", "Диван с мягкими подлокотниками и гаражом",
+    "Диван с мягким изголовьем; другое имущество", "Столик около дома",
+    "Диван с правом аренды", "Прикроватная тумба по адресу г. Москва",
+    "Диван 50:19:0040202:587", "Классический диван с",
+    "Темно-серая тумба или низкий столик", "Мебельный шкаф встроенный",
+    "Комплект кресел", "Диван, кресло", "Диван с мягким каркасом и 2 квартиры",
+])
+def test_akosta_bounded_grammar_fails_closed_for_ambiguous_or_mixed_assets(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    assert movable_receipt(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
+        title=title, description=title, classifier="Банкротство / Прочее",
+        cadastral_number=None, address=None, category="other") is None
