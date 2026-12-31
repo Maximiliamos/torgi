@@ -17,7 +17,12 @@ const textValue = (value: unknown) => typeof value === "string" && value.trim() 
 // Procedure clocks are Moscow-local when offsetless, per backend contract.
 // Explicit timestamps are converted once; invalid values never display as dates.
 export function formatProcedureDate(value: unknown): string | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return null;
+  if (typeof value !== "string") return null;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[zZ]|[+-]\d\d:\d\d)?$/.exec(value);
+  if (!parts) return null;
+  const [year, month, day, hour, minute, second] = parts.slice(1, 7).map(Number);
+  const maxDay = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (!maxDay || day < 1 || day > maxDay || hour > 23 || minute > 59 || (second || 0) > 59) return null;
   const explicit = /(?:[zZ]|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}+03:00`;
   const time = new Date(explicit);
   return Number.isFinite(time.getTime()) ? `${new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "medium", timeStyle: "short" }).format(time)} МСК` : null;
@@ -31,6 +36,13 @@ export function LotProcedureCard({ procedure, loading = false, unavailable = fal
   const unverified = Array.isArray(p.unverified_auction_fields) ? p.unverified_auction_fields : [];
   const date = (field: string) => unverified.includes(field) ? "Требует проверки на площадке" : formatProcedureDate(p[field]) || "Не указана";
   const periods = Array.isArray(p.public_offer_schedule) ? p.public_offer_schedule : [];
+  // A checked source price may not be the same price as the registry projection.
+  // Require the value itself to match before displaying a verification clock.
+  const priceEvidence = (field: "start_price" | "current_price", value: number | null) => {
+    if (value == null) return null;
+    const checked = value === p[field] ? formatProcedureDate(p[`${field}_checked_at`]) : null;
+    return <small style={{ display: "block" }}>{checked ? `Проверена на ${checked}` : "Актуальность цены не подтверждена"}</small>;
+  };
   return <section className="detailSection" aria-label="Процедура торгов">
     <h3>Процедура торгов</h3>
     {loading ? <p role="status">Загрузка сведений о процедуре…</p> : <>
@@ -41,8 +53,8 @@ export function LotProcedureCard({ procedure, loading = false, unavailable = fal
       {verifiedLabel && formatProcedureDate(p.trade_type_checked_at) && <p>Форма проверена: {formatProcedureDate(p.trade_type_checked_at)}</p>}
     </>}
     <dl>
-      {startPrice !== undefined && <div><dt>Начальная цена</dt><dd>{fmtMoney(startPrice)}</dd></div>}
-      {currentPrice !== undefined && <div><dt>Текущая цена</dt><dd>{fmtMoney(currentPrice)}</dd></div>}
+      {startPrice !== undefined && <div><dt>Начальная цена</dt><dd>{fmtMoney(startPrice)}{priceEvidence("start_price", startPrice)}</dd></div>}
+      {currentPrice !== undefined && <div><dt>Текущая цена</dt><dd>{fmtMoney(currentPrice)}{priceEvidence("current_price", currentPrice)}</dd></div>}
       {verifiedLabel && typeof p.bidding_direction === "string" && Object.prototype.hasOwnProperty.call(directions, p.bidding_direction) && <div><dt>Направление цены</dt><dd>{directions[p.bidding_direction]}</dd></div>}
       {verifiedLabel && typeof p.price_submission_type === "string" && Object.prototype.hasOwnProperty.call(openness, p.price_submission_type) && <div><dt>Подача ценовых предложений</dt><dd>{openness[p.price_submission_type]}</dd></div>}
       {verifiedLabel && typeof p.participation_type === "string" && Object.prototype.hasOwnProperty.call(openness, p.participation_type) && <div><dt>Участие</dt><dd>{openness[p.participation_type]}</dd></div>}

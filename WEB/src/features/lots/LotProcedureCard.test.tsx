@@ -28,9 +28,15 @@ describe("LotProcedureCard", () => {
     expect(screen.getByText("Требует проверки на площадке")).toBeInTheDocument();
     expect(screen.getAllByText("Не указана").length).toBeGreaterThan(0);
   });
+  it("shows verification only for the same exact stored value", () => {
+    render(<LotProcedureCard procedure={{ start_price: 1000, start_price_checked_at: "2026-12-31T09:00:00Z", current_price: 900, current_price_checked_at: "2026-12-31T09:00:00Z" }} startPrice={1000} currentPrice={800} />);
+    expect(screen.getByText(/Проверена на .*12:00 МСК/)).toBeInTheDocument();
+    expect(screen.getByText("Актуальность цены не подтверждена")).toBeInTheDocument();
+  });
   it("converts explicit offset once and guards invalid dates", () => {
     expect(formatProcedureDate("2027-01-01T10:00:00Z")).toContain("13:00");
     expect(formatProcedureDate("2027-01-01T10:00:00")).toContain("10:00");
     expect(formatProcedureDate("not a date")).toBeNull();
+    expect(formatProcedureDate("2027-02-30T12:00:00")).toBeNull();
   });
 });
