@@ -102,3 +102,28 @@ def test_numeric_hyphen_photon_exact_match_required(offered, accepted):
         assert (result is not None) == accepted
         assert all(call.args[0].endswith("/api") for call in get.call_args_list)
         assert all(call.kwargs["params"]["q"].endswith("7-12") for call in get.call_args_list)
+
+
+@pytest.mark.parametrize("house", ["1a-2", "1ж-28", "5-ak4"])
+def test_retained_hyphen_with_letter_uses_free_text_without_truncation(house):
+    search = list(queries("г. Тверь, ул. Дарвина", [], "тверь",
+                          ("улица", "дарвина"), house, "69"))
+    assert [path for path, _ in search] == ["api", "api"]
+    number = house.translate(str.maketrans("abcexkmhopt", "авсехкмнорт"))
+    assert all(params["q"].endswith(number) for _, params in search)
+    assert all(params["layer"] == "house" for _, params in search)
+
+
+@pytest.mark.parametrize(("offered", "accepted"), [("2", False), ("1А", False), ("1А-2", True)])
+def test_mixed_hyphen_exact_identity_after_avoiding_structured_400(offered, accepted):
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [85.2, 54.6]},
+        "properties": {"city": "Ленинск-Кузнецкий", "street": "улица Ломоносова",
+                       "housenumber": offered, "state": "Кемеровская область"}}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        result = geo.PhotonGeocoder("http://photon").geocode(
+            "Кемеровская область, г. Ленинск-Кузнецкий, ул. Ломоносова, д. 1А-2")
+        assert (result is not None) == accepted
+        assert all(call.args[0].endswith("/api") for call in get.call_args_list)
+        assert all(call.kwargs["params"]["q"].endswith("1а-2") for call in get.call_args_list)
