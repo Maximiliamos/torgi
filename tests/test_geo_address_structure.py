@@ -141,7 +141,7 @@ def test_only_exact_role_labeled_clauses_are_separated():
     assert kind_values(grouped["debtor"][0])["house"] == "5"
 
 
-def test_legacy_conflicting_asset_claim_selection_reproduced_offline():
+def test_both_production_and_offline_consensus_reject_conflicting_claims():
     from bankrotai.services.geo_address_structure import object_address_consensus
     from bankrotai.services.property_address_evidence import extract_asset_property_address
     pairs = [
@@ -151,11 +151,12 @@ def test_legacy_conflicting_asset_claim_selection_reproduced_offline():
         (BASE+"д. 7", BASE.replace("г. Тверь","г. Ржев")+"д. 7", True),
     ]
     for left, right, legacy_selects in pairs:
-        previous = extract_asset_property_address(title="местонахождение имущества: "+left,
+        current = extract_asset_property_address(title="местонахождение имущества: "+left,
             description="местонахождение имущества: "+right)
-        # Existing helper rejects the explicit letter mismatch but picks one
-        # of the other three conflicting claims. This is not a DB merge.
-        assert (previous is not None) == legacy_selects
+        # Before #1652, legacy_selects recorded three wrongly selected claims
+        # (and the already rejected letter mismatch). The integrated fix
+        # must now reject all four without changing that historical evidence.
+        assert current is None, f"Historical selection: {legacy_selects}"
         assert object_address_consensus((parse(left),parse(right))) == "conflicting_address_components"
     assert object_address_consensus((parse(BASE+"д. 4"),parse(BASE+"дом 4"))) == "same_address_components"
     assert object_address_consensus((parse(BASE+"д. 4"),parse(BASE.rstrip(", ")))) == "unverified_or_ambiguous"

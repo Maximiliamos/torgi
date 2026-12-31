@@ -54,8 +54,11 @@ collapse distinct letters, premises and parcel/house types. Another synthetic
 test reproduces the existing property-address evidence helper selecting one
 of two conflicting source claims for slash vs corpus, building vs corpus, and
 the same street/number in different localities. It already refuses 12А vs 12.
-The offline consensus helper refuses all four conflicts without changing the
-production helper. Actual address
+The offline consensus helper originally refused all four conflicts without changing the
+production helper. Integration with #1652 corrects that production defect; the
+combined regression tests now require all four conflicts to be refused by both
+helpers. The preceding counts and findings describe the original frozen audit,
+not a new production repair measurement. Actual address
 examples and per-record evidence remain in the private local report.
 
 The parser intentionally withholds unlabelled numeric tokens, mixed/unknown
