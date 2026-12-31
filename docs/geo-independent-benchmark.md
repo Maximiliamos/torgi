@@ -104,3 +104,76 @@ Run the synthetic tests, not real data in Git:
 ```text
 python -m pytest tests/test_geo_independent_benchmark.py -q
 ```
+
+## Supplemental historical control (not independent accuracy)
+
+The common 60-row sample is unchanged. A separately selected operator replay
+cohort can identify historical controls without claiming the primary response
+bytes are available. Read-only selection: use the indexed operator audit log,
+at most 100 recent replay receipts, then at most 20 exact publication bindings,
+then at most 25 snapshots per projection. Run in a repeatable-read read-only
+transaction with a 12-second statement timeout. Exclude TBankrot/Fedresurs.
+
+```sql
+WITH recent AS MATERIALIZED (
+ SELECT id,entity_id,created_at,metadata_json
+ FROM audit_logs WHERE user_id='operator' AND action='verified_current_nspd_replay'
+ AND entity_type='lot' ORDER BY id DESC LIMIT 100
+), cohort AS MATERIALIZED (
+ SELECT DISTINCT ON (p.id) p.id,p.source_system,s.id AS source_id,
+ r.id AS audit_id,r.created_at,r.metadata_json->>'response_sha256' AS receipt_sha256,
+ p.cadastral_number=s.cadastral_number AS exact_source_cadastre
+ FROM recent r JOIN processed_lots p
+ ON p.id=CASE WHEN r.entity_id ~ '^[0-9]{1,9}$' THEN r.entity_id::integer END
+ JOIN source_lots s ON s.processed_lot_id=p.id
+ AND p.source_system=s.source_system AND p.external_id=s.external_id
+ WHERE p.source_system NOT IN ('tbankrot','tbankrot.ru','fedresurs','fedresurs.ru','efrsb','efrsb.ru')
+ ORDER BY p.id,r.id DESC LIMIT 20
+)
+SELECT c.*,g.id AS snapshot_id,g.geo_source,g.geo_method,g.observed_at,g.source_checked_at,
+ g.geometry_json->>'type' AS geometry_type,
+ g.metadata_json->>'verified_response_sha256' AS snapshot_receipt_sha,
+ g.metadata_json ? 'raw_response' AS raw_response_key
+FROM cohort c CROSS JOIN LATERAL (
+ SELECT id,geo_source,geo_method,observed_at,source_checked_at,geometry_json,
+ metadata_json::jsonb AS metadata_json
+ FROM lot_geo_snapshots WHERE lot_id=c.id ORDER BY observed_at DESC,id DESC LIMIT 25
+) g ORDER BY c.id,g.observed_at DESC;
+```
+
+Save as local metadata JSON array. For exact pairs with one Photon snapshot and
+one Polygon/MultiPolygon NSPD snapshot whose stored hash matches the audit
+receipt, read only those snapshot IDs (max. 40), in another read-only transaction
+with statement timeout. Select id, lot_id, geo_source, geo_method,
+Photon-only centroid_lat AS lat and centroid_lon AS lon, NSPD-only
+geometry_json AS geometry (max 512 KiB per polygon), and metadata_json
+->>'verified_response_sha256' AS receipt_sha256. Keep geometry outside Git.
+
+```text
+python scripts/describe_geo_retained_control.py control-metadata.json control-pairs.json
+```
+
+This uses the stored normalized WGS84 contour, checks the exact publication and
+receipt binding, and compares only paired retained Photon points. Interior,
+outside, boundary and unavailable are descriptive states, not correctness
+labels. It cannot establish the original raw receipt bytes, past input identity,
+or that the property did not change; it never issues an independent judgement.
+The operator originally validated raw receipt/source identity before replay,
+but the replay log and digest pointers alone cannot re-verify that evidence.
+
+In the bounded 31 Dec 2026 audit, the 20 exact GIS Torgi publications came from
+one prior replay on 20 Nov 2026 00:28:33 UTC. All 20 matched the source cadastral
+field and retained operator SHA pointers; 40 normalized snapshots (29 NSPD,
+11 Photon), 10 publications with matched polygon receipts, 11 with Photon
+history, five in the exact intersection. Two retained Photon points were inside,
+three outside the retained NSPD contour. Fifteen publications lacked a matched
+paired polygon. No original response bytes were supplied for review; no
+independent truth or absolute accuracy is claimed for any of the 20.
+
+The five paired Photon snapshots were observed on 17 Nov 2026 around
+18:00–18:07 UTC, with no independent source-check timestamp; original NSPD
+receipt checks were on 19 Nov 2026 at 03:18–18:58 UTC, replayed 20 Nov.
+These are historical address-method points against later cadastral-method
+contours, not simultaneous observations or independently established
+parcel/building/premise precision. The geometry comparison does not establish
+which publication asset was represented by the address point.

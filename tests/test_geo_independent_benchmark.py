@@ -102,3 +102,24 @@ def test_shared_sample_adapter_refuses_changed_receipt_and_keeps_redacted_identi
     metadata[0]["lot_id"]=99
     with pytest.raises(ValueError, match="changed"):
         prepare(sample,metadata,{"snapshot_at_utc":NOW})
+
+def test_retained_control_descriptive_only():
+    from bankrotai.services.geo_retained_control import describe_retained_control
+
+    sha = "a"*64
+    base = {"id":1,"source_id":2,"source_system":"torgi.gov.ru","audit_id":3,
+            "created_at":"2026-11-20T00:28:33","exact_source_cadastre":True,
+            "receipt_sha256":sha}
+    metadata = [{**base,"snapshot_id":4,"geo_source":"nspd","geometry_type":"Polygon","snapshot_receipt_sha":sha},
+                {**base,"snapshot_id":5,"geo_source":"photon","geometry_type":None,"snapshot_receipt_sha":None}]
+    poly = {"id":4,"lot_id":1,"geo_source":"nspd","receipt_sha256":sha,
+            "geometry":{"type":"Polygon","coordinates":[[[39,57],[40,57],[40,58],[39,58],[39,57]]]}}
+    point = {"id":5,"lot_id":1,"geo_source":"photon","lat":57.5,"lon":39.5}
+    report = describe_retained_control(metadata,[poly,point])
+    assert report["agreement"] == {"inside":1}
+    assert report["verified_judgements"] == report["original_provider_responses_verified"] == 0
+    assert describe_retained_control(metadata,[poly,{**point,"lat":59}])["agreement"] == {"outside":1}
+    assert describe_retained_control(metadata,[poly,{**point,"lat":57}])["agreement"] == {"boundary":1}
+    assert describe_retained_control(metadata,[{**poly,"receipt_sha256":"b"*64},point])["agreement"] == {"missing_exact_pair":1}
+    assert describe_retained_control([{**metadata[0],"exact_source_cadastre":False},metadata[1]],
+                                     [poly,point])["agreement"] == {"no_exact_source_binding":1}
