@@ -1,6 +1,7 @@
 """Read the public nspdmps.su suggestions, then look up one verified object."""
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -19,6 +20,8 @@ from bankrotai.services.geo_resilience import (
     GeoProviderUnavailable, classify_transport_exception, record_provider_failure,
     record_provider_success, require_provider,
 )
+
+logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _next = 0.0
@@ -40,6 +43,8 @@ def _get(path, params, *, retry_dns=True):
             raise GeoProviderUnavailable(provider, "circuit_open")
         time.sleep(max(0, _next - time.monotonic()))
         _next = time.monotonic() + 1.1
+    response = None
+    payload_shape = "unread"
     try:
         response = cadastral_get("https://nspdmps.su/api/" + path, params=params,
                                 timeout=(2, 6), allow_redirects=False)
@@ -51,6 +56,7 @@ def _get(path, params, *, retry_dns=True):
         if response.status_code != 200:
             raise ValueError("unexpected status")
         payload = response.json()
+        payload_shape = type(payload).__name__ if type(payload) in (list, dict, str, int, float, bool, type(None)) else "other"
         if path == "tooltips":
             if not isinstance(payload, list):
                 raise ValueError("invalid suggestions")
@@ -76,6 +82,14 @@ def _get(path, params, *, retry_dns=True):
         if reason == "rate_limited":
             record_provider_failure("nspdmps" if provider == "nspdmps_tooltips" else "nspdmps_tooltips", reason)
         record_provider_failure(provider, reason)
+        if provider == "nspdmps_tooltips" and reason == "provider_protocol":
+            # Diagnose the response contract without including URL parameters,
+            # addresses, response text, or exception text (which may echo them).
+            status = response.status_code if response is not None else None
+            status = status if isinstance(status, int) else None
+            logger.warning("NSPDMPS tooltips protocol failure: http_status=%s payload_shape=%s", status, payload_shape)
+            raise GeoProviderUnavailable(provider, reason,
+                f"{provider} unavailable: {reason}; http_status={status}; payload_shape={payload_shape}") from None
         raise GeoProviderUnavailable(provider, reason) from exc
 
 

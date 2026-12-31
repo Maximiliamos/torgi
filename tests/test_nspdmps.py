@@ -177,3 +177,23 @@ def test_exact_registry_polygon_keeps_high_confidence():
         result = nspdmps.lookup(CAD, None, None)
     assert result and result.has_boundary and result.confidence == "high"
     assert 28.33 < result.lon < 28.34 and 57.81 < result.lat < 57.82
+
+
+@pytest.mark.parametrize("status,payload,shape", [(200, {"private": "secret address"}, "dict"), (200, None, "NoneType"), (400, None, "unread")])
+def test_tooltips_protocol_diagnostic_does_not_echo_address_or_body(monkeypatch, caplog, status, payload, shape):
+    from unittest.mock import Mock
+    from requests.exceptions import HTTPError
+    monkeypatch.setattr(nspdmps, "_next", 0)
+    response = Mock(status_code=status)
+    response.json.return_value = payload
+    if status == 400:
+        response.raise_for_status.side_effect = HTTPError("secret address raw body", response=response)
+    with (patch.object(nspdmps, "require_provider"),
+          patch.object(nspdmps, "cadastral_get", return_value=response),
+          patch.object(nspdmps, "record_provider_failure") as failed):
+        with pytest.raises(nspdmps.GeoProviderUnavailable) as error:
+            nspdmps._get("tooltips", {"text": "secret address"})
+        failed.assert_called_once_with("nspdmps_tooltips", "provider_protocol")
+    assert f"http_status={status}" in caplog.text and f"payload_shape={shape}" in caplog.text
+    assert f"http_status={status}" in str(error.value) and f"payload_shape={shape}" in str(error.value)
+    assert "secret address" not in caplog.text and "secret address" not in str(error.value)
