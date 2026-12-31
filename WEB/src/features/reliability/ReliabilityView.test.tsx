@@ -240,3 +240,20 @@ it("keeps a paused source out of the action list even after a failure", () => {
   expect(sourceNeedsAttention(item)).toBe(false);
   expect(sourceNeedsAttention({...item, paused: false})).toBe(true);
 });
+
+it("shows bounded lot examples tied to an exact open quality reason", async () => {
+  const data = summary();
+  data.data_quality.publication_fields = [
+    {source: "bidexpert.ru", field: "price", reason: "Проверить цену", count: 404, open: true,
+      sample: [{source_lot_id: 17, external_id: "bidexpert.ru:17", lot_url: "https://bidexpert.ru/lots/17"}]},
+    {source: "other.ru", field: "date", reason: "Подтверждённая форма", count: 3, open: false, sample: []}
+  ];
+  vi.mocked(fetchReliabilitySummary).mockResolvedValue(data);
+  render(<ReliabilityView refreshToken={0} role="reader" />);
+  const aggregate = await screen.findByText(/Требуют проверки среди активных публикаций/);
+  fireEvent.click(aggregate);
+  fireEvent.click(screen.getByText(/bidexpert.ru · Цена · Проверить цену/));
+  expect(screen.getByText("Примеры проблемных лотов: 1 из 404 (не полный список).")).toBeInTheDocument();
+  expect(screen.getByRole("link", {name: "bidexpert.ru:17"})).toHaveAttribute("href", "https://bidexpert.ru/lots/17");
+  expect(screen.getByText("Причина отсутствия подтверждена; отдельной проверки не требуется.")).toBeInTheDocument();
+});
