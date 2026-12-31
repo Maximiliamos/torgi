@@ -34,7 +34,7 @@ def dataset_membership(session, dataset):
         raise ValueError(f"Dataset {dataset.version} is not immutable: {dataset.status}")
     if not 0 <= dataset.point_count <= MAX_POINTS or not 0 < dataset.tile_count <= 15 * MAX_POINTS:
         raise ValueError(f"Dataset {dataset.version} has unavailable or out-of-bounds tile metadata")
-    ids = set()
+    ids: set[int] = set()
     rows = session.scalars(select(MapTile.payload_json).where(
         MapTile.dataset_id == dataset.id, MapTile.z == POINT_ZOOM,
     ).execution_options(yield_per=200))

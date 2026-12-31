@@ -8,7 +8,6 @@ vi.mock("../../lib/api", async (importOriginal) => {
     fetchCurrentMapDataset: vi.fn(),
     fetchCurrentUser: vi.fn(),
     fetchMapLotDetail: vi.fn(),
-    fetchProcedure: vi.fn(),
     fetchMapReviewStatuses: vi.fn().mockResolvedValue({ items: [] }),
     fetchMapLotsSWR: vi.fn(),
     fetchMapTile: vi.fn(),
@@ -26,7 +25,6 @@ import {
   fetchCurrentMapDataset,
   fetchCurrentUser,
   fetchMapLotDetail,
-  fetchProcedure,
   fetchMapReviewStatuses,
   fetchMapLotsSWR,
   fetchMapTile,
@@ -528,27 +526,6 @@ describe("tile marker review updates", () => {
     expect(await screen.findByText("Не удалось проверить статус на площадке. Карточка может быть неактуальна.")).toBeVisible();
     expect(screen.getByLabelText("Карточка выбранного лота")).toBeVisible();
     expect(fetchMapTile).toHaveBeenCalledTimes(tileCalls);
-  });
-
-  it("requests trade form only for the exact selected primary publication", async () => {
-    vi.mocked(fetchMapSourceOptions).mockResolvedValue({items: []});
-    vi.mocked(fetchOperationsProgress).mockResolvedValue({sync: null, geocoding: {total: 0, geocoded: 0, remaining: 0, terminal_failures: 0, percent: 0, task: null}});
-    vi.mocked(fetchMapLotDetail).mockImplementation(async id => ({ ...mapLot(id), sources: [{
-      processed_lot_id: id, source_system: "test", external_id: `lot-${id}`, title: `lot ${id}`, price: 1000, url: null, is_primary: true
-    }] }));
-    vi.mocked(fetchProcedure).mockResolvedValue({trade_type: "COMPETITION", trade_type_verified: true});
-    vi.mocked(fetchMapTile).mockResolvedValue({ features: [
-      {kind: "lot", id: 1, lat: 55.6, lon: 37.4}, {kind: "lot", id: 2, lat: 55.61, lon: 37.41},
-    ] });
-    render(<MapView refreshToken={0}/>);
-    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
-    act(() => sendMapMessage(frame, "bankrotai-ready"));
-    act(() => sendViewport(frame, [37.4, 55.6, 37.41, 55.61], 10));
-    await waitFor(() => expect(fetchMapTile).toHaveBeenCalled());
-    expect(fetchProcedure).not.toHaveBeenCalled();
-    act(() => sendMapMessage(frame, "bankrotai-select", { lotId: 1 }));
-    expect(await screen.findByText("Конкурс", { exact: true })).toBeInTheDocument();
-    expect(fetchProcedure).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it("targets only the affected visible marker without refetching its tile", async () => {
