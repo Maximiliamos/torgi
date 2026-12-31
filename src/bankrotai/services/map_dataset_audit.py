@@ -21,7 +21,7 @@ from bankrotai.services.map_builder import MAX_WEB_MERCATOR_LAT, POINT_ZOOM
 from bankrotai.services.map_bundle_store import normalize_map_region_code
 from bankrotai.services.map_lifecycle import terminal_status_condition
 from bankrotai.services.map_property_eligibility import (
-    map_property_eligible, map_property_evidence_columns, map_source_join_condition,
+    map_property_rejection_reason, map_property_evidence_columns, map_source_join_condition,
 )
 
 MAX_POINTS = 250_000
@@ -71,8 +71,9 @@ def current_exclusion_reason(row):
         return "missing_current_coordinates"
     if not (isfinite(lat) and isfinite(lon) and -MAX_WEB_MERCATOR_LAT <= lat <= MAX_WEB_MERCATOR_LAT and -180 <= lon <= 180):
         return "coordinates_outside_map_bounds"
-    if not map_property_eligible(row):
-        return "property_or_geo_identity_evidence_rejected"
+    rejection = map_property_rejection_reason(row)
+    if rejection:
+        return rejection
     raw_region = row["region_code"]
     if coordinate_region_sanity_rejection_reason(lat, lon, raw_region) == "unsupported_region_code":
         return "unsupported_region_code"
