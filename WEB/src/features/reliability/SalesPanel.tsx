@@ -66,6 +66,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (section === "all" || key === "source") return true;
     if (section === "load") return !metrics.some(([metric]) => metric === key);
     if (section === "geo") return key.startsWith("geo_") || ["active", "input_missing", "address_missing", "cadastre_missing"].includes(key);
+    if (section === "prices") return ["active", "price_missing", "notice_zero", "price_unchecked"].includes(key);
     if (section === "dates") return ["active", "start_missing", "end_missing", "auction_missing", "unknown_no_clock", "offer", "date_conflict", "date_unobserved", "inverted"].includes(key);
     return ["active", "status", "run_at", "coverage", "start_missing", "end_missing", "auction_missing", "geo_missing", "price_missing", "notice_zero", "price_unchecked"].includes(key);
   });
@@ -83,6 +84,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     if (filter === "running") return row.status === "running";
     if (filter === "bad") return trouble.has(row.status) || Boolean(row.errors || row.quarantined);
     if (filter === "empty") return row.counts?.active === 0;
+    if (filter === "prices") return Boolean(row.counts && (row.counts.price_missing || row.counts.price_unchecked));
     if (filter === "dates") return Boolean(row.counts && (row.counts.start_missing || row.counts.end_missing || row.counts.auction_missing || row.counts.unknown_no_clock || row.counts.inverted || row.counts.date_conflict || row.counts.date_unobserved));
     return filter === "all" || Boolean(row.counts?.geo_missing);
   }).sort((a, b) => {
@@ -116,7 +118,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
     <div className="rel-toolbar">
       <label className="rel-search"><Search size={16}/><input aria-label="Площадка продажи" value={query} placeholder="Площадка или домен" onChange={e => setQuery(e.target.value)}/></label>
       <label className="rel-sort"><select aria-label="Фильтр продаж" value={filter} onChange={e => setFilter(e.target.value)}>
-        <option value="all">Все площадки</option><option value="dates">Проблемы с датами</option>
+        <option value="prices">Проблемы с ценами</option><option value="all">Все площадки</option><option value="dates">Проблемы с датами</option>
         <option value="geo">Нет координат</option><option value="empty">Нет продаж в срезе</option>
         <option value="full">Полный проход</option><option value="running">В работе</option>
         <option value="scan">Обход без сверки</option>
@@ -126,7 +128,7 @@ export function SalesPanel({ snapshot, sources }: { snapshot?: SalesSnapshot; so
       <span aria-live="polite">Показано {rows.length} из {snapshot.items.length}</span>
     </div>
     <div className="sales-switch" role="group" aria-label="Столбцы отчёта">
-      {[["summary","Сводка"],["load","Загрузка"],["dates","Даты"],["geo","География"],["all","Все столбцы"]].map(([id, title]) =>
+      {[["summary","Сводка"],["load","Загрузка"],["dates","Даты"],["prices","Цены"],["geo","География"],["all","Все столбцы"]].map(([id, title]) =>
         <button key={id} type="button" aria-pressed={section === id} onClick={() => {
           setSection(id);
           setSort({ key: id === "load" ? "seen" : "active", asc: false });
