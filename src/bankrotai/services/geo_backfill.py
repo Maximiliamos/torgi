@@ -34,6 +34,7 @@ from bankrotai.geo import (
     validate_geocoding_result,
 )
 from bankrotai.services.geo_wait_release import encode_operational_failure
+from bankrotai.services.geo_circuit_wait import circuit_failure_policy, defer_due_circuit_waits
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
 from bankrotai.services.geo_save_guard import (
@@ -1143,6 +1144,7 @@ def _failure_payload(value: Any) -> dict[str, Any]:
                 "valid": False,
                 "reason": value.category,
                 "operational": True,
+                "retry_at": value.retry_at,
             }],
         }
     if isinstance(value, Exception):
@@ -1194,13 +1196,13 @@ def _operational_attempt_count(error_message: str | None) -> int:
     return int((meta or {}).get("operational_attempt_count") or 0) if isinstance(meta, dict) else 0
 
 
-def _record_classified_failure(session: Any, lot_id: int, value: Any) -> str:
+def _record_classified_failure(session: Any, lot_id: int, value: Any, *, input_hash: str | None = None) -> str:
     classification = _classify_geo_failure(value)
     payload = _failure_payload(value)
     existing = session.scalar(select(GeoFailure).where(GeoFailure.lot_id == lot_id))
 
     if classification == "operational":
-        operational_attempt = _operational_attempt_count(existing.error_message if existing else None) + 1
+        previous_attempts = _operational_attempt_count(existing.error_message if existing else None)
         reason = next(
             (
                 str(item.get("reason"))
@@ -1209,9 +1211,9 @@ def _record_classified_failure(session: Any, lot_id: int, value: Any) -> str:
             ),
             "connection_error",
         )
-        delay = retry_delay_seconds(reason, operational_attempt) or 900
+        now = utc_now()
         payload["classification"] = "operational"
-        payload["meta"] = {"operational_attempt_count": operational_attempt}
+        payload["meta"], delay = circuit_failure_policy(payload, reason, previous_attempts, now, input_hash)
         message = encode_operational_failure(payload)
         if existing is None:
             existing = GeoFailure(
@@ -1219,15 +1221,15 @@ def _record_classified_failure(session: Any, lot_id: int, value: Any) -> str:
                 status="network_wait",
                 attempt_count=0,
                 error_message=message,
-                last_failed_at=utc_now(),
-                next_retry_at=utc_now() + timedelta(seconds=delay),
+                last_failed_at=now,
+                next_retry_at=now + timedelta(seconds=delay),
             )
             session.add(existing)
         else:
             existing.status = "network_wait"
             existing.error_message = message
-            existing.last_failed_at = utc_now()
-            existing.next_retry_at = utc_now() + timedelta(seconds=delay)
+            existing.last_failed_at = now
+            existing.next_retry_at = now + timedelta(seconds=delay)
             existing.resolved_at = None
         return f"operational:{reason}"[:160]
 
@@ -1308,7 +1310,7 @@ def _save_geo_item(session: Any, lot: ProcessedLot, value: Any) -> tuple[bool, s
         return True, (value.source or "unknown")
 
     lot.geo_input_hash = current_input_hash
-    _record_classified_failure(session, lot_id, value)
+    _record_classified_failure(session, lot_id, value, input_hash=current_input_hash)
     return False, _geocoding_failure_reason(value)
 
 def _geocode_pending_lots_unlocked(
@@ -1351,6 +1353,8 @@ def _geocode_pending_lots_unlocked(
             return paused_result
     batch_limit = max(1, min(limit, 1000))
     now = utc_now()
+    circuit_deferred = (defer_due_circuit_waits(session_factory, now, batch_limit)
+                        if not target_lot_ids and not re_geocode_existing else 0)
     with session_factory() as session:
         strategy_requeued = (
             _refresh_failures_for_current_strategy(session) + requeue_localities_once(session) + requeue_locality_repairs(session)
@@ -1484,6 +1488,7 @@ def _geocode_pending_lots_unlocked(
         "strategy_requeued": strategy_requeued,
         "queued": len(items),
         "network_retry_selected": len(network_items),
+        "network_circuit_deferred": circuit_deferred,
         "network_retry_geocoded": 0,
         "processed": 0,
         "geocoded": 0,
