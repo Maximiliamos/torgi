@@ -350,3 +350,35 @@ def test_exact_8925_furniture_review_can_be_excluded_without_archival(number, to
         assert exclusion_reason(replace(lot, **patch)) != "explicit_akosta_exact_movable"
     with pytest.raises(SourceSchemaError, match="identity mismatch"):
         a.parse_lot(soup(base), notice_doc, url, row, external_id=external_id.replace(f":{number}:", ":99:"))
+
+
+@pytest.mark.parametrize("title", [
+    "Массивный прямоугольный обеденный стол из натурального дерева с толстыми квадратными ножками",
+    "Большой распашной шкаф из дерева с темной текстурой и лаконичными круглыми ручками",
+    "Прикроватная тумба",
+    "Деревянный консольный столик в традиционном китайском стиле",
+    "Классический деревянный комод из массива дерева",
+])
+def test_akosta_bounded_grammar_requires_exact_native_detail(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=title, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    assert movable_receipt(**kwargs) is not None
+    assert movable_receipt(**{**kwargs, "description": title + "; участок"}) is None
+
+
+@pytest.mark.parametrize("title", [
+    "Дом с мебелью", "Мебельный комплекс", "Имущественный комплекс",
+    "Диван и дом", "Диван с земельным участком", "Диван с мягкими подлокотниками и гаражом",
+    "Диван с мягким изголовьем; другое имущество", "Столик около дома",
+    "Диван с правом аренды", "Прикроватная тумба по адресу г. Москва",
+    "Диван 50:19:0040202:587", "Классический диван с",
+    "Темно-серая тумба или низкий столик", "Мебельный шкаф встроенный",
+    "Комплект кресел", "Диван, кресло", "Диван с мягким каркасом и 2 квартиры",
+])
+def test_akosta_bounded_grammar_fails_closed_for_ambiguous_or_mixed_assets(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    assert movable_receipt(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
+        title=title, description=title, classifier="Банкротство / Прочее",
+        cadastral_number=None, address=None, category="other") is None

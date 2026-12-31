@@ -11,23 +11,48 @@ def _norm(value: str) -> str:
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
-# Observed exact individual cards of 8925-ОАОФ (lots 10, 40, 80).
-# Generic classifier Other or furniture-related words alone prove nothing.
-_MOVABLE_NAMES = frozenset(map(_norm, (
-    "Деревянный приставной столик",
-    "Компактная прикроватная тумба из светлого дерева с тремя выдвижными ящиками",
-    "Классический кожаный диван в стиле Честерфилд с характерной каретной стяжкой (капитоне) и закругленными подлокотниками",
-)))
+# Native catalogue 8925-ОАОФ (96 unique active rows) contains furniture,
+# equipment, art and ambiguous objects. Do not classify by notice or keyword.
+# A closed noun-phrase grammar only recognizes unequivocal furniture objects;
+# any other wording remains reviewable. All words below are bounded furniture
+# names, attributes, materials and parts, not arbitrary free-text suffixes.
+_HEAD_MODIFIERS = (
+    r"деревянн(?:ый|ая|ое)|классическ(?:ий|ая|ое)|кожан(?:ый|ая|ое)|"
+    r"приставной|компактная|прикроватная|журнальный|обеденный|"
+    r"массивный|прямоугольный|двуспальная|односпальная|"
+    r"большой|распашной|двухдверный|белый|открытый|"
+    r"винтажное|мягкий|угловой|современный|просторный|"
+    r"традиционная|двухъящичная|консольный|книжный"
+)
+_HEAD = r"столик|тумба|диван|стол|кровать|кресло|комод|шкаф(?:-купе|-пенал)?|стул|стеллаж"
+_MATERIAL = r"(?:светлого |натурального )?дерева|массива дерева"
+_PART_MODIFIER = (
+    r"выдвижными|толстыми|квадратными|резными|деревянными|"
+    r"мягкими|закругленными|лаконичными|круглыми|"
+    r"мягким|высоким|коричневым|светлым|"
+    r"темной|характерной|каретной"
+)
+_PART = (
+    r"ящиками|ножками|ручками|подлокотниками|"
+    r"изголовьем|каркасом|текстурой|стяжкой(?: \(капитоне\))?"
+)
+_PART_PHRASE = rf"(?:тремя )?(?:(?:{_PART_MODIFIER}) ){{0,3}}(?:{_PART})"
+_FURNITURE = re.compile(
+    rf"(?:(?:{_HEAD_MODIFIERS}) ){{0,4}}(?:{_HEAD})"
+    rf"(?: из (?:{_MATERIAL}))?"
+    r"(?: в стиле честерфилд| в традиционном китайском стиле)?"
+    rf"(?: с {_PART_PHRASE}(?: и {_PART_PHRASE}){{0,2}})?"
+)
 PROOF = "akosta_exact_movable_exclusion_v1"
 
 
 def movable_receipt(*, external_id: str, url: str, title: str, description: str,
                     classifier: str, cadastral_number: str | None, address: str | None,
                     category: str) -> dict | None:
-    """Only exact independently checked, single furniture object statements."""
+    """Only exact native single-furniture statements with bounded wording."""
     if (category != "other" or cadastral_number or address
             or _norm(classifier) != "банкротство / прочее"
-            or _norm(title) != _norm(description) or _norm(title) not in _MOVABLE_NAMES):
+            or _norm(title) != _norm(description) or not _FURNITURE.fullmatch(_norm(title))):
         return None
     try:
         parts = urlsplit(url)
