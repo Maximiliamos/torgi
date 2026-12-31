@@ -714,6 +714,22 @@ def apply_lot_status(session: Session, lot: ProcessedLot, new_status: str, sourc
     ))
     return True
 
+def _retain_geo_after_source_refresh(session, processed, previous_spatial_identity):
+    from bankrotai.services.geo_cadastral_retention import retain_verified_cadastral_point
+
+    return (
+        previous_spatial_identity == (
+            processed.cadastral_number,
+            frozenset(_processed_lot_cadastral_numbers(processed)),
+            processed.region_code,
+            processed.region_name,
+        )
+        and retain_verified_cadastral_point(
+            session, processed, previous_cadastral_number=previous_spatial_identity[0],
+        )
+    )
+
+
 def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: bool = False) -> ProcessedLot:
     from bankrotai.services.source_lot_exclusions import assert_not_excluded
 
@@ -789,6 +805,12 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
                 source=normalized.source or "import",
             ))
     else:
+        previous_spatial_identity = (
+            processed.cadastral_number,
+            frozenset(_processed_lot_cadastral_numbers(processed)),
+            processed.region_code,
+            processed.region_name,
+        )
         # A review records a user's decision, not a freeze of primary facts.
         if (processed.review_status is not None
                 and processed.source_system == normalized.source_system
@@ -807,9 +829,10 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
             if tuple(getattr(processed, name) for name in GEO_INPUT_FIELDS) != previous_inputs:
                 processed.needs_geo_check = True
                 processed.geo_input_hash = None
-                processed.current_geo_lat = processed.current_geo_lon = None
-                processed.current_geo_source = processed.current_geo_confidence = None
-                processed.current_geo_observed_at = None
+                if not _retain_geo_after_source_refresh(session, processed, previous_spatial_identity):
+                    processed.current_geo_lat = processed.current_geo_lon = None
+                    processed.current_geo_source = processed.current_geo_confidence = None
+                    processed.current_geo_observed_at = None
 
         # Обновляем существующий лот, если он еще не прошел ручную проверку
         if processed.review_status is None:
@@ -859,10 +882,8 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
                 processed.region_name,
             )
             if current_geo_input != previous_geo_input:
-                from bankrotai.services.geo_cadastral_retention import retain_verified_cadastral_point
-
-                retain_point = retain_verified_cadastral_point(
-                    session, processed, previous_cadastral_number=previous_geo_input[1],
+                retain_point = _retain_geo_after_source_refresh(
+                    session, processed, previous_spatial_identity,
                 )
                 processed.needs_geo_check = True
                 processed.geo_input_hash = None
@@ -896,7 +917,16 @@ def persist_lot(session: Session, normalized: NormalizedLot, *, isolate_source: 
     if duplicate_primary is not None:
         primary_link = _ensure_processed_source_lot(session, duplicate_primary)
         canonical_hint = session.get(CanonicalLot, primary_link.canonical_lot_id)
+    previous_region = processed.region_code
     _sync_source_lot(session, processed, normalized, canonical_hint=canonical_hint, isolate_source=isolate_source)
+    # Primary source linking can update the region even when no textual GEO input
+    # changed earlier. Keep the same fail-closed rule as batch persistence.
+    if processed.region_code != previous_region:
+        processed.needs_geo_check = True
+        processed.geo_input_hash = None
+        processed.current_geo_lat = processed.current_geo_lon = None
+        processed.current_geo_source = processed.current_geo_confidence = None
+        processed.current_geo_observed_at = None
     if (
         duplicate_primary is not None
         and duplicate_primary.is_archived

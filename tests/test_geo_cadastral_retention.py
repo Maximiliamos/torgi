@@ -140,3 +140,29 @@ def test_batch_preserves_only_verified_same_object(context, change):
     else:
         assert record.current_geo_lat is None and record.current_geo_lon is None
         assert record.current_geo_observed_at is None
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("change", ["text", "secondary_cadastre", "region_only"])
+def test_single_refresh_retains_exact_point_only_for_unchanged_spatial_identity(context, reviewed, change):
+    session, lot, record, snapshot = context
+    if reviewed:
+        record.review_status = "approved"
+    if change == "text":
+        lot.description = "Additional viewing information"
+    elif change == "secondary_cadastre":
+        lot.raw_data["cadastral_numbers"] = ["76:23:010101:1", "76:23:010101:2"]
+    else:
+        lot.raw_data["region_code"] = "50"
+    session.commit()
+    updated = persist_lot(session, lot)
+    session.commit()
+    assert updated.needs_geo_check and updated.geo_input_hash is None
+    assert updated.review_status == ("approved" if reviewed else None)
+    if change == "text":
+        assert (updated.current_geo_lat, updated.current_geo_lon) == (57.63, 39.87)
+        assert updated.current_geo_observed_at == snapshot.observed_at
+    else:
+        assert updated.current_geo_lat is None and updated.current_geo_lon is None
+        assert updated.current_geo_observed_at is None
+    assert snapshot.centroid_lat == 57.63
