@@ -1,6 +1,6 @@
 import pytest
 
-from bankrotai.services.map_property_eligibility import map_property_eligible
+from bankrotai.services.map_property_eligibility import map_property_eligible, map_property_rejection_reason
 
 
 @pytest.mark.parametrize("values", [
@@ -63,3 +63,17 @@ def test_fedresurs_shares_and_heritage_are_excluded_like_other_sources(title):
 @pytest.mark.parametrize("title", ["Право аренды земельного участка", "Доля в праве аренды помещения", "Аренда здания — объект культурного наследия"])
 def test_fedresurs_still_excludes_lease_transactions(title):
     assert not map_property_eligible({"identity_source_system": "fedresurs.ru", "category": "land", "title": title})
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"source_sale_eligible": False, "source_geo_identity_available": False}, "source_sale_flag_false"),
+    ({"source_geo_identity_available": False}, "geo_identity_unavailable"),
+    ({"identity_source_system": "bidexpert.ru", "title": "Право аренды земельного участка"}, "bidexpert_lease_offer"),
+    ({"official_transaction": "RENT"}, "sale_filter_rejected"),
+    ({"category": "car", "title": "Volkswagen"}, "not_property_filter"),
+    ({"official_transaction": "SALE"}, None),
+])
+def test_map_rejection_diagnostics_share_existing_gate(changes, reason):
+    row = {"category": "land", "title": "Земельный участок", **changes}
+    assert map_property_rejection_reason(row) == reason
+    assert map_property_eligible(row) == (reason is None)
