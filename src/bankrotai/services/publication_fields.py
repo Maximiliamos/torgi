@@ -108,13 +108,24 @@ def gaps(session):
         or_(S.auction_at.is_(None), (S.start_price.is_(None) | (S.start_price <= 0))
             & (S.current_price.is_(None) | (S.current_price <= 0))))
     inspect_dates = []
+    access_dates = []
     for row in session.execute(query.execution_options(yield_per=200)):
         for field, reason in reasons(row, row._mapping):
-            if field == "date" and reason in {"review", "identity"}:
+            if field == "date" and reason == "access" and row.source_system in {"nistp.ru", "m-ets.ru"}:
+                access_dates.append(row.id)
+            elif field == "date" and reason in {"review", "identity"}:
                 inspect_dates.append(row.id)
             else:
                 yield row, field, reason
     from bankrotai.services.source_auction_facts import auction_timing_kind, source_auction_date
+    from bankrotai.services.retained_period_only import retained_period_only
+    for offset in range(0, len(access_dates), 250):
+        for item in session.scalars(select(S).where(S.id.in_(access_dates[offset:offset+250]))):
+            if item.auction_at is not None or not item.is_active or item.is_archived:
+                continue
+            raw = item.raw_data or {}
+            reason = "schedule" if retained_period_only(item, raw, receipt_for(item, raw)) else "access"
+            yield item, "date", reason
     for offset in range(0, len(inspect_dates), 250):
         for item in session.scalars(select(S).where(S.id.in_(inspect_dates[offset:offset+250]))):
             if item.auction_at is not None or not item.is_active or item.is_archived:
