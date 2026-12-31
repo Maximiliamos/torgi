@@ -71,6 +71,10 @@ export type ReliabilitySourcesResponse = {
   items: ReliabilitySource[];
 };
 
+export type PublicationFieldItem = {source_lot_id: number; external_id: string; lot_url: string | null};
+export type PublicationFieldGroup = {source: string; field: string; reason: string; reason_code?: string; count: number; open: boolean;
+  sample?: PublicationFieldItem[]; page_items?: PublicationFieldItem[]; page_items_complete?: boolean};
+
 export type ReliabilitySummary = {
   schema_version: number;
   refresh_state?: "fresh" | "refreshing" | "error";
@@ -126,7 +130,8 @@ export type ReliabilitySummary = {
     runner_diagnostic?: { checked_at?: string | null; status?: string };
   };
   data_quality: {
-    publication_fields?: Array<{source: string; field: string; reason: string; reason_code?: string; count: number; open: boolean; sample?: Array<{source_lot_id: number; external_id: string; lot_url: string | null}>}>;
+    publication_fields_snapshot_at?: string;
+    publication_fields?: PublicationFieldGroup[];
     population: number;
     current_population?: number;
     missing_address: number;

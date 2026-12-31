@@ -655,8 +655,8 @@ def reliability_sources(session: Session) -> dict[str, Any]:
 def _current_quality(session: Session) -> dict[str, Any]:
     from bankrotai.services.data_quality_kpi import current_data_quality_kpi
 
-    from bankrotai.services.publication_fields import field_quality
-    return {**current_data_quality_kpi(session), "publication_fields": field_quality(session)}
+    from bankrotai.services.publication_fields import field_quality_with_pages
+    return {**current_data_quality_kpi(session), **field_quality_with_pages(session)}
 
 
 def _reliability_summary_uncached(session: Session) -> dict[str, Any]:

@@ -1,5 +1,8 @@
 """Field-level audit of active publications, independent of successful HTTP requests."""
 import re
+import json
+from datetime import datetime, timezone
+from typing import Any
 from collections import Counter, defaultdict
 from urllib.parse import parse_qsl, urlsplit
 from sqlalchemy import case, or_, select
@@ -113,7 +116,7 @@ FIELD_SAMPLE_LIMIT = 10
 
 
 def _sample_url(value):
-    if not isinstance(value, str):
+    if not isinstance(value, str) or len(value) > 2048:
         return None
     try:
         parsed = urlsplit(value)
@@ -127,18 +130,56 @@ def _sample_url(value):
     return value
 
 
-def field_quality(session):
-    """One existing snapshot pass: exact counts plus bounded read-only examples."""
+# Additional page payload is globally bounded. The full audit counts never stop
+# when the diagnostic identity list reaches its limits.
+FIELD_PAGE_MAX_ROWS = 5_000
+FIELD_PAGE_MAX_BYTES = 400_000
+
+
+def _field_quality(session, collect_pages):
+    """One existing audit pass; pages and counts travel in the same cached snapshot."""
+    snapshot_at = datetime.now(timezone.utc).isoformat()
     counts: dict[str, Counter] = defaultdict(Counter)
     samples: dict[tuple[str, str, str], list] = defaultdict(list)
+    pages: dict[tuple[str, str, str], list] = defaultdict(list)
+    stored = size = 0
     for row, field, reason in gaps(session):
         counts[row.source_system][field, reason] += 1
         if reason not in RESOLVED:
-            items = samples[row.source_system, field, reason]
-            if len(items) < FIELD_SAMPLE_LIMIT:
-                items.append({"source_lot_id": row.id, "external_id": row.external_id,
-                              "lot_url": _sample_url(row.lot_url)})
-    return [{"source": source, "field": field, "reason": LABELS[key], "reason_code": key,
-             "count": n, "open": key not in RESOLVED,
-             "sample": samples.get((source, field, key), [])}
-            for source, counter in sorted(counts.items()) for (field, key), n in counter.most_common()]
+            key = row.source_system, field, reason
+            if not isinstance(row.external_id, str) or len(row.external_id) > 512:
+                continue
+            items = samples[key]
+            if len(items) < FIELD_SAMPLE_LIMIT or collect_pages and stored < FIELD_PAGE_MAX_ROWS:
+                item = {"source_lot_id": row.id, "external_id": row.external_id,
+                        "lot_url": _sample_url(row.lot_url)}
+                if len(items) < FIELD_SAMPLE_LIMIT:
+                    items.append(item)
+                if collect_pages and stored < FIELD_PAGE_MAX_ROWS:
+                    row_size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+                    if size + row_size <= FIELD_PAGE_MAX_BYTES:
+                        pages[key].append(item)
+                        stored += 1
+                        size += row_size
+    result = []
+    for source, counter in sorted(counts.items()):
+        for (field, reason), n in counter.most_common():
+            key = source, field, reason
+            record = {"source": source, "field": field, "reason": LABELS[reason], "reason_code": reason,
+                      "count": n, "open": reason not in RESOLVED, "sample": samples.get(key, [])}
+            if collect_pages and record["open"]:
+                rows = sorted(pages.get(key, []), key=lambda item: item["source_lot_id"])
+                record.update({"page_items": rows, "page_items_complete": len(rows) == n})
+            result.append(record)
+    payload: dict[str, Any] = {"publication_fields": result}
+    if collect_pages:
+        payload["publication_fields_snapshot_at"] = snapshot_at
+    return payload
+
+
+def field_quality(session):
+    return _field_quality(session, False)["publication_fields"]
+
+
+def field_quality_with_pages(session):
+    return _field_quality(session, True)
