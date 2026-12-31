@@ -14,6 +14,7 @@ import { moscowTimestamp, relativeTimestamp, timestampEpoch } from "./format";
 import { sourceProblemMessage } from "./sourceMessages";
 import "./reliability.css";
 import { SalesPanel } from "./SalesPanel";
+import { TradeFormQuality } from "./TradeFormQuality";
 import type { SalesSnapshot } from "./api";
 
 const ru = new Intl.NumberFormat("ru-RU");
@@ -426,6 +427,7 @@ function DataQualityPanel({ model }: { model: ReliabilityModel }) {
   return <section className="rel-card" id="rel-quality">
           <h2><Database size={19} />Полнота и качество данных</h2>
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
+          <TradeFormQuality snapshot={quality?.trade_forms} />
           {quality?.publication_fields && <details>
             <summary>Требуют проверки среди активных публикаций без двух приостановленных источников · цена {n(quality.publication_fields.filter(r => r.open && r.field === "price").reduce((a,r) => a+r.count,0))} · дата торгов {n(quality.publication_fields.filter(r => r.open && r.field === "date").reduce((a,r) => a+r.count,0))}</summary>
             <div>{quality.publication_fields.map(r => <details key={r.source+r.field+(r.reason_code ?? r.reason)}>

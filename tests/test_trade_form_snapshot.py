@@ -20,7 +20,7 @@ def test_cold_summary_never_scans_or_claims_zero(monkeypatch):
     forms = got["data_quality"]["trade_forms"]
     assert forms["status"] == "not_checked" and forms["quality_status"] == "unknown"
     assert forms["totals"] is None and forms["by_source"] is None and forms["as_of"] is None
-    assert got["system"]["status"] == "degraded"
+    assert got["system"]["status"] == "ok"
     assert source["system"]["status"] == "ok" and got["data_quality"]["prior"] == 1
 
 
@@ -43,7 +43,7 @@ def test_checked_snapshot_is_rate_limited_and_stale_on_failure(monkeypatch):
     assert snap["status"] == "checked" and snap["quality_status"] == "review_required"
     assert snap["totals"]["review_required"] == 1
     assert snap["review_state"] == "unverified_count_not_durable_jobs"
-    assert service.with_trade_form_snapshot({"system": {"status": "ok"}})["system"]["status"] == "degraded"
+    assert service.with_trade_form_snapshot({"system": {"status": "ok"}})["system"]["status"] == "ok"
     snap["totals"]["review_required"] = 0
     assert service.trade_form_snapshot()["totals"]["review_required"] == 1
     now[0] += 899

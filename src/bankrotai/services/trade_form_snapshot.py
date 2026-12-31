@@ -107,14 +107,4 @@ def refresh_trade_form_snapshot_if_due(factory) -> None:
 
 def with_trade_form_snapshot(summary: dict) -> dict:
     """Attach cached counts outside the shared summary cache, without DB work."""
-    forms = trade_form_snapshot()
-    result = {**summary, "data_quality": {**summary.get("data_quality", {}), "trade_forms": forms}}
-    system = summary.get("system")
-    if isinstance(system, dict) and forms["quality_status"] != "verified":
-        reason = ("Требуют проверки формы торгов" if forms["quality_status"] == "review_required"
-                  else "Формы торгов не проверены свежим аудитом")
-        result["system"] = {
-            **system, "status": "degraded" if system.get("status") == "ok" else system.get("status"),
-            "reasons": list(dict.fromkeys([*system.get("reasons", []), reason]))[:8],
-        }
-    return result
+    return {**summary, "data_quality": {**summary.get("data_quality", {}), "trade_forms": trade_form_snapshot()}}
