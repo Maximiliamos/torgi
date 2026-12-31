@@ -104,17 +104,74 @@ _STANDALONE_OBJECT = re.compile(
     r"|журнальный столик с насыщенным красно-коричневым оттенком дерева"
 )
 
+
+# A-KOSTA itself shortens native title to 120 characters. A matching prefix
+# is necessary but not sufficient: the full, non-truncated subject must be a
+# bounded standalone asset phrase. Unrecognized suffixes and bundles stay
+# in review, including ones introduced beyond character 120.
+_TRUNCATED_OBJECT = re.compile(
+    r"темно-коричневое кожаное кресло в классическом английском стиле \(капитоне / chesterfield\)"
+    r" с утяжкой пуговицами на спинке и мягким сиденьем \(2 штуки\)"
+    r"|большой четырехстворчатый книжный шкаф \(библиотека\) в классическом стиле,"
+    r" внешне похожий на изделия итальянских производителей премиум-класса"
+    r"|письменный стол с деревянной отделкой, двумя боковыми ящиками слева и тумбой"
+    r" с двумя выдвижными ящиками справа под столешницей"
+    r"|классический деревянный приставной столик или тумба из махагони \(красного дерева\)"
+    r" в стиле людовика xvi с нижней полкой, выдвижным ящиком и латунной фурнитурой"
+    r"|антикварный двухстворчатый книжный шкаф \(витрина\) из массивного дерева"
+    r" с остекленными дверцами и характерным архитектурным декором \(резными пилястрами и карнизом\),"
+    r" выполненный в историческом стиле \(конец xix века\)"
+    r"|классическое кожаное кресло с глубокой утяжкой \(капитоне\) на спинке и декоративными"
+    r" мебельными гвоздиками по контуру подлокотников"
+    r"|современный просторный мягкий угловой диван с обивкой из бархатистой ткани"
+    r" серо-бежевого \(тауп\) цвета и с двумя декоративными подушками с узором пейсли"
+    r"|двухъящичная тумба или прикроватный столик из коллекции [a-z]{2,24} [a-z]{2,24}"
+    r" от [a-z]{2,24} [a-z]{2,24} из массива вишни в традиционном стиле"
+    r" с изящными резными ножками и классической фурнитурой"
+    r"|двуспальная кровать с высоким мягким изголовьем оформлена вертикальными декоративными"
+    r" строчками и оснащена ортопедическим основанием с ламелями"
+    r"|книжный стеллаж серии [a-z]{2,24} [a-z]{2,24}, созданный архитектором"
+    r" [а-я]{2,24} [а-я]{2,24} \([a-z]{2,24} [a-z]{2,24}\) и [а-я]{2,24} [а-я]{2,24}"
+    r" \([a-z]{2,24} [a-z]{2,24}\) для итальянской фабрики [a-z]{2,24} \d{4}"
+    r"|низкая тумба или стеллаж из серии [a-z]{2,24} [a-z]{2,24}, созданная итальянской фабрикой"
+    r" [a-z]{2,24} \d{4} по проекту дизайнеров [а-я]{2,24} и [а-я]{2,24} [а-я]{2,24}"
+    r"|резная деревянная антропоморфная статуэтка в этническом или примитивном стиле,"
+    r" похожая на традиционные племенные фигурки \(например, статуэтки типа хампатонг с борнео"
+    r" или другие образцы островного искусства индонезии и африки\)"
+    r"|традиционная балийская картина в стиле школы камасан, изображающая эпическую батальную сцену"
+    r" \(вероятно, из «махабхараты» или «рамаяны»\)"
+)
+_PROPERTY_CONFLICT = re.compile(r"\b(?:земельн\w*|недвижим\w*|здани\w*|помещени\w*|квартир\w*|кадастров\w*|адрес\w*)\b")
+_SPECIALIZED_CLASSIFIER = "банкротство / материальные активы / средства транспортные / специализированная техника"
+_SPECIALIZED_OBJECT = re.compile(r"фронтальный погрузчик [a-z]{2,30} [a-z0-9]{2,16}")
+
 PROOF = "akosta_exact_movable_exclusion_v1"
 
 
 def movable_receipt(*, external_id: str, url: str, title: str, description: str,
                     classifier: str, cadastral_number: str | None, address: str | None,
                     category: str) -> dict | None:
-    """Only exact native single-furniture statements with bounded wording."""
-    if (category != "other" or cadastral_number or address
-            or _norm(classifier) != "банкротство / прочее"
-            or _norm(title) != _norm(description)
-            or not (_FURNITURE.fullmatch(_norm(title)) or _STANDALONE_OBJECT.fullmatch(_norm(title)))):
+    """Prove only complete, bounded native movable-object subjects."""
+    if category not in {"other", "vehicle"} or cadastral_number or address:
+        return None
+    normal_title = _norm(title)
+    normal_description = _norm(description)
+    normal_classifier = _norm(classifier)
+    version = 1
+    if category == "other" and normal_classifier == "банкротство / прочее":
+        if normal_title == normal_description:
+            if not (_FURNITURE.fullmatch(normal_title) or _STANDALONE_OBJECT.fullmatch(normal_title)):
+                return None
+        else:
+            if (len(description) <= 120 or title != description[:120].strip()
+                    or not _TRUNCATED_OBJECT.fullmatch(normal_description)
+                    or _PROPERTY_CONFLICT.search(normal_description)):
+                return None
+            version = 2
+    elif (category == "vehicle" and normal_classifier == _SPECIALIZED_CLASSIFIER and normal_title == normal_description
+            and _SPECIALIZED_OBJECT.fullmatch(normal_title)):
+        version = 2
+    else:
         return None
     try:
         parts = urlsplit(url)
@@ -128,8 +185,10 @@ def movable_receipt(*, external_id: str, url: str, title: str, description: str,
     ident = re.fullmatch(r"akosta\.info:([0-9]+-[А-ЯЁ]{3,5}):([1-9][0-9]*):([0-9A-Fa-f]+)", external_id)
     if not ident or ident[3] != args["parm"][0]:
         return None
-    payload = {"version": 1, "external_id": external_id, "source_url": url,
-               "title": _norm(title), "classifier": _norm(classifier)}
+    payload = {"version": version, "external_id": external_id, "source_url": url,
+               "title": normal_title, "classifier": normal_classifier}
+    if version == 2:
+        payload["description_sha256"] = hashlib.sha256(normal_description.encode("utf-8")).hexdigest()
     return {**payload, "sha256": hashlib.sha256(json.dumps(payload, sort_keys=True,
             ensure_ascii=False).encode("utf-8")).hexdigest()}
 
