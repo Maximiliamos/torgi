@@ -14,6 +14,7 @@ import { moscowTimestamp, relativeTimestamp, timestampEpoch } from "./format";
 import { sourceProblemMessage } from "./sourceMessages";
 import "./reliability.css";
 import { SalesPanel } from "./SalesPanel";
+import { PublicationFieldPages } from "./PublicationFieldPages";
 import type { SalesSnapshot } from "./api";
 
 const ru = new Intl.NumberFormat("ru-RU");
@@ -430,9 +431,7 @@ function DataQualityPanel({ model }: { model: ReliabilityModel }) {
             <summary>Требуют проверки среди активных публикаций без двух приостановленных источников · цена {n(quality.publication_fields.filter(r => r.open && r.field === "price").reduce((a,r) => a+r.count,0))} · дата торгов {n(quality.publication_fields.filter(r => r.open && r.field === "date").reduce((a,r) => a+r.count,0))}</summary>
             <div>{quality.publication_fields.map(r => <details key={r.source+r.field+(r.reason_code ?? r.reason)}>
               <summary><Dot tone={r.open ? "warn" : "neutral"} />{r.source} · {r.field === "price" ? "Цена" : "Дата"} · {r.reason} <b>{n(r.count)}</b></summary>
-              {r.open && r.sample?.length ? <><p>Примеры проблемных лотов: {n(r.sample.length)} из {n(r.count)} (не полный список).</p><ul>{r.sample.map(item => <li key={item.source_lot_id}>
-                {item.lot_url && /^https?:\/\//i.test(item.lot_url) ? <a href={item.lot_url} target="_blank" rel="noreferrer">{item.external_id}</a> : item.external_id}
-              </li>)}</ul></> : <p>{r.open ? "Примеры ещё не доступны в сохранённом снимке." : "Причина отсутствия подтверждена; отдельной проверки не требуется."}</p>}
+              <PublicationFieldPages group={r} snapshotAt={quality.publication_fields_snapshot_at} />
             </details>)}</div>
           </details>}
           {fields ? <>
