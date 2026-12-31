@@ -22,3 +22,11 @@ It returns independently numbered candidates with prices, clocks, status and a h
 No production writes, no crawl, no deployment.
 
 `match_legacy_candidate` is a pure review proposal gate: requires historical source + exact URL + verified trade/number and complete historical section count, the same explicitly verified unique cadastral identifier and category in exactly one independently numbered current candidate, and no collision in the caller's complete exact-ID set. It rejects incomplete inventory, duplicate or conflicting identity, and shared cadastral numbers. Even positive results remain `alias_verified=false`; no stored evidence is implicitly trusted or changed.
+
+## Exact read-only production cohort, 17:33 MSK
+
+SQL REPEATABLE READ READ ONLY, exact source-to-projection match, 15-second statement timeout, no provider requests. All 150 SistemaTorg and 32 AukcionCenter price-review IDs were present, active, with missing price on at least one side (none had both sides priced). None had the raw trade ID, numbered lot, required identity flags, complete historical count or a cadastral proof. Stored source/projection cadastral values agree for 136 SistemaTorg and 21 AukcionCenter rows, but agreement is not independent evidence. **Safely matchable legacy rows using currently retained independent evidence: 0/150 and 0/32.**
+
+Existing legacy zero-date inventory independently found 127 SistemaTorg and 33 AukcionCenter rows with zero source clocks; retained native identity 0 for each. 125 SistemaTorg old procedures have 144 scoped sibling rows (2 exact active primary), 14 AuctionCenter procedures have 44 scoped siblings (0 exact active primary). No same-procedure sibling is an alias or proof of closure. This date-inventory scope is not identical to the CSV price-review scope.
+
+Next acceptance checkpoint: obtain exact individual source cards and independent historical asset/identity receipts or official documents; run candidate-only matching then recheck the full exact-ID inventory and collision constraints immediately before any proposed reconciliation. Keep blocked rows open, no unproven archival or false green.
