@@ -180,7 +180,7 @@ def test_exact_registry_polygon_keeps_high_confidence():
 
 
 @pytest.mark.parametrize("status,payload,shape", [(200, {"private": "secret address"}, "dict"), (200, None, "NoneType"), (400, None, "unread")])
-def test_tooltips_protocol_diagnostic_does_not_echo_address_or_body(monkeypatch, caplog, status, payload, shape):
+def test_tooltips_protocol_diagnostic_does_not_echo_address_or_body(monkeypatch, status, payload, shape):
     from unittest.mock import Mock
     from requests.exceptions import HTTPError
     monkeypatch.setattr(nspdmps, "_next", 0)
@@ -190,10 +190,13 @@ def test_tooltips_protocol_diagnostic_does_not_echo_address_or_body(monkeypatch,
         response.raise_for_status.side_effect = HTTPError("secret address raw body", response=response)
     with (patch.object(nspdmps, "require_provider"),
           patch.object(nspdmps, "cadastral_get", return_value=response),
-          patch.object(nspdmps, "record_provider_failure") as failed):
+          patch.object(nspdmps, "record_provider_failure") as failed,
+          patch.object(nspdmps.logger, "warning") as warning):
         with pytest.raises(nspdmps.GeoProviderUnavailable) as error:
             nspdmps._get("tooltips", {"text": "secret address"})
         failed.assert_called_once_with("nspdmps_tooltips", "provider_protocol")
-    assert f"http_status={status}" in caplog.text and f"payload_shape={shape}" in caplog.text
+    warning.assert_called_once_with("NSPDMPS tooltips protocol failure: http_status=%s payload_shape=%s", status, shape)
+    log_text = warning.call_args.args[0] % warning.call_args.args[1:]
+    assert f"http_status={status}" in log_text and f"payload_shape={shape}" in log_text
     assert f"http_status={status}" in str(error.value) and f"payload_shape={shape}" in str(error.value)
-    assert "secret address" not in caplog.text and "secret address" not in str(error.value)
+    assert "secret address" not in log_text and "secret address" not in str(error.value)
