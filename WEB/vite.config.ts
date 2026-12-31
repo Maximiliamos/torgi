@@ -23,11 +23,12 @@ export default defineConfig({
         if (!headers.includes("frame-src https://api-maps.yandex.ru " + origin + ";")) this.error("Missing scoped frame CSP");
         writeFileSync(headersPath, headers, "utf8");
       }
+      const buildFrame = process.env.VITE_YANDEX_ISOLATED_FRAME_BUILD === "1";
       const key = process.env.VITE_YANDEX_MAPS_API_KEY?.trim();
-      if (!key) {
-        if (process.env.VITE_YANDEX_ISOLATED_FRAME_ENABLED === "1") this.error("Yandex JS API key required for isolated map frame");
-        return;
-      }
+      if ((enabled || buildFrame) && !key) this.error("Yandex JS API key required for isolated map frame");
+      // The regular WEB deployment must not generate or publish the dedicated
+      // third-party runtime. Build it separately, explicitly, from the same SHA.
+      if (!buildFrame || !key) return;
       const html = buildMapFrameHtml(MAP_CHANNEL, yandexMapsApiUrl(key), MAP_PARENT_ORIGIN);
       const inline = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
       if (!inline) this.error("Missing isolated map runtime");

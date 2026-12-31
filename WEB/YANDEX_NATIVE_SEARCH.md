@@ -38,15 +38,27 @@ or script isolation (and changing the parent header alone did not help).
    existing restrictions. Allow approximately 15 minutes for the change.
 3. Using the existing secure build environment with
    `VITE_YANDEX_MAPS_API_KEY` populated, build the WEB at the same commit
-   that will be deployed to the app. The build emits
+   that will be deployed to the app, with the explicit one-time build flag
+   `VITE_YANDEX_ISOLATED_FRAME_BUILD=1`. The ordinary WEB build does not
+   generate this separate artifact, even when the map feature is enabled.
+   The dedicated build emits
    `WEB/isolated-map-frame-dist/map-frame.html` and `_headers` separately
    from the usual `WEB/dist`. Publish **only** this standalone directory
    to the dedicated Pages site. Do not copy or publish this directory to
    the privileged application's Caddy/Pages root. Verify HTTP 200,
    HTTPS-only, CSP frame-ancestors restricted to app, no redirects,
    `Referrer-Policy: origin`, no session cookies and no API at that
-   origin. No change is made to global app headers except permission
-   to frame the exact designated map host.
+   origin. The app sends map markers, review presentation state and a
+   requested address to its frame; this is why the configured host must
+   be independently verified as project-owned, not a third-party or
+   shared frame host. No provider results are stored or persisted by the
+   app. No change is made to global app headers except permission to frame
+   the exact designated map host. Cloudflare Pages uses the generated
+   `dist/_headers` after opt-in; REG.RU Caddy serves static dist without
+   interpreting `_headers` and its current config has no CSP or frame-src
+   header. Verify the actual production response on both ingress paths
+   before enabling; if CSP changes in Caddy, add only the verified origin
+   to frame-src, never relax the global Referrer-Policy.
 4. Set GitHub repository variable `YANDEX_MAP_FRAME_ORIGIN` to the verified
    exact HTTPS origin (no path, credentials, query, port or wildcard), and
    `YANDEX_ISOLATED_FRAME_ENABLED` to exactly `1`, then deploy the WEB normally. All other values retain
