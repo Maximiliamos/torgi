@@ -17,3 +17,19 @@ def interleave_reviews(ordinary: list[int], priority: list[tuple[datetime, int, 
         for _ in range(min(3, len(regular))):
             result.append(regular.popleft())
     return result
+
+def interleave_form_reviews(ordinary: list[int], forms: list[tuple[datetime, int]]) -> list[int]:
+    """Promote at most six form-only reviews, after the existing eight-card lanes."""
+    selected = [entry[1] for entry in sorted(forms)[:6]]
+    if not selected:
+        return ordinary
+    selected_ids = set(selected)
+    regular = [row_id for row_id in ordinary if row_id not in selected_ids]
+    output: list[int] = []
+    pending = deque(selected)
+    for row_id in regular:
+        output.append(row_id)
+        if len(output) % 9 == 8 and pending:
+            output.append(pending.popleft())
+    output.extend(pending)
+    return output

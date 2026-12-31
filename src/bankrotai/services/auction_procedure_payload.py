@@ -3,7 +3,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import ProcessedLot, SourceLot
-from bankrotai.services.source_auction_facts import source_auction_date, unverified_auction_fields
+from bankrotai.services.source_auction_facts import source_auction_date, source_price_checked_at, unverified_auction_fields
+from bankrotai.services.trade_form import trade_form_payload
+
+
+def _procedure_price(source, field):
+    value = getattr(source, field)
+    raw = source.raw_data if isinstance(source.raw_data, dict) else {}
+    proofs = raw.get("verified_source_fields")
+    proof = proofs.get(field) if isinstance(proofs, dict) else None
+    checked = (
+        source_price_checked_at(source, field, value)
+        if isinstance(proof, dict) and proof.get("source_system") == source.source_system
+        and proof.get("external_id") == source.external_id else None
+    )
+    return {field: float(value) if value is not None else None, f"{field}_checked_at": checked}
 
 
 def build_lot_procedure(session: Session, lot_id: int) -> dict | None:
@@ -35,6 +49,9 @@ def build_lot_procedure(session: Session, lot_id: int) -> dict | None:
             float(source_lot.auction_step_amount) if source_lot.auction_step_amount is not None else None
         ),
         "auction_type": source_lot.auction_type,
+        **trade_form_payload(source_lot),
+        **_procedure_price(source_lot, "start_price"),
+        **_procedure_price(source_lot, "current_price"),
         "public_offer_schedule": source_lot.public_offer_schedule,
         "next_interval_price": (
             float(source_lot.next_interval_price) if source_lot.next_interval_price is not None else None
