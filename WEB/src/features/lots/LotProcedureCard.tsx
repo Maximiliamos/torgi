@@ -28,11 +28,25 @@ export function formatProcedureDate(value: unknown): string | null {
   return Number.isFinite(time.getTime()) ? `${new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "medium", timeStyle: "short" }).format(time)} МСК` : null;
 }
 
+export function TradeFormEvidence({ procedure, loading, unavailable }: { procedure: Procedure | null; loading?: boolean; unavailable?: boolean }) {
+  const p = procedure || {};
+  const verifiedLabel = p.trade_type_verified === true && typeof p.trade_type === "string" && Object.prototype.hasOwnProperty.call(labels, p.trade_type) ? labels[p.trade_type] : undefined;
+  const original = textValue(p.trade_type_original) || textValue(p.auction_type);
+  return <div className="tradeFormEvidence">
+    {loading ? <p role="status">Загрузка сведений о процедуре…</p> : <>
+      <p><strong>{verifiedLabel || "Форма торгов требует проверки"}</strong></p>
+      {unavailable && <p role="status">Сведения о процедуре недоступны.</p>}
+      {p.trade_type_source === "conflicting_native_forms" && <p role="status">Площадка указала противоречивые формы торгов. Требуется проверка.</p>}
+      {original && <p>Форма по данным площадки: {original}</p>}
+      {verifiedLabel && formatProcedureDate(p.trade_type_checked_at) && <p>Форма проверена: {formatProcedureDate(p.trade_type_checked_at)}</p>}
+    </>}
+  </div>;
+}
+
 export function LotProcedureCard({ procedure, loading = false, unavailable = false, startPrice, currentPrice }:
   { procedure: Procedure | null; loading?: boolean; unavailable?: boolean; startPrice?: number | null; currentPrice?: number | null }) {
   const p = procedure || {};
   const verifiedLabel = p.trade_type_verified === true && typeof p.trade_type === "string" && Object.prototype.hasOwnProperty.call(labels, p.trade_type) ? labels[p.trade_type] : undefined;
-  const original = textValue(p.trade_type_original) || textValue(p.auction_type);
   const unverified = Array.isArray(p.unverified_auction_fields) ? p.unverified_auction_fields : [];
   const date = (field: string) => unverified.includes(field) ? "Требует проверки на площадке" : formatProcedureDate(p[field]) || "Не указана";
   const periods = Array.isArray(p.public_offer_schedule) ? p.public_offer_schedule : [];
@@ -45,13 +59,7 @@ export function LotProcedureCard({ procedure, loading = false, unavailable = fal
   };
   return <section className="detailSection" aria-label="Процедура торгов">
     <h3>Процедура торгов</h3>
-    {loading ? <p role="status">Загрузка сведений о процедуре…</p> : <>
-      <p><strong>{verifiedLabel || "Форма торгов требует проверки"}</strong></p>
-      {unavailable && <p role="status">Сведения о процедуре недоступны.</p>}
-      {p.trade_type_source === "conflicting_native_forms" && <p role="status">Площадка указала противоречивые формы торгов. Требуется проверка.</p>}
-      {original && <p>Форма по данным площадки: {original}</p>}
-      {verifiedLabel && formatProcedureDate(p.trade_type_checked_at) && <p>Форма проверена: {formatProcedureDate(p.trade_type_checked_at)}</p>}
-    </>}
+    <TradeFormEvidence procedure={procedure} loading={loading} unavailable={unavailable} />
     <dl>
       {startPrice !== undefined && <div><dt>Начальная цена</dt><dd>{fmtMoney(startPrice)}{priceEvidence("start_price", startPrice)}</dd></div>}
       {currentPrice !== undefined && <div><dt>Текущая цена</dt><dd>{fmtMoney(currentPrice)}{priceEvidence("current_price", currentPrice)}</dd></div>}
