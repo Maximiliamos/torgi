@@ -3,6 +3,7 @@ from __future__ import annotations
 """Fabrikant-specific, fail-closed public HTML contract helpers."""
 
 from bankrotai.connectors.etp_sources.pagination import page_evidence
+from bankrotai.connectors.etp_sources.fabrikant_offer_schedule import native_offer_schedule
 from dataclasses import dataclass
 from datetime import datetime
 import asyncio
@@ -610,7 +611,12 @@ def parse_detail_lot(
     fields = parse_detail_fields(html)
     if not fields.title:
         raise FabrikantContractError("individual detail title is not proven")
-    text = _clean(_soup(html).get_text(" ", strip=True))
+    soup = _soup(html)
+    text = _clean(soup.get_text(" ", strip=True))
+    schedule = native_offer_schedule(
+        soup, starts_at=fields.application_start_at, ends_at=fields.application_deadline,
+        procedure_id=identity[0], lot_id=identity[1],
+    ) if fields.auction_type == "Публичное предложение" else None
     return NormalizedLot(
         external_id=external_id or expected_id,
         source="fabrikant",
@@ -640,6 +646,7 @@ def parse_detail_lot(
             "detail_start_price_verified": fields.start_price is not None,
             "detail_current_price_verified": fields.current_price is not None,
             "detail_status_verified": fields.auction_status != "unknown",
+            "fabrikant_native_stage_schedule_verified": schedule is not None,
         },
         platform_name=profile.platform_name,
         platform_code=profile.platform_code,
@@ -648,6 +655,7 @@ def parse_detail_lot(
         auction_timezone="Europe/Moscow" if any((fields.application_start_at, fields.application_deadline, fields.auction_at)) else None,
         auction_at=fields.auction_at,
         auction_type=fields.auction_type,
+        public_offer_schedule=schedule,
     )
 
 

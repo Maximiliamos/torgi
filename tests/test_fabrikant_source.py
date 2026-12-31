@@ -456,3 +456,40 @@ def test_waiting_for_next_offer_stage_does_not_publish_period_price_as_lot_price
     assert item.application_start_at == datetime(2026, 12, 21, 15)
     assert item.application_deadline == datetime(2027, 1, 25, 15)
     assert item.start_price is item.current_price is item.auction_at is None
+
+
+_NATIVE_STAGE_URL = ("https://www.fabrikant.ru/v2/trades/procedure/lot/view/"
+                     "WaTr0FXoYj6NAbPnaafm3w/AM5H4FEXPXlG2c8aVyR7zg")
+
+def test_native_fabrikant_offer_stage_prices_are_separate_and_pause_preserved():
+    from bankrotai.services.price_schedule import active_schedule_period
+    lot = parse_detail_lot(FABRIKANT_PROFILE, fixture("native_paused_offer_stages.html"), detail_url=_NATIVE_STAGE_URL)
+    assert lot.external_id == "fabrikant.ru:WaTr0FXoYj6NAbPnaafm3w:AM5H4FEXPXlG2c8aVyR7zg"
+    assert lot.auction_status == "paused"
+    assert lot.start_price is lot.current_price is lot.next_interval_price is lot.next_price_reduction_at is None
+    assert lot.auction_at is None
+    assert not lot.raw_data["detail_start_price_verified"]
+    assert lot.raw_data["fabrikant_native_stage_schedule_verified"] is True
+    assert lot.public_offer_schedule is not None and len(lot.public_offer_schedule) == 7
+    assert lot.public_offer_schedule[0] == {"stage_number": "1", "application_start_at": "2026-12-04T12:00:00",
+        "application_deadline": "2026-12-09T12:00:00", "price": "1899000.00", "deposit": "189900.00"}
+    assert lot.public_offer_schedule[-1]["price"] == "759600.00"
+    assert active_schedule_period(lot.public_offer_schedule, now=datetime(2026, 12, 31, 12)) is None
+
+
+@pytest.mark.parametrize("old,new", [
+    ('proposal_stages[0][proposal_date_start]', 'proposal_stages[1][proposal_date_start]'),
+    ('1796374800', '1796378400'),
+    ('(RUB)', '(USD)'),
+    ('class="stage-2"', 'class="stage-1"'),
+    ('data-lot-idc="AM5H4FEXPXlG2c8aVyR7zg"', 'data-lot-idc="foreign-lot"'),
+    ('WaTr0FXoYj6NAbPnaafm3w', 'WaTr0FXoYj6NabPnaafm3w'),
+    ('1 709 100,00', '2 709 100,00'),
+])
+def test_native_fabrikant_offer_invalid_stage_sequence_is_not_published(old, new):
+    html = fixture("native_paused_offer_stages.html").replace(old, new, 1)
+    lot = parse_detail_lot(FABRIKANT_PROFILE, html, detail_url=_NATIVE_STAGE_URL)
+    assert lot.public_offer_schedule is None
+    assert lot.auction_status == "paused"
+    assert lot.start_price is lot.current_price is None
+    assert lot.raw_data["fabrikant_native_stage_schedule_verified"] is False
