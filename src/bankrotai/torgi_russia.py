@@ -17,7 +17,7 @@ from bankrotai.services.asset_category import explicit_nonproperty_category
 from bankrotai.regions import normalize_region_code
 from bankrotai.scraper_contracts import TorgiRussiaSearchFilters, parse_money
 from bankrotai.torgi_russia_detail_fields import (
-    catalogue_dates, collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
+    catalogue_dates, catalogue_trade_form, collect_timeline_labels, detail_stage_fields, extract_detail_property_address, parse_detail_datetime,
 )
 from bankrotai.torgi_russia_address import property_location
 from bankrotai.torgi_russia_status import public_auction_status
@@ -643,15 +643,7 @@ class TorgiRussiaClient:
             current_price = parse_money(str(item.get("current_price") or ""))
             start, deadline, auction = catalogue_dates(item)
             trade_type_value = item.get("trade_type") or item.get("trade_type_title")
-            if isinstance(trade_type_value, dict):
-                auction_type = str(
-                    trade_type_value.get("title")
-                    or trade_type_value.get("name")
-                    or trade_type_value.get("id")
-                    or ""
-                ).strip() or None
-            else:
-                auction_type = str(trade_type_value or "").strip() or None
+            auction_type = catalogue_trade_form(item.get("trade_form"), trade_type_value)
             lots.append(
                 NormalizedLot(
                     external_id=f"torgi-russia:{external_id}",

@@ -169,3 +169,12 @@ def catalogue_dates(item: dict) -> tuple[datetime | None, datetime | None, datet
     if start and deadline and start > deadline:
         start = deadline = None
     return start, deadline, auction
+
+
+def catalogue_trade_form(form: object, legacy_type: object) -> str | None:
+    """Prefer the explicit form over the site's market/section taxonomy."""
+    if isinstance(form, str) and form.strip():
+        return form.strip()[:100]
+    if isinstance(legacy_type, dict):
+        legacy_type = legacy_type.get("title") or legacy_type.get("name") or legacy_type.get("id")
+    return str(legacy_type or "").strip() or None

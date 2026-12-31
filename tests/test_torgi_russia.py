@@ -211,7 +211,7 @@ def test_torgi_russia_parse_new_search_payload() -> None:
     assert lots[0].raw_data["image_urls"] == ["https://example.test/full.jpg"]
     assert lots[0].raw_data["marketplace"] == "ЭТП.ТР"
     assert lots[0].raw_data["trade_type"] == "Коммерческие торги"
-    assert lots[0].auction_type == "Коммерческие торги"
+    assert lots[0].auction_type == lots[0].raw_data["trade_form"]
     assert lots[0].raw_data["source_status"] == "Идёт приём заявок"
 
 
@@ -263,7 +263,7 @@ def test_torgi_russia_normalizes_structured_trade_type_for_postgres() -> None:
 
     lot = TorgiRussiaClient.parse_search_payload({"data": [item]})[0]
 
-    assert lot.auction_type == "Банкротство"
+    assert lot.auction_type == lot.raw_data["trade_form"]
     assert lot.raw_data["trade_type"] == {"id": 1, "title": "Банкротство"}
 
 
@@ -1256,3 +1256,25 @@ def test_nextjs_detail_marks_conflicting_payload_and_dom_dates_unresolved():
         html, "https://xn----etbpba5admdlad.xn--p1ai/lot/6754487",
     )
     assert result.application_start_at is None
+
+
+def test_catalogue_preserves_explicit_public_offer_form_and_no_separate_auction():
+    item = _new_site_lot()
+    item["trade_form"] = "Public offer"
+    item["stages"] = {"begin_bid_time": "2026-12-11 09:00:00",
+                      "end_bid_time": "2027-01-15 14:00:00",
+                      "begin_offer_time": "2026-12-12 09:00:00"}
+    lot = TorgiRussiaClient.parse_search_payload({"data": [item]})[0]
+    assert lot.auction_type == "Public offer"
+    assert lot.raw_data["trade_type"] == item["trade_type_title"]
+    assert lot.application_deadline == datetime(2027, 1, 15, 14)
+    assert lot.auction_at is None
+
+
+def test_catalogue_does_not_infer_public_offer_from_absent_auction_date():
+    item = _new_site_lot()
+    item["trade_form"] = "Open auction"
+    item["stages"] = {}
+    lot = TorgiRussiaClient.parse_search_payload({"data": [item]})[0]
+    assert lot.auction_type == "Open auction"
+    assert lot.auction_at is None
