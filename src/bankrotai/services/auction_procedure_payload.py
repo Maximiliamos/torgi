@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from bankrotai.db import ProcessedLot, SourceLot
 from bankrotai.services.source_auction_facts import source_auction_date, unverified_auction_fields
+from bankrotai.services.trade_form import trade_form_payload
 
 
 def build_lot_procedure(session: Session, lot_id: int) -> dict | None:
@@ -35,6 +36,7 @@ def build_lot_procedure(session: Session, lot_id: int) -> dict | None:
             float(source_lot.auction_step_amount) if source_lot.auction_step_amount is not None else None
         ),
         "auction_type": source_lot.auction_type,
+        **trade_form_payload(source_lot),
         "public_offer_schedule": source_lot.public_offer_schedule,
         "next_interval_price": (
             float(source_lot.next_interval_price) if source_lot.next_interval_price is not None else None
