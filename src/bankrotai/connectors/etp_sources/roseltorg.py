@@ -121,7 +121,7 @@ def parse_roseltorg(profile, content, url, external_id):
     if len(prices) != 1 or not re.fullmatch(r"\d{1,15}(?:,\d{2})?₽", next(iter(prices))):
         raise SourceSchemaError("Unverified Roseltorg starting price")
     price = float(prices.pop().rstrip("₽").replace(",", "."))
-    badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork, .lot-sidebar__status--finished")
+    badges = scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork, .lot-sidebar__status--finished, .lot-sidebar__status--paused")
     if (price == 0 and len(badges) == 1
             and "lot-sidebar__status--acceptance" in badges[0].get("class", [])):
         if not movable or address:
@@ -132,7 +132,13 @@ def parse_roseltorg(profile, content, url, external_id):
     status_text = _text(badges[0])
     # Acceptance styling can remain after the label changes. It does not
     # prove either active acceptance or a terminal sale by itself.
-    if "lot-sidebar__status--finished" in badges[0].get("class", []):
+    if "lot-sidebar__status--paused" in badges[0].get("class", []):
+        states = [c for c in badges[0].get("class", []) if c.startswith("lot-sidebar__status--")]
+        if (status_text.casefold() != "приостановлена" or len(scope.select(".lot-sidebar__status")) != 1
+                or states != ["lot-sidebar__status--paused"]):
+            raise SourceSchemaError("Ambiguous Roseltorg pause")
+        status = "paused"
+    elif "lot-sidebar__status--finished" in badges[0].get("class", []):
         if (status_text.casefold() != "процедура завершена"
                 or len(scope.select(".lot-sidebar__status")) != 1
                 or scope.select(".lot-sidebar__status--acceptance, .lot-sidebar__status--canceled, .lot-sidebar__status--inwork")):
