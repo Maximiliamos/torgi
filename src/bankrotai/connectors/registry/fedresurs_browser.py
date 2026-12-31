@@ -180,16 +180,23 @@ def main() -> int:
     from bankrotai.connectors.registry.fedresurs_browser_capture import parse_browser_capture
     from bankrotai.connectors.registry.fedresurs_browser_demo import parse_demo_card, parse_demo_listing
 
+    from bankrotai.connectors.registry.fedresurs_browser_production import parse_production_card, parse_production_listing
+
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--fixture-manifest", type=Path)
     group.add_argument("--capture", type=Path)
     group.add_argument("--demo-listing", type=Path)
     group.add_argument("--demo-card", type=Path)
+    group.add_argument("--production-listing", type=Path)
+    group.add_argument("--production-card", type=Path)
+    parser.add_argument("--listing-file", type=Path)
+    parser.add_argument("--listing-url")
+    parser.add_argument("--card-url")
     parser.add_argument("--demo-url")
     parser.add_argument("--channel", choices=("chrome", "msedge"))
     args = parser.parse_args()
-    path = args.fixture_manifest or args.capture or args.demo_listing or args.demo_card
+    path = args.fixture_manifest or args.capture or args.demo_listing or args.demo_card or args.production_listing or args.production_card
     if path.stat().st_size > 10_000_000:
         parser.error("Offline artifact exceeds size limit")
     content = path.read_text(encoding="utf-8-sig")
@@ -201,6 +208,20 @@ def main() -> int:
         summary = {"fixture_only": True, "captured_responses": len(result["responses"])}
     elif args.capture:
         summary = parse_browser_capture(json.loads(content)).metadata
+    elif args.production_listing:
+        if not args.listing_url:
+            parser.error("--listing-url required for saved production listing")
+        result = parse_production_listing(args.listing_url, content)
+        summary = {**result, "observed_procedures": len(result["procedures"])}
+        summary.pop("procedures")
+    elif args.production_card:
+        if not args.listing_file or not args.listing_url or not args.card_url:
+            parser.error("--listing-file, --listing-url and --card-url required for saved card")
+        if args.listing_file.stat().st_size > 10_000_000:
+            parser.error("Offline artifact exceeds size limit")
+        summary = parse_production_card(listing_url=args.listing_url,
+            listing_html=args.listing_file.read_text(encoding="utf-8-sig"),
+            card_url=args.card_url, card_html=content).metadata
     else:
         if not args.demo_url:
             parser.error("--demo-url required for saved demo HTML")

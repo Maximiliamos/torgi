@@ -195,3 +195,78 @@ def test_cli_capture_reports_candidate_counts_without_sensitive_fields(tmp_path,
     assert summary["observed_lots"] == 2 and summary["candidate_only"]
     assert not summary["writes"] and not summary["production_enabled"]
     assert "excluded" not in output and GUID not in output
+
+
+PROD_GUID = "e53ccbfb-3f62-427a-b496-6698d1940a00"
+PROD_NUMBER = "5614366-1"
+
+
+def production_listing():
+    # Minimized synthetic reconstruction of the coordinator-observed selectors
+    # and exact public procedure identity. Not a full source-page capture.
+    return f'''<title>Торги – Федресурс</title><label>Только торги, в которых можно принять участие</label>
+    <div class="u-card-result__wrapper"><div class="number-wrapper"><div class="number">
+    <a class="underlined" href="/biddings/{PROD_GUID}">{PROD_NUMBER}</a></div></div></div>
+    <button>Загрузить еще</button>'''
+
+
+def production_card():
+    # Exact observed price/date/type shape; no real asset description or PII.
+    return (f'<title>{PROD_NUMBER} – Федресурс</title>' + field("Вид торгов", "Публичное предложение")
+            + field("Прием заявок", "11.01.2027 11:00 — 08.02.2027 11:00")
+            + field("Период торгов", "11.01.2027 11:00 — 08.02.2027 11:00")
+            + field("Форма подачи заявок о цене", "Открытая")
+            + demo_lot(1).replace("125 000,00 ₽", "254160.00 ₽"))
+
+
+def test_native_production_public_offer_identity_and_exact_fields_no_terminal_claim():
+    from bankrotai.connectors.registry.fedresurs_browser_production import parse_production_card, parse_production_listing
+    listing = parse_production_listing(SITE, production_listing())
+    assert listing["procedures"] == {PROD_GUID: PROD_NUMBER}
+    assert listing["load_more_observed"] and not listing["filter_selected_proven"]
+    page = parse_production_card(listing_url=SITE, listing_html=production_listing(),
+                                 card_url=SITE + "/" + PROD_GUID, card_html=production_card())
+    lot = page.items[0]
+    assert lot.external_id == PROD_GUID + ":1" and lot.procedure_number == PROD_NUMBER
+    assert lot.source_system == "fedresurs-browser-candidate" and lot.lot_url == SITE + "/" + PROD_GUID
+    assert lot.application_start_at.isoformat() == "2027-01-11T11:00:00"
+    assert lot.application_deadline.isoformat() == "2027-02-08T11:00:00"
+    assert lot.start_price == 254160 and lot.current_price is None and lot.auction_at is None
+    assert lot.auction_status == "scheduled" and lot.auction_type == "PublicOffer"
+    assert lot.raw_data["browser_field_provenance"]["trade_period"]["endDate"] == "2027-02-08T11:00:00"
+    assert page.metadata["procedure_identity_corroborated"]
+    assert not page.metadata["native_lot_total_proven"] and not page.metadata["catalogue_walk_complete"]
+    assert not page.metadata["filter_selected_proven"] and not page.metadata["complete_source_inventory"]
+
+
+@pytest.mark.parametrize("failure", ["closed_filter", "wrong_guid", "wrong_number", "conflict_date", "conflict_price", "wrong_lots_link"])
+def test_native_production_candidate_refuses_closed_scope_identity_and_conflicting_fields(failure):
+    from bankrotai.connectors.registry.fedresurs_browser_production import parse_production_card
+    listing_url, card_url, html = SITE, SITE + "/" + PROD_GUID, production_card()
+    if failure == "closed_filter":
+        listing_url += "?onlyAvailableToParticipate=false"
+    elif failure == "wrong_guid":
+        card_url = SITE + "/" + GUID
+    elif failure == "wrong_number":
+        html = html.replace(PROD_NUMBER, "123-1")
+    elif failure == "conflict_date":
+        html += field("Прием заявок", "01.01.2027 09:00 — 10.01.2027 18:00")
+    elif failure == "conflict_price":
+        html = html.replace("</bidding-lot-card>", field("Начальная цена", "999 ₽") + "</bidding-lot-card>")
+    else:
+        html += f'<a href="/biddings/{GUID}/lots">Лоты</a>'
+    with pytest.raises(FedresursPublicError):
+        parse_production_card(listing_url=listing_url, listing_html=production_listing(), card_url=card_url, card_html=html)
+
+
+def test_native_production_cli_verifies_saved_pair_without_network(tmp_path, monkeypatch, capsys):
+    from bankrotai.connectors.registry.fedresurs_browser import main
+    listing, card = tmp_path / "listing.html", tmp_path / "card.html"
+    listing.write_text(production_listing(), encoding="utf-8")
+    card.write_text(production_card(), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["browser", "--production-card", str(card), "--listing-file", str(listing),
+                                     "--listing-url", SITE, "--card-url", SITE + "/" + PROD_GUID])
+    assert main() == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["observed_individual_lots"] == 1 and summary["procedure_identity_corroborated"]
+    assert not summary["production_enabled"] and not summary["writes"] and not summary["catalogue_end_reached"]

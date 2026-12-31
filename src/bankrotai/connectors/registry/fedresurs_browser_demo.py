@@ -118,6 +118,10 @@ def parse_demo_card(url: str, html: str) -> ConnectorPage:
     # Independent same-procedure UI link corroborates the address-bar ID.
     if not soup.select_one(f"a[href='/biddings/{guid}/lots']"):
         _error("procedure lot link absent or mismatched")
+    return _parse_individual_cards(url, guid, html, soup, demo=True)
+
+
+def _parse_individual_cards(url: str, guid: str, html: str, soup, *, demo: bool, procedure_number: str | None = None) -> ConnectorPage:
     lot_cards = soup.select("bidding-lot-card")
     if not lot_cards:
         _error("no individual lot rows")
@@ -149,14 +153,20 @@ def parse_demo_card(url: str, html: str) -> ConnectorPage:
                "startPrice": _price(values.get("Начальная цена", ""))}
         if "Текущая цена" in values:
             lot["currentPrice"] = _price(values["Текущая цена"])
-        item = FedresursBiddingsConnector._normalize(guid, {}, card, lot)
-        item.source_system = DEMO_HOST
-        item.source = "fedresurs-demo"
-        item.detail_level = "demo_browser_candidate"
+        item = FedresursBiddingsConnector._normalize(guid, {"number": procedure_number}, card, lot)
+        item.source_system = DEMO_HOST if demo else "fedresurs-browser-candidate"
+        item.source = "fedresurs-demo" if demo else "fedresurs-browser-candidate"
+        item.detail_level = "demo_browser_candidate" if demo else "public_browser_dom_candidate"
         item.lot_url = url
         item.source_url = url
-        item.raw_data["demo_only"] = True
+        item.raw_data["demo_only"] = demo
+        item.raw_data["browser_capture_candidate"] = True
+        item.raw_data["browser_field_provenance"] = {
+            "application_period": "Прием заявок" if card["applicationPeriod"] else None,
+            "start_price": "Начальная цена" if item.start_price is not None else None,
+            "trade_period": _period(fields.get("Период торгов", "")),
+        }
         items.append(item)
-    return ConnectorPage(items, metadata={"demo_only": True, "observed_individual_lots": len(items),
+    return ConnectorPage(items, metadata={"demo_only": demo, "candidate_only": True, "observed_individual_lots": len(items),
         "catalogue_end_reached": False, "catalogue_walk_complete": False,
         "complete_source_inventory": False, "archival_enabled": False})

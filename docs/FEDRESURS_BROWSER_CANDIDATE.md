@@ -24,8 +24,19 @@ for the current public JSON connector or a way around its access refusal.
   same-GUID `/biddings/{guid}/lots` link. Procedure labels include «Прием заявок»,
   «Вид торгов», «Дата объявления результатов». These selectors were observed on
   **demo only**. Tests use minimized synthetic DOM with these selectors; synthetic
-  prices/timestamps are not actual demo observations. No production HTML, exact
-  live filter state, native count or full traversal is established.
+  prices/timestamps are not actual demo observations. No production HTML capture, exact live filter state, native count or full traversal is established.
+- Separately at ~19:11 MSK 31.12.2026 the coordinator observed the ordinary public
+  production listing `https://fedresurs.ru/biddings` title «Торги – Федресурс»,
+  15 exact procedure links, active filter label and «Загрузить еще». One exact
+  public card `e53ccbfb-3f62-427a-b496-6698d1940a00`, procedure `5614366-1`,
+  title «5614366-1 – Федресурс», contains one visible `bidding-lot-card` /
+  «Лот №1», status «Объявлены торги», «Вид торгов» Публичное предложение,
+  «Прием заявок» and «Период торгов» `11.01.2027 11:00 — 08.02.2027 11:00`,
+  «Начальная цена» `254160.00 ₽`, «Форма подачи заявок о цене» Открытая. Native
+  individual DOM structure matches demo; no /lots link or total count observed.
+  Two ordinary browser navigations, no rejection/challenge observed; not an
+  automated crawl or permission. A minimized synthetic fixture uses exact field
+  values and native selector shapes but replaces the asset description.
 
 ## What this change does
 
@@ -35,6 +46,15 @@ for the current public JSON connector or a way around its access refusal.
   missing timestamps or prices remain absent; public offers are not assigned a
   made-up current price or period. A label is not proof that the active-only
   filter is selected, and absent «Загрузить еще» is not terminal proof.
+- `fedresurs_browser_production.py`: offline real-production DOM candidate,
+  based on the observed selectors. Corroborates exact listing GUID and displayed
+  procedure number with exact card title; an optional native /lots link must
+  match if present, but absence on one visible lot is allowed. Extracts the
+  confirmed dates, price and status; preserves distinct native trade-period
+  evidence without inventing auction date/current price/stage schedule. Closed
+  filter URL and conflicting identity/fields reject. Active-filter label or
+  requested query is not selected-state proof. No terminal count or green status.
+  Uses isolated `fedresurs-browser-candidate` source identity.
 - `fedresurs_browser_capture.py`: validates an explicit, sanitized, offline
   browser-response capture using the existing wire contract. Every response must
   be a successful GET XHR/Fetch attributed to the exact public UI document.
@@ -62,12 +82,14 @@ for the current public JSON connector or a way around its access refusal.
 ```powershell
 python -m bankrotai.connectors.registry.fedresurs_browser --demo-listing saved-demo.html --demo-url https://fedresurs-demo.interfax.ru/biddings
 python -m bankrotai.connectors.registry.fedresurs_browser --demo-card saved-demo-card.html --demo-url https://fedresurs-demo.interfax.ru/biddings/806e5ce4-1538-4738-a84f-55166a4297ba
+python -m bankrotai.connectors.registry.fedresurs_browser --production-listing saved-listing.html --listing-url https://fedresurs.ru/biddings
+python -m bankrotai.connectors.registry.fedresurs_browser --production-card saved-card.html --card-url https://fedresurs.ru/biddings/e53ccbfb-3f62-427a-b496-6698d1940a00 --listing-file saved-listing.html --listing-url https://fedresurs.ru/biddings
 python -m bankrotai.connectors.registry.fedresurs_browser --capture sanitized-browser-capture.json
 python -m bankrotai.connectors.registry.fedresurs_browser --fixture-manifest local-fixture-manifest.json
 python -m pytest -q tests/test_fedresurs_browser.py tests/test_fedresurs_public.py tests/test_fedresurs_request_budget.py
 ```
 
-The first three commands consume saved files only. The last browser mode is
+All parsing commands consume saved files only. The last browser mode is
 loopback only; manifest format `{"document":"http://127.0.0.1:PORT/biddings",
 "resources":["http://127.0.0.1:PORT/data"]}`. The capture format is an array of
 `{url,status,html,responses:[{url,status,method,resource_type,json}]}` records;
