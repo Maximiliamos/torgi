@@ -155,3 +155,42 @@ def test_geocoding_progress_does_not_count_historical_snapshot_as_current_geo() 
     assert progress["geocoded"] == 0
     assert progress["remaining"] == 1
     assert progress["eligible_now"] == 1
+
+
+def test_due_diagnostics_distinguish_exact_identity_gate_without_reclassifying_actionable():
+    from datetime import timedelta
+    from bankrotai.db import utc_now
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        def make(external_id, source="test"):
+            lot = _lot(external_id, region_code="76", cadastral_number="76:23:010101:1", address="place 1")
+            lot.source_system = source
+            return lot
+        ready = make("ready")
+        network = make("network")
+        flagged = make("flagged")
+        flagged.current_geo_lat, flagged.current_geo_lon = 57.63, 39.87
+        flagged.needs_geo_check = True
+        legacy = make("sistematorg.com:123", "sistematorg.com")
+        auction = make("456", "aukcioncenter.ru")
+        imported = make("imported", "tbankrot.ru")
+        imported.lot_url = "https://tbankrot.ru/item?example=1"
+        future = make("future")
+        terminal = make("terminal")
+        session.add_all([ready, network, flagged, legacy, auction, imported, future, terminal])
+        session.flush()
+        now = utc_now()
+        for lot, status, retry in [(network, "network_wait", now-timedelta(seconds=1)),
+                (future, "network_wait", now+timedelta(hours=1)), (terminal, "terminal", None)]:
+            session.add(GeoFailure(lot_id=lot.id, status=status, next_retry_at=retry,
+                error_message="test"))
+        session.commit()
+        progress = geocoding_progress(session)
+    assert progress["eligible_now"] == 6
+    assert progress["actionable_remaining"] == 6
+    assert progress["runnable_due"] == 3
+    assert progress["identity_blocked_due"] == 3
+    assert progress["network_wait"] == 2
+    assert progress["network_wait_due"] == 1
+    assert progress["terminal_failures"] == 1

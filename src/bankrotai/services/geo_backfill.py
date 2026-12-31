@@ -964,7 +964,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         and_(GeoFailure.status.in_(_DEFERRED_STATUSES), ProcessedLot.geo_input_hash.is_(None)),
     ))
     (total, geocoded, terminal, deferred_no_match, deferred_validation, network_wait,
-     network_wait_due, p7_held, eligible_now, waiting_for_retry, next_retry_at) = session.execute(
+     network_wait_due, p7_held, eligible_now, runnable_due, waiting_for_retry, next_retry_at) = session.execute(
         select(
             func.count(),
             func.count().filter(has_geo),
@@ -975,6 +975,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
             func.count().filter(eligible, GeoFailure.status == "network_wait"),
             func.count().filter(pending, future, GeoFailure.status == "p7_queued"),
             func.count().filter(eligible),
+            func.count().filter(eligible, geographic_source_identity_condition()),
             func.count().filter(waiting),
             func.min(GeoFailure.next_retry_at).filter(waiting),
         ).select_from(ProcessedLot).outerjoin(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
@@ -1085,6 +1086,10 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         "resolved_percent": round((classified / total * 100) if total else 100.0, 1),
         "actionable_remaining": actionable_remaining,
         "eligible_now": eligible_now,
+        # Due and identity-eligible, not a promise of available providers or an unpaused worker.
+        # Diagnostics only: existing P11/actionable totals remain unchanged.
+        "runnable_due": runnable_due,
+        "identity_blocked_due": eligible_now - runnable_due,
         "waiting_for_retry": waiting_for_retry,
         "next_retry_at": next_retry_at.isoformat() if next_retry_at is not None else None,
         "percent": round((geocoded / total * 100) if total else 100.0, 1),
