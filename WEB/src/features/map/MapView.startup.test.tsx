@@ -131,7 +131,6 @@ describe("tile map startup", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(fetchProcedure).mockResolvedValue({});
     vi.mocked(fetchCurrentUser).mockResolvedValue({ id: 1, username: "reader", role: "reader" });
     vi.mocked(fetchRegions).mockResolvedValue([]);
     vi.mocked(fetchMapSourceOptions).mockResolvedValue({
