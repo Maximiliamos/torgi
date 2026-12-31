@@ -470,6 +470,14 @@ def test_akosta_ambiguous_art_still_requires_review():
     "Письменный стол с деревянной отделкой, двумя боковыми ящиками слева и тумбой с двумя выдвижными ящиками справа под столешницей",
     "Книжный стеллаж серии Example Design, созданный архитектором Иван Иванов (Ivan Ivanov) и Петр Петров (Petr Petrov) для итальянской фабрики Example 1920",
     "Двухъящичная тумба или прикроватный столик из коллекции Example Sample от Brand Model из массива вишни в традиционном стиле с изящными резными ножками и классической фурнитурой",
+    "Керамическая настольная лампа в стиле ретро с цветами и птицами с бежевым плиссированным абажуром на резной деревянной подставке",
+    "Прикроватная тумба, которая похожа на изделия итальянских брендов современного класса, таких как тумбы фабрики Example Sample",
+    "Деревянная двуспальная кровать с ортопедическим основанием на ламелях и мягким светлым изголовьем с вертикальной прострочкой",
+    "Белый шкаф-пенал с комбинированными секциями: закрытым верхним отделением, открытыми полками посередине и двумя выдвижными ящиками с металлическими ручками снизу.",
+    "Традиционное китайское низкое кресло с подлокотниками (в стиле династий Мин или Цин), выполненное из бамбука или твердых пород дерева с лаковым покрытием сиденья (2 штуки)",
+    "Традиционная индонезийская теневая кукла ваянг кулит (wayang kulit), изготовленная из расписанной и перфорированной кожи (обычно буйволиной)",
+    "Традиционное балийское черно-белое полотно (вероятно, тушь или акрил на ткани/холсте), выполненное в стиле балийской народной живописи (например, школы Батуан, традиций Убуда или творчества балийских мастеров вроде Example Author / Another Artist), изображающее многофигурную мифологическую или религиозную сцену с божествами, духами и животными в плотных зарослях и орнаментах",
+    "Классическая обеденная группа из деревянного стола со светлой скатертью и стульев с резными каркасами и спинками из ротанга (палхи / кане)",
 ])
 def test_native_120_character_title_requires_complete_safe_description(description):
     from types import SimpleNamespace
@@ -488,7 +496,9 @@ def test_native_120_character_title_requires_complete_safe_description(descripti
     for suffix in (" и земельный участок", "; помещение", " и иной предмет", " неизвестный хвост"):
         assert not movable_receipt(**{**kwargs, "description": description + suffix})
     assert not movable_receipt(**{**kwargs, "title": title[:-1]})
-    assert not movable_receipt(**{**kwargs, "description": description[:-1]})
+    lot.description = description[:-1]
+    assert not verified_movable_exclusion(lot, raw)
+    lot.description = description
     assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
     assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
     lot.description += " и помещение"
@@ -528,3 +538,30 @@ def test_new_native_movable_proof_through_parser_entrypoint(description, classif
     lot = a.parse_lot(soup(base), soup(notice()), URL, row, external_id=f"akosta.info:{NUMBER}:1:{TOKEN}")
     assert lot.category == category and lot.raw_data[PROOF]["version"] == 2
     assert exclusion_reason(lot) == "explicit_akosta_exact_movable"
+
+
+@pytest.mark.parametrize("title,description,classifier,category", [
+    ("Isuzu Fargo 1995 год", "Isuzu Fargo 1995 год",
+     "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Средства транспортные прочие, не включенные в другие группировки", "vehicle"),
+    ("Mitsubishi Fuso 2001 года", "Mitsubishi Fuso 2001 года",
+     "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Средства транспортные прочие, не включенные в другие группировки", "vehicle"),
+    ("Товарно-материальные ценности",
+     "Товарно-материальные ценности, запчасти и комплектующие, в том числе автотовары, электро- аудио- и видеотовары, товары для дома",
+     "Банкротство / Прочее", "other"),
+    ("Вещи мужские, женские, аксессуары, отпариватель (2 шт), ионизатор, принтер НР, ноутбук",
+     "Вещи мужские, женские, аксессуары (100 кг), отпариватель (2 шт), ионизатор, принтер НР (в нерабочем состоянии), ноутбук (в нерабочем состоянии, нет блока питания)",
+     "Банкротство / Материальные активы / товары народного потребления / Одежда, спецодежда", "other"),
+])
+def test_native_category_and_closed_movable_composition_reject_mixed_assets(title, description, classifier, category):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=description, classifier=classifier,
+                  cadastral_number=None, address=None, category=category)
+    proof = movable_receipt(**kwargs)
+    assert proof and proof["version"] == 2 and proof["description_sha256"]
+    for suffix in (" и помещение", " и земельный участок", " и неизвестное имущество"):
+        assert not movable_receipt(**{**kwargs, "description": description + suffix})
+    assert not movable_receipt(**{**kwargs, "title": "Имущество"})
+    assert not movable_receipt(**{**kwargs, "classifier": "unknown"})
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
