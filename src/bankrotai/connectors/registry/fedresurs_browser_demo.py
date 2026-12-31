@@ -10,6 +10,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlsplit
 from uuid import UUID
+from typing import NoReturn
 
 from bs4 import BeautifulSoup
 
@@ -22,7 +23,7 @@ DEMO_HOST = "fedresurs-demo.interfax.ru"
 _ACTIVE_LABEL = "Только торги, в которых можно принять участие"
 
 
-def _error(reason: str):
+def _error(reason: str) -> NoReturn:
     raise FedresursPublicError("Fedresurs demo DOM: " + reason)
 
 
@@ -76,7 +77,7 @@ def parse_demo_listing(url: str, html: str) -> dict:
 
 
 def _labels(node) -> dict[str, str]:
-    values = {}
+    values: dict[str, str] = {}
     for entry in node.select(".info-item"):
         name = _text(entry.select_one(".info-item-name")).rstrip(":")
         value = _text(entry.select_one(".info-item-value"))
@@ -105,7 +106,7 @@ def _period(value: str) -> dict:
         start, end = (to_moscow_datetime(datetime.strptime(v, "%d.%m.%Y %H:%M")) for v in match.groups())
     except ValueError:
         return {}
-    return {"startDate": start.isoformat(), "endDate": end.isoformat()} if start <= end else {}
+    return {"startDate": start.isoformat(), "endDate": end.isoformat()} if start is not None and end is not None and start <= end else {}
 
 
 def parse_demo_card(url: str, html: str) -> ConnectorPage:
@@ -129,7 +130,7 @@ def parse_demo_card(url: str, html: str) -> ConnectorPage:
         "Открытый аукцион": "OpenAuction", "Закрытый аукцион": "CloseAuction",
         "Публичное предложение": "PublicOffer", "Открытый конкурс": "OpenConcours",
         "Закрытый конкурс": "CloseConcours",
-    }.get(fields.get("Вид торгов"))}}
+    }.get(fields.get("Вид торгов", ""))}}
     items = []
     seen = set()
     for node in lot_cards:

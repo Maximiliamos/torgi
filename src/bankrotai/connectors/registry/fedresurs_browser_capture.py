@@ -6,7 +6,7 @@ contract, not proof that an unobserved production UI uses the same selectors.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -19,7 +19,7 @@ _SCOPE = "fedresurs_browser_active_candidate_v1"
 _CAP = 10_000
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise FedresursPublicError("Fedresurs browser capture: " + message)
 
 
