@@ -63,3 +63,35 @@ def test_legacy_procedure_report_does_not_alias_even_a_single_lot():
     assert result["candidates"][0]["auction_status"] == "paused"
     with pytest.raises(ValueError):
         inspect_legacy_procedure_html(legacy_external_id="sistematorg.com:32968:1", html=html)
+
+
+def test_match_legacy_candidate_requires_historical_identity_and_unique_cadastral_evidence():
+    from copy import deepcopy
+    from bankrotai.services.etp_sistematorg_price_audit import match_legacy_candidate
+    legacy = "sistematorg.com:32968"
+    exact = legacy + ":1"
+    url = "https://sistematorg.com/trade_view.php?trade_nid=32968"
+    cad = "76:12:0000123:456"
+    row = {"external_id": exact, "category": "land", "cadastral_number": cad,
+           "cadastral_numbers": [cad], "individual_identity_verified": True,
+           "declared_detail_lot_count": 1, "observed_detail_lot_count": 1}
+    report = {"source": "sistematorg.com", "legacy_external_id": legacy, "source_url": url, "candidates": [row]}
+    historical = {"source_system": "sistematorg.com", "external_id": legacy, "source_url": url,
+                  "category": "land", "cadastral_number": cad, "cadastral_numbers": [cad],
+                  "cadastral_number_verified": True, "raw_data": {"trade_id": "32968", "lot_id": "1",
+                   "individual_lot_identity_verified": True, "per_lot_detail_verified": True,
+                   "declared_detail_lot_count": 1, "observed_detail_lot_count": 1}}
+    result = match_legacy_candidate(report, historical, existing_exact_ids=set())
+    assert result["candidate_external_id"] == exact and result["status"] == "candidate_for_review"
+    assert result["alias_verified"] is False and result["production_database_writes"] == 0
+    assert match_legacy_candidate(report, historical, existing_exact_ids={exact})["reason"] == "exact_identity_already_exists"
+    for field in ("cadastral_number_verified", "source_url", "raw_data"):
+        bad = deepcopy(historical)
+        bad.pop(field)
+        assert match_legacy_candidate(report, bad, existing_exact_ids=set())["status"] == "unresolved"
+    ambiguous = deepcopy(report)
+    ambiguous["candidates"].append(dict(row, external_id=legacy + ":2"))
+    assert match_legacy_candidate(ambiguous, historical, existing_exact_ids=set())["status"] == "unresolved"
+    foreign = deepcopy(report)
+    foreign["candidates"][0]["external_id"] = "sistematorg.com:999:1"
+    assert match_legacy_candidate(foreign, historical, existing_exact_ids=set())["status"] == "unresolved"

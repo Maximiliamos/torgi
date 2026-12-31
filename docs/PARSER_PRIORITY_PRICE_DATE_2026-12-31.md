@@ -20,3 +20,5 @@ python -m bankrotai.services.etp_sistematorg_price_audit --legacy-external-id si
 It returns independently numbered candidates with prices, clocks, status and a hash of supplied bytes. The supplied HTML must be bound to its request independently; the hash is not a provider signature. No alias, archive, data update or completeness claim is authorized. A legacy row needs independent evidence of the historical individual asset and collision-safe reconciliation before mutation. Distinct duplicate labelled amounts in a lot section now fail closed in the parser.
 
 No production writes, no crawl, no deployment.
+
+`match_legacy_candidate` is a pure review proposal gate: requires historical source + exact URL + verified trade/number and complete historical section count, the same explicitly verified unique cadastral identifier and category in exactly one independently numbered current candidate, and no collision in the caller's complete exact-ID set. It rejects incomplete inventory, duplicate or conflicting identity, and shared cadastral numbers. Even positive results remain `alias_verified=false`; no stored evidence is implicitly trusted or changed.
