@@ -1,6 +1,7 @@
 """Read the public nspdmps.su suggestions, then look up one verified object."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -31,6 +32,40 @@ _HOUSE_HOMOGLYPHS = str.maketrans("abcexkmhopt", "авсехкмнорт")
 APPROXIMATE_POINT = "approximate_provider_point"
 
 
+
+# Diagnostic only: a JSON string might be a serialized array, an error
+# message, or an interstitial. Do not interpret it as provider data or
+# change circuit/retry policy until the interface contract is verified.
+_MAX_DIAGNOSTIC_STRING = 131_072
+_TOOLTIP_KEYS = {"cadnum", "full_name", "actual", "type"}
+
+
+def _tooltip_string_shape(value: str) -> str:
+    if len(value) > _MAX_DIAGNOSTIC_STRING:
+        return "oversize"
+    value = value.strip()
+    if not value:
+        return "empty"
+    if not value.startswith(("[", "{")):
+        return "html_like" if value.startswith("<") else "non_json_text"
+    try:
+        decoded = json.loads(value)
+    except (ValueError, RecursionError):
+        return "invalid_nested_json"
+    if isinstance(decoded, dict):
+        return "nested_object"
+    if not isinstance(decoded, list):
+        return "nested_other"
+    if not decoded:
+        return "nested_empty_list"
+    if all(isinstance(row, dict) and _TOOLTIP_KEYS <= row.keys()
+           and isinstance(row["cadnum"], str) and isinstance(row["full_name"], str)
+           and type(row["actual"]) is bool and isinstance(row["type"], str)
+           for row in decoded):
+        return "nested_tooltip_shape"
+    return "nested_unknown_list"
+
+
 def _get(path, params, *, retry_dns=True):
     global _next
     # Suggestions and object details have independent schemas but share the host quota.
@@ -45,6 +80,7 @@ def _get(path, params, *, retry_dns=True):
         _next = time.monotonic() + 1.1
     response = None
     payload_shape = "unread"
+    inner_shape = None
     try:
         response = cadastral_get("https://nspdmps.su/api/" + path, params=params,
                                 timeout=(2, 6), allow_redirects=False)
@@ -59,6 +95,8 @@ def _get(path, params, *, retry_dns=True):
         payload_shape = type(payload).__name__ if type(payload) in (list, dict, str, int, float, bool, type(None)) else "other"
         if path == "tooltips":
             if not isinstance(payload, list):
+                if isinstance(payload, str):
+                    inner_shape = _tooltip_string_shape(payload)
                 raise ValueError("invalid suggestions")
         else:
             if isinstance(payload, dict):
@@ -88,8 +126,12 @@ def _get(path, params, *, retry_dns=True):
             status = response.status_code if response is not None else None
             status = status if isinstance(status, int) else None
             logger.warning("NSPDMPS tooltips protocol failure: http_status=%s payload_shape=%s", status, payload_shape)
+            diagnostic = f"http_status={status}; payload_shape={payload_shape}"
+            if inner_shape is not None:
+                logger.warning("NSPDMPS tooltips string structure: inner_shape=%s", inner_shape)
+                diagnostic += f"; inner_shape={inner_shape}"
             raise GeoProviderUnavailable(provider, reason,
-                f"{provider} unavailable: {reason}; http_status={status}; payload_shape={payload_shape}") from None
+                f"{provider} unavailable: {reason}; {diagnostic}") from None
         raise GeoProviderUnavailable(provider, reason) from exc
 
 
