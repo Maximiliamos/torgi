@@ -24,3 +24,18 @@ def test_conflict_overrides_non_applicability():
     assert check(**proof, conflicting_date_fields=["auction_at"])["date"] == "conflict"
     assert check(outcome="source_access_error")["date"] == "access"
     assert check("other", initial_price_state="zero")["price"] == "review"
+
+
+def test_legacy_trade_id_is_not_an_individual_lot():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from bankrotai.db import Base, SourceLot
+    from bankrotai.services.publication_fields import gaps
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        for src in ("sistematorg.com", "tbankrot.ru", "fedresurs.ru"):
+            db.add(SourceLot(canonical_lot_id=1, source_system=src, external_id=src+":1234", title="Lot", category="land",
+                             description="20246-ОТПП Test", is_active=True, is_archived=False))
+        db.flush()
+        assert sorted((f, k) for _, f, k in gaps(db)) == [("date", "schedule"), ("price", "identity")]

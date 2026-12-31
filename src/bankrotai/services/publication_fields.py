@@ -1,4 +1,5 @@
 """Field-level audit of active publications, independent of successful HTTP requests."""
+import re
 from collections import Counter, defaultdict
 from sqlalchemy import case, or_, select
 from bankrotai.db import SourceLot as S
@@ -16,9 +17,11 @@ LABELS = {
     "conflict": "Противоречивые даты",
     "unavailable": "Карточка недоступна",
     "parser": "Ошибка разбора карточки",
+    "linked": "Отдельная дата подтверждена в связанной публикации",
+    "direct": "Подтверждена прямая продажа без аукциона",
     "review": "Причина не установлена, проверить карточку и документы",
 }
-RESOLVED = {"notice", "schedule", "zero", "excluded"}
+RESOLVED = {"linked", "direct", "notice", "schedule", "zero", "excluded"}
 
 
 def receipt_for(row, raw):
@@ -35,6 +38,8 @@ def reasons(row, raw):
     fallback = {"publication_unavailable": "unavailable", "source_access_error": "access",
                 "schema_mismatch": "parser"}.get(r.get("outcome") if isinstance(r.get("outcome"), str) else "", "review")
     if row.source_system == "aukcioncenter.ru" and raw.get("trade_level_listing") is True and raw.get("individual_lot_identity_verified") is False:
+        fallback = "identity"
+    if row.source_system == "sistematorg.com" and re.fullmatch(r"sistematorg[.]com:[0-9]+", row.external_id):
         fallback = "identity"
     if not any(v and v > 0 for v in (row.start_price, row.current_price)):
         price = fallback
@@ -76,9 +81,31 @@ def gaps(session):
         S.is_active.is_(True), S.is_archived.is_(False), S.source_system.not_in(PAUSED),
         or_(S.auction_at.is_(None), (S.start_price.is_(None) | (S.start_price <= 0))
             & (S.current_price.is_(None) | (S.current_price <= 0))))
+    inspect_dates = []
     for row in session.execute(query.execution_options(yield_per=200)):
         for field, reason in reasons(row, row._mapping):
-            yield row, field, reason
+            if field == "date" and reason in {"review", "identity"}:
+                inspect_dates.append(row.id)
+            else:
+                yield row, field, reason
+    from bankrotai.services.source_auction_facts import auction_timing_kind, source_auction_date
+    for offset in range(0, len(inspect_dates), 250):
+        for item in session.scalars(select(S).where(S.id.in_(inspect_dates[offset:offset+250]))):
+            if item.auction_at is not None or not item.is_active or item.is_archived:
+                continue
+            kind = auction_timing_kind(item)
+            reason = "review"
+            if source_auction_date(item, "auction_at") is not None:
+                reason = "linked"
+            elif kind == "direct_sale":
+                reason = "direct"
+            elif kind in {"minimum_price", "sealed_bids", "public_offer", "notice"}:
+                reason = "schedule"
+            elif item.source_system == "sistematorg.com" and item.external_id.count(":") == 1:
+                reason = "schedule" if re.match(r"^\d{3,9}-(ОТПП|ЗТПП)\b", item.description or "") else "identity"
+            elif (item.raw_data or {}).get("trade_level_listing") is True:
+                reason = "identity"
+            yield item, "date", reason
 
 
 def field_quality(session):
