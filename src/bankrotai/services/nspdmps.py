@@ -40,7 +40,7 @@ def _get(path, params, *, retry_dns=True):
     with _LOCK:
         require_provider(provider, external=True)
         if _next - time.monotonic() > 2:
-            raise GeoProviderUnavailable(provider, "circuit_open")
+            raise GeoProviderUnavailable(provider, "circuit_open", retry_at=time.time() + max(0, _next - time.monotonic()))
         time.sleep(max(0, _next - time.monotonic()))
         _next = time.monotonic() + 1.1
     response = None

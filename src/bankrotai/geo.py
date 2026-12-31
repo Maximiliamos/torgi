@@ -988,10 +988,10 @@ class CadastralGeocoder:
         }
 
         if not interactive and not self._circuit_available("nspd"):
-            raise GeoProviderUnavailable("nspd", "circuit_open")
+            raise GeoProviderUnavailable("nspd", "circuit_open", retry_at=time.time() + max(0, self._nspd_disabled_until - time.monotonic()))
         with self._nspd_request_lock:
             if not interactive and not self._circuit_available("nspd"):
-                raise GeoProviderUnavailable("nspd", "circuit_open")
+                raise GeoProviderUnavailable("nspd", "circuit_open", retry_at=time.time() + max(0, self._nspd_disabled_until - time.monotonic()))
             data = None
             max_attempts = 2 if interactive else 1
             for attempt in range(max_attempts):
@@ -1708,6 +1708,8 @@ def resolve_lot_geo(
             "reason": exc.category,
             "operational": True,
         }
+        if exc.retry_at is not None:
+            attempt["retry_at"] = exc.retry_at
         if candidate_index is not None:
             attempt["candidate_index"] = candidate_index
         attempts.append(attempt)
