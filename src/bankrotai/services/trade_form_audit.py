@@ -18,7 +18,7 @@ def active_trade_form_counts(session, *, sources=None):
     sources with no active rows. Only the two receipt fields are fetched.
     """
     scope = tuple(dict.fromkeys(sources)) if sources is not None else ()
-    totals = {name: Counter() for name in scope if name not in PAUSED}
+    totals: dict[str, Counter[str]] = {name: Counter() for name in scope if name not in PAUSED}
     query = select(
         S.source_system, S.external_id, S.auction_type,
         S.raw_data[TIMING_FORM_RECEIPT].label("form_receipt"),
