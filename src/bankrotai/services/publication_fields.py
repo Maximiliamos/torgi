@@ -2,6 +2,7 @@
 import re
 import json
 from datetime import datetime, timezone
+from typing import Any
 from collections import Counter, defaultdict
 from urllib.parse import parse_qsl, urlsplit
 from sqlalchemy import case, or_, select
@@ -170,7 +171,7 @@ def _field_quality(session, collect_pages):
                 rows = sorted(pages.get(key, []), key=lambda item: item["source_lot_id"])
                 record.update({"page_items": rows, "page_items_complete": len(rows) == n})
             result.append(record)
-    payload = {"publication_fields": result}
+    payload: dict[str, Any] = {"publication_fields": result}
     if collect_pages:
         payload["publication_fields_snapshot_at"] = snapshot_at
     return payload
