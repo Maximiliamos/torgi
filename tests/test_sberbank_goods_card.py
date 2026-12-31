@@ -210,3 +210,14 @@ def test_chrome_collect_accepts_bound_goods_response_without_price_widget(tmp_pa
     chrome_collect.collect_sber(context, tmp_path, [ID])
     assert json.loads((tmp_path / "12-0-0-62043.json").read_text(encoding="utf-8")) == card()
     page.close.assert_called_once()
+
+
+def test_protection_page_is_an_access_error_not_a_schema_failure():
+    from bankrotai.connectors.etp_sources.integration import SourceAccessError
+
+    connector = connector_registry.create("sberbank-ast.ru")
+    response = Mock(content="Действия блокированы защитой ЭТП".encode())
+    response.json.side_effect = ValueError()
+    connector._read_request = Mock(return_value=response)
+    with pytest.raises(SourceAccessError, match="provider protection"):
+        asyncio.run(connector.fetch_lot(ID))
