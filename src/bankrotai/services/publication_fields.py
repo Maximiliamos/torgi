@@ -12,6 +12,7 @@ PAUSED = ("tbankrot.ru", "fedresurs.ru")
 RECEIPT = "map_auction_dates_refresh"
 LABELS = {
     "notice": "Извещение о предоставлении, нет цены продажи",
+    "price_not_announced": "Продажа без объявления цены (форма подтверждена)",
     "schedule": "Форма торгов без отдельной даты",
     "zero": "В карточке указана нулевая начальная цена",
     "excluded": "Цена найдена, запись исключена фильтром продаж",
@@ -25,7 +26,7 @@ LABELS = {
     "direct": "Подтверждена прямая продажа без аукциона",
     "review": "Причина не установлена, проверить карточку и документы",
 }
-RESOLVED = {"linked", "direct", "notice", "schedule", "zero", "excluded"}
+RESOLVED = {"linked", "direct", "notice", "schedule", "zero", "excluded", "price_not_announced"}
 
 
 def receipt_for(row, raw):
@@ -35,6 +36,25 @@ def receipt_for(row, raw):
         return r
     return {}
 
+
+def _rad_unannounced_price(row, receipt):
+    """No price is applicable only for a proven exact native no-price sale."""
+    if (row.source_system != "lot-online.ru"
+            or row.auction_type != "Продажа без объявления цены"
+            or receipt.get("observed_auction_type") != row.auction_type
+            or receipt.get("outcome") not in {"completed", "no_date_found"}
+            or receipt.get("positive_price_seen") is not False
+            or receipt.get("sales_deferred") is not False
+            or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256", "")))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("schema_fingerprint", "")))):
+        return False
+    match = re.fullmatch(r"lot-online:([1-9][0-9]*)", row.external_id)
+    if not match:
+        return False
+    url = f"https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id={match[1]}"
+    return (getattr(row, "lot_url", None) == url
+            and all(receipt.get(key) == url for key in ("source_url", "detail_url", "requested_url"))
+            and row.start_price is None and row.current_price is None)
 
 def reasons(row, raw):
     r = receipt_for(row, raw)
@@ -49,6 +69,8 @@ def reasons(row, raw):
         price = fallback
         if row.source_system == "torgi.gov.ru" and row.auction_type == "Сообщение о предоставлении (реализации)" and verified:
             price = "notice"
+        elif verified and _rad_unannounced_price(row, r):
+            price = "price_not_announced"
         elif verified and row.source_system == "bidexpert.ru":
             if r.get("initial_price_state") == "zero":
                 price = "zero"

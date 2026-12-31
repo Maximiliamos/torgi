@@ -1102,3 +1102,24 @@ def test_retry_unchecked_bidexpert_prices_without_repeating_known_zero_notices()
     assert not _pending_card_fields("bidexpert.ru", {"price_missing": 10, "notice_zero": 10})
     assert not _pending_card_fields("torgi.gov.ru", {"price_unchecked": 1})
     assert _pending_card_fields("m-ets.ru", {"auction_missing": 1})
+
+def test_lost_exact_price_retries_with_complete_dates_after_cooldown():
+    factory = sessions()
+    mapped(factory, count=3)
+    now = datetime.now(timezone.utc)
+    with factory() as session:
+        rows = list(session.scalars(select(SourceLot).order_by(SourceLot.id)))
+        for index, row in enumerate(rows):
+            row.start_price = row.current_price = None
+            row.application_start_at = row.application_deadline = row.auction_at = datetime(2027, 1, 1)
+            row.raw_data = {RECEIPT: {
+                "version": 1, "checked_at_utc": (now - timedelta(minutes=30 if index == 1 else 90)).isoformat(),
+                "source_system": row.source_system, "external_id": row.external_id,
+                "source_lot_id": row.id, "sha256": "a"*64, "outcome": "completed",
+                "gap_checked": True, "bidexpert_facts_checked": True,
+                "initial_price_state": "zero" if index == 2 else "positive",
+                "initial_price_observed": True,
+            }}
+        session.commit()
+        assert candidates(session, None, "bidexpert.ru", now=now, include_complete=True,
+                          prioritize_review=True) == [rows[0].id]

@@ -73,3 +73,28 @@ def test_field_pages_snapshot_reconciles_counts_and_caps_bytes(monkeypatch):
     assert capped["count"] == 60 and capped["page_items_complete"] is False
     assert sum(len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1 for item in capped["page_items"]) <= 200
     assert len(capped["sample"]) == module.FIELD_SAMPLE_LIMIT
+
+def test_rad_unannounced_price_requires_exact_native_form_and_card_identity():
+    from bankrotai.services.publication_fields import RESOLVED
+    row = SimpleNamespace(source_system="lot-online.ru", external_id="lot-online:123", id=10,
+                          start_price=None, current_price=None, auction_at=None,
+                          auction_type="Продажа без объявления цены",
+                          lot_url="https://catalog.lot-online.ru/index.php?dispatch=products.view&product_id=123")
+    receipt = {"version": 1, "source_system": row.source_system, "external_id": row.external_id,
+               "source_lot_id": row.id, "sha256": "a"*64, "schema_fingerprint": "b"*64,
+               "outcome": "no_date_found", "positive_price_seen": False, "sales_deferred": False,
+               "observed_auction_type": row.auction_type, "source_url": row.lot_url,
+               "detail_url": row.lot_url, "requested_url": row.lot_url}
+    def price(**changes):
+        return dict(reasons(row, {"map_auction_dates_refresh": {**receipt, **changes}}))["price"]
+    assert price() == "price_not_announced" and price() in RESOLVED
+    assert row.start_price is None and row.current_price is None
+    for changes in (
+        {"external_id": "lot-online:456"}, {"source_lot_id": 99},
+        {"schema_fingerprint": None}, {"detail_url": row.lot_url.replace("123", "456")},
+        {"observed_auction_type": "Публичное предложение"}, {"positive_price_seen": True},
+        {"sales_deferred": True}, {"outcome": "source_access_error"},
+    ):
+        assert price(**changes) not in RESOLVED
+    row.start_price = 0
+    assert price() not in RESOLVED
