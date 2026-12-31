@@ -1639,6 +1639,14 @@ def resolve_lot_geo(
                     if stored_code_region == cadastral_region and stored_name_region is None:
                         region_name = definition.name
 
+    from bankrotai.services.property_address_evidence import conflicting_asset_address_claims
+    address_claim_conflict = conflicting_asset_address_claims(
+        title=title, description=description,
+        cadastral_number=cadastral_candidates[0] if cadastral_candidates else None,
+    )
+    if address_claim_conflict:
+        attempts.append({"source": "asset_address", "valid": False,
+                         "reason": "conflicting_asset_address_claims"})
     address_candidates = build_geocoding_address_candidates(
         address,
         title=title,
@@ -1828,7 +1836,7 @@ def resolve_lot_geo(
     provider_address_keys = {item.casefold() for item in provider_address_fallbacks}
     source_text = " ".join(part for part in (title, description) if part)
     supplemental = extract_best_numbered_address(source_text) if source_text else None
-    if supplemental and not cadastral_number:
+    if supplemental and not cadastral_number and not address_claim_conflict:
         supplemental = supplemental.strip(" ,.;")
         if region_name and region_name.casefold() not in supplemental.casefold():
             supplemental = f"{supplemental}, {region_name}"
@@ -1867,7 +1875,8 @@ def resolve_lot_geo(
             return accepted
 
     # Only send an object identifier or a structured property address to the reserve.
-    if bulk and os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"}:
+    if (bulk and (cadastral_candidates or not address_claim_conflict)
+            and os.getenv("GEO_BULK_NSPDMPS_FALLBACK", "").lower() in {"1", "true", "yes"}):
         from bankrotai.services.nspdmps import address_skip_reason, lookup
         number = cadastral_candidates[0] if cadastral_candidates else None
         query = address_candidates[0] if address_candidates else address
@@ -1886,7 +1895,7 @@ def resolve_lot_geo(
 
     # Optional licensed reserve for verified building addresses only, after
     # every existing cadastral/address resolver. No cadastral substitution.
-    if bulk and not cadastral_candidates and not re.search(r"(?<!\d)\d{1,2}:\d{1,2}:\d{3,9}:\d+(?!\d)", source_text):
+    if bulk and not address_claim_conflict and not cadastral_candidates and not re.search(r"(?<!\d)\d{1,2}:\d{1,2}:\d{3,9}:\d+(?!\d)", source_text):
         from bankrotai.services.yandex_geocoder import try_yandex
         if fallback := try_yandex(address=address, region_name=region_name, region_code=region_code,
                                     cadastral_number=cadastral_number, category=property_category,

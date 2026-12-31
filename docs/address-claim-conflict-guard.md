@@ -6,8 +6,8 @@ Candidate building suffix, locality, district and explicit unit identity are
 checked before ranking. If two claims conflict, the ordinary address query
 builder returns no candidates rather than falling back to either text claim
 or its stored generic field. The stored-field preference helper itself still
-preserves the input if no unambiguous evidence exists. Cadastral identity and
-independent provider proofs are not changed.
+preserves the input if no unambiguous evidence exists. Direct resolver supplemental candidates and address-only reserves also respect
+the conflict guard. Cadastral identity and independent provider proofs are not changed.
 
 Offline reproduction on the shared private 60-row sample at
 2026-12-31 16:05:28 UTC (SHA256
@@ -31,4 +31,3 @@ single-source labels and the unverified cohort in #1644 remain separate;
 this patch makes no claim that address-based matches locate apartments,
 plots, or mixed bundles. No database changes, provider/queue policy changes,
 or promotion.
-

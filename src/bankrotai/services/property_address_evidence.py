@@ -86,6 +86,9 @@ def _extract_property_scoped_address(text: str) -> str | None:
             return value
     # Explicit native asset-address labels can precede regional fields that
     # the generic extractor misses when the label contains a second word.
+    original = extract_address(clean)
+    if original:
+        return original
     clean = re.sub(r"\bадрес\s+имущества\s*:", "адрес:", clean, flags=re.I)
     return extract_address(clean)
 
