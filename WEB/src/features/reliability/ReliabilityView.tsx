@@ -428,9 +428,12 @@ function DataQualityPanel({ model }: { model: ReliabilityModel }) {
           <div className="rel-qualityIntro"><span>Актуальных публикаций</span><strong>{n(quality?.population)}</strong></div>
           {quality?.publication_fields && <details>
             <summary>Требуют проверки среди активных публикаций без двух приостановленных источников · цена {n(quality.publication_fields.filter(r => r.open && r.field === "price").reduce((a,r) => a+r.count,0))} · дата торгов {n(quality.publication_fields.filter(r => r.open && r.field === "date").reduce((a,r) => a+r.count,0))}</summary>
-            <div className="rel-kv">{quality.publication_fields.map(r => <div key={r.source+r.field+r.reason}>
-              <Dot tone={r.open ? "warn" : "neutral"} />{r.source} · {r.field === "price" ? "Цена" : "Дата"} · {r.reason}<b>{n(r.count)}</b>
-            </div>)}</div>
+            <div>{quality.publication_fields.map(r => <details key={r.source+r.field+(r.reason_code ?? r.reason)}>
+              <summary><Dot tone={r.open ? "warn" : "neutral"} />{r.source} · {r.field === "price" ? "Цена" : "Дата"} · {r.reason} <b>{n(r.count)}</b></summary>
+              {r.open && r.sample?.length ? <><p>Примеры проблемных лотов: {n(r.sample.length)} из {n(r.count)} (не полный список).</p><ul>{r.sample.map(item => <li key={item.source_lot_id}>
+                {item.lot_url && /^https?:\/\//i.test(item.lot_url) ? <a href={item.lot_url} target="_blank" rel="noreferrer">{item.external_id}</a> : item.external_id}
+              </li>)}</ul></> : <p>{r.open ? "Примеры ещё не доступны в сохранённом снимке." : "Причина отсутствия подтверждена; отдельной проверки не требуется."}</p>}
+            </details>)}</div>
           </details>}
           {fields ? <>
             <div className="rel-qualityIntro"><span>Общая полнота применимых полей</span><strong>{pct(quality?.completeness_percent)}</strong></div>

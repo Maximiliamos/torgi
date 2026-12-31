@@ -39,3 +39,15 @@ def test_legacy_trade_id_is_not_an_individual_lot():
                              description="20246-ОТПП Test", is_active=True, is_archived=False))
         db.flush()
         assert sorted((f, k) for _, f, k in gaps(db)) == [("date", "schedule"), ("price", "identity")]
+
+
+def test_field_quality_counts_all_and_caps_read_only_sample(monkeypatch):
+    from bankrotai.services import publication_fields
+    rows = [SimpleNamespace(id=i, external_id=f"lot:{i}", source_system="bidexpert.ru", lot_url=(
+        "https://bidexpert.ru/lots/1?session_token=private" if i == 1 else f"https://bidexpert.ru/lots/{i}")) for i in range(1, 21)]
+    monkeypatch.setattr(publication_fields, "gaps", lambda _: ((row, "price", "review") for row in rows))
+    result = publication_fields.field_quality(None)
+    assert len(result) == 1 and result[0]["count"] == 20 and result[0]["open"]
+    assert len(result[0]["sample"]) == publication_fields.FIELD_SAMPLE_LIMIT
+    assert result[0]["sample"][0] == {"source_lot_id": 1, "external_id": "lot:1", "lot_url": None}
+    assert result[0]["sample"][1]["lot_url"] == "https://bidexpert.ru/lots/2"

@@ -1,6 +1,7 @@
 """Field-level audit of active publications, independent of successful HTTP requests."""
 import re
 from collections import Counter, defaultdict
+from urllib.parse import parse_qsl, urlsplit
 from sqlalchemy import case, or_, select
 from bankrotai.db import SourceLot as S
 
@@ -108,9 +109,36 @@ def gaps(session):
             yield item, "date", reason
 
 
+FIELD_SAMPLE_LIMIT = 10
+
+
+def _sample_url(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or any(re.search(r"token|session|password|secret|auth|signature|key", key, re.I)
+                       for key, _ in parse_qsl(parsed.query, keep_blank_values=True))):
+            return None
+    except ValueError:
+        return None
+    return value
+
+
 def field_quality(session):
+    """One existing snapshot pass: exact counts plus bounded read-only examples."""
     counts: dict[str, Counter] = defaultdict(Counter)
+    samples: dict[tuple[str, str, str], list] = defaultdict(list)
     for row, field, reason in gaps(session):
         counts[row.source_system][field, reason] += 1
-    return [{"source": source, "field": field, "reason": LABELS[key], "count": n, "open": key not in RESOLVED}
+        if reason not in RESOLVED:
+            items = samples[row.source_system, field, reason]
+            if len(items) < FIELD_SAMPLE_LIMIT:
+                items.append({"source_lot_id": row.id, "external_id": row.external_id,
+                              "lot_url": _sample_url(row.lot_url)})
+    return [{"source": source, "field": field, "reason": LABELS[key], "reason_code": key,
+             "count": n, "open": key not in RESOLVED,
+             "sample": samples.get((source, field, key), [])}
             for source, counter in sorted(counts.items()) for (field, key), n in counter.most_common()]
