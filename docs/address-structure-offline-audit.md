@@ -50,7 +50,12 @@ so **0** unconditional exact-object address candidates. This is a structural
 forecast only, not an improvement in production or a geocoder accuracy measure.
 No actual legacy signature collision was observed in this bounded sample;
 separate synthetic regression tests demonstrate that house-only matching can
-collapse distinct letters, premises and parcel/house types. Actual address
+collapse distinct letters, premises and parcel/house types. Another synthetic
+test reproduces the existing property-address evidence helper selecting one
+of two conflicting source claims for slash vs corpus, building vs corpus, and
+the same street/number in different localities. It already refuses 12А vs 12.
+The offline consensus helper refuses all four conflicts without changing the
+production helper. Actual address
 examples and per-record evidence remain in the private local report.
 
 The parser intentionally withholds unlabelled numeric tokens, mixed/unknown

@@ -283,3 +283,15 @@ def labeled_address_roles(text: str) -> dict[str, tuple[StructuredAddress, ...]]
         if value:
             result.setdefault(role, []).append(structure_address(value, role=role))
     return {key: tuple(values) for key, values in result.items()}
+
+
+def object_address_consensus(claims: tuple[StructuredAddress, ...]) -> str:
+    """Compare separately evidenced claims without picking either address.
+
+    Equality is only of structured address components, not physical object
+    identity. Unknown/relative/role-unverified claims never establish consensus.
+    """
+    if not claims or any(c.role != "object" or c.identity_key is None for c in claims):
+        return "unverified_or_ambiguous"
+    keys = {c.identity_key for c in claims}
+    return "same_address_components" if len(keys) == 1 else "conflicting_address_components"
