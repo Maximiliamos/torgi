@@ -35,6 +35,7 @@ from typing import Callable, Optional
 from bankrotai.logic import classify_category, persist_lot, upsert_lot_events_from_raw
 from bankrotai.services.property_address_evidence import prefer_evidenced_property_address
 from bankrotai.services.torgi_gov_detail import fetch_torgi_gov_lot_detail
+from bankrotai.services.torgi_gov_pagination import extract_page_info
 
 logger = logging.getLogger(__name__)
 
@@ -1431,36 +1432,7 @@ class TorgiGovClient:
         return None
 
     def _extract_page_info(self, payload: Any) -> dict[str, Any]:
-        if not isinstance(payload, dict):
-            return {}
-        info: dict[str, Any] = {}
-
-        def merge(source: dict[str, Any]) -> None:
-            for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
-                value = source.get(key)
-                if value is None:
-                    continue
-                if key in ("number", "size", "totalPages", "totalElements") and isinstance(value, str) and value.isdecimal():
-                    value = int(value)
-                if key in info and (type(info[key]) is not type(value) or info[key] != value):
-                    raise TorgiGovClientError(f"GIS contradictory catalogue page metadata: {key}")
-                info[key] = value
-
-        # Follow the same recognized content envelope as _extract_items.
-        # Native count/position proof can be inside data.content or data.page,
-        # rather than next to the root response. Do not merge sibling branches
-        # that did not supply the actual lot list.
-        merge(payload)
-        if isinstance(payload.get("page"), dict):
-            merge(payload["page"])
-        for key in ("content", "items", "data", "results", "lotCards", "lots", "records"):
-            value = payload.get(key)
-            if isinstance(value, list):
-                break
-            if isinstance(value, dict) and self._extract_items(value)[2] is None:
-                merge(self._extract_page_info(value))
-                break
-        return info
+        return extract_page_info(payload, has_items=lambda value: self._extract_items(value)[2] is None, error_type=TorgiGovClientError)
 
     def _external_base_from_payload(self, payload: dict[str, Any]) -> str | None:
         raw_id = self._pick(payload, "id", "lotCardId", "lotId", "lotIdentifier", "lotGuid", "commonId")
