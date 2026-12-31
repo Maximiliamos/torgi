@@ -61,6 +61,7 @@ def test_procedure_read_contract_and_exact_end():
                "sha256": "a" * 64, "observed_auction_type": "Открытый аукцион",
                "checked_at_utc": "2026-12-31T12:00:00+00:00", "auction_end_at": "2027-01-05T12:00:00+03:00"}
     row.raw_data["map_auction_timing_form_v1"] = receipt
+    row.raw_data["verified_source_fields"] = {"auction_at": {**receipt, "value": row.auction_at.isoformat()}}
     class ReadSession:
         def scalar(self, statement):
             return row
@@ -70,6 +71,9 @@ def test_procedure_read_contract_and_exact_end():
     assert payload["trade_type"] == "AUCTION_OPEN"
     assert payload["trade_type_verified"] is True
     assert payload["auction_end_at"] == datetime(2027, 1, 5, 12)
+    row.auction_at = datetime(2027, 1, 5, 11)
+    assert build_lot_procedure(ReadSession(), 7)["auction_end_at"] is None
+    row.auction_at = datetime(2027, 1, 5, 10)
     receipt["auction_end_at"] = "2027-01-05"
     assert build_lot_procedure(ReadSession(), 7)["auction_end_at"] is None
     receipt["auction_end_at"] = "2027-01-05T09:00:00+03:00"
@@ -77,3 +81,38 @@ def test_procedure_read_contract_and_exact_end():
     receipt["auction_end_at"] = "2027-01-05T12:00:00+03:00"
     receipt["conflicting_date_fields"] = ["auction_at"]
     assert build_lot_procedure(ReadSession(), 7)["auction_end_at"] is None
+
+def test_conflicting_explicit_observation_fails_closed():
+    row = SimpleNamespace(source_system="example", external_id="1", auction_type="Закрытый аукцион",
+                          raw_data={"map_auction_timing_form_v1": {
+                              "source_system": "example", "external_id": "1",
+                              "status": "completed", "sha256": "a" * 64,
+                              "observed_auction_type": "Открытый аукцион",
+                              "checked_at_utc": "2026-12-31T12:00:00+00:00"}})
+    result = trade_form_payload(row)
+    assert result["trade_type"] == "UNKNOWN"
+    assert result["trade_type_verified"] is False
+    assert result["trade_type_source"] == "conflicting_native_forms"
+    row.auction_type = "auction"
+    assert trade_form_payload(row)["trade_type_verified"] is True
+
+def test_audit_counts_review_backlog_and_excludes_paused():
+    from bankrotai.services.trade_form_audit import active_trade_form_counts
+    receipt = {"source_system": "example", "external_id": "1", "status": "completed",
+               "sha256": "a" * 64, "observed_auction_type": "Открытый аукцион",
+               "checked_at_utc": "2026-12-31T12:00:00+00:00"}
+    class ReadSession:
+        def execute(self, statement):
+            assert "source_lots.is_active" in str(statement)
+            assert "source_lots.is_archived" in str(statement)
+            return [
+                SimpleNamespace(source_system="example", external_id="1", auction_type="auction",
+                                form_receipt=receipt, date_receipt=None),
+                SimpleNamespace(source_system="example", external_id="2", auction_type="auction",
+                                form_receipt=None, date_receipt=None),
+            ]
+    counts = active_trade_form_counts(ReadSession(), sources=["example", "empty", "tbankrot.ru"])
+    assert counts["example"] == {"active": 2, "verified": 1, "review_required": 1, "unknown": 1,
+                                "recognized": 1, "evidence:exact_native_receipt": 1, "evidence:stored_native_label": 1}
+    assert counts["empty"]["active"] == 0
+    assert "tbankrot.ru" not in counts
