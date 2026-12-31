@@ -166,3 +166,71 @@ def test_single_refresh_retains_exact_point_only_for_unchanged_spatial_identity(
         assert updated.current_geo_lat is None and updated.current_geo_lon is None
         assert updated.current_geo_observed_at is None
     assert snapshot.centroid_lat == 57.63
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("geo_source", ["nspd", "manual"])
+def test_canonical_region_code_alias_does_not_clear_point(context, reviewed, geo_source):
+    session, lot, record, snapshot = context
+    if reviewed:
+        record.review_status = "approved"
+    # Existing historic region code may include whitespace.
+    record.region_code = " 76"
+    record.current_geo_source = geo_source
+    session.commit()
+    lot.raw_data["region_code"] = "76"
+    result = persist_lot(session, lot)
+    session.commit()
+    assert result.region_code == "76"
+    assert result.current_geo_source == geo_source
+    assert (result.current_geo_lat, result.current_geo_lon) == (57.63, 39.87)
+    assert result.current_geo_observed_at == snapshot.observed_at
+
+
+def test_reviewed_region_name_alias_preserves_exact_point(context):
+    from bankrotai.regions import REGIONS_BY_CODE, normalize_region_code
+    session, lot, record, snapshot = context
+    record.review_status = "approved"
+    session.commit()
+    lot.region_name = REGIONS_BY_CODE["76"].aliases[0]
+    assert lot.region_name != record.region_name
+    assert normalize_region_code(lot.region_name) == "76"
+    lot.description = "Updated description"
+    result = persist_lot(session, lot)
+    assert result.current_geo_lat == 57.63
+    assert result.needs_geo_check and result.geo_input_hash is None
+
+
+def test_conflicting_late_region_change_clears_manual_projection_not_history(context):
+    session, lot, record, snapshot = context
+    record.current_geo_source = "manual"
+    snapshot.geo_source = "manual"
+    snapshot.geo_method = "manual_override"
+    session.commit()
+    lot.raw_data["region_code"] = "14"
+    result = persist_lot(session, lot)
+    assert result.current_geo_lat is None and result.needs_geo_check
+    assert snapshot.centroid_lat == 57.63 and snapshot.geo_source == "manual"
+
+
+def test_batch_region_name_alias_retains_verified_point(context):
+    from bankrotai.db import LotSyncRun
+    from bankrotai.regions import REGIONS_BY_CODE
+    from bankrotai.services.batch_persistence import persist_changed_lots_batch
+    session, lot, record, snapshot = context
+    session.add(LotSyncRun(id="batch", status="running", trigger_type="test", total_sources=1))
+    lot.region_name = REGIONS_BY_CODE["76"].aliases[0]
+    lot.description = "Refreshed text"
+    session.commit()
+    persist_changed_lots_batch(session, [lot], "batch")
+    session.commit()
+    assert record.current_geo_lat == 57.63
+    assert record.current_geo_observed_at == snapshot.observed_at
+    assert record.needs_geo_check and record.geo_input_hash is None
+
+
+def test_unrecognized_region_alias_is_not_proven_equal():
+    from bankrotai.services.geo_cadastral_retention import same_region_value
+    assert not same_region_value("76", "unknown-name")
+    assert not same_region_value("unknown-old", "unknown-new")
+    assert not same_region_value("76", "14")
