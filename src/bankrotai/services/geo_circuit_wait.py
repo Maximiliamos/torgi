@@ -59,7 +59,8 @@ def circuit_failure_policy(payload: dict[str, Any], reason: str, previous_attemp
     return meta, max(60, min(86400, seconds))
 
 
-def defer_due_circuit_waits(session_factory: Callable[[], Any], now: datetime, limit: int) -> int:
+def _defer_circuit_waits(session_factory: Callable[[], Any], now: datetime, limit: int,
+                         lot_ids: tuple[int, ...] = ()) -> set[int]:
     """Avoid submitting unchanged work until one skipped provider can reopen.
 
     Read a bounded, oldest-first set once, check Redis outside the DB transaction,
@@ -78,6 +79,7 @@ def defer_due_circuit_waits(session_factory: Callable[[], Any], now: datetime, l
             GeoFailure.error_message, ProcessedLot.geo_input_hash,
         ).join(ProcessedLot, ProcessedLot.id == GeoFailure.lot_id).where(
             *due, *scoped, GeoFailure.error_message.contains('"circuit_only":true'),
+            *((GeoFailure.lot_id.in_(lot_ids),) if lot_ids else ()),
         ).order_by(GeoFailure.last_failed_at, GeoFailure.id).limit(max(1, min(limit, 1000)))).all()
 
     deadlines: dict[str, float | None] = {}
@@ -104,8 +106,8 @@ def defer_due_circuit_waits(session_factory: Callable[[], Any], now: datetime, l
         deferred.append((row, now + timedelta(seconds=max(60, min(86400, until - _epoch(now))))))
 
     if not deferred:
-        return 0
-    changed = 0
+        return set()
+    changed: set[int] = set()
     with session_factory() as session:
         for row, deadline in deferred:
             result = session.execute(update(GeoFailure).where(
@@ -113,6 +115,28 @@ def defer_due_circuit_waits(session_factory: Callable[[], Any], now: datetime, l
                 GeoFailure.next_retry_at == row.next_retry_at, GeoFailure.error_message == row.error_message,
                 exists().where(ProcessedLot.id == row.lot_id, ProcessedLot.geo_input_hash == row.geo_input_hash, *scoped),
             ).values(next_retry_at=deadline).execution_options(synchronize_session=False))
-            changed += int(result.rowcount or 0)
+            if (result.rowcount or 0) > 0:
+                changed.add(row.lot_id)
         session.commit()
     return changed
+
+
+def defer_due_circuit_waits(session_factory: Callable[[], Any], now: datetime, limit: int) -> int:
+    return len(_defer_circuit_waits(session_factory, now, limit))
+
+
+def defer_selected_circuit_waits(session_factory: Callable[[], Any], now: datetime,
+                                 lot_ids: list[int]) -> set[int]:
+    """Recheck only selected network-lane IDs after the initial bounded preflight.
+
+    The preflight can defer its entire window while the due queue extends past
+    it, or a provider can open between preflight and selection. Compare the
+    same immutable failure generation and input hash, and return only IDs
+    actually deferred. Never suppress changed/unknown/reopened provider routes.
+    """
+    selected = tuple(dict.fromkeys(lot_ids))
+    if not selected:
+        return set()
+    if len(selected) > 1000:
+        raise ValueError("Selected GEO circuit recheck requires a bounded batch")
+    return _defer_circuit_waits(session_factory, now, len(selected), selected)
