@@ -862,7 +862,14 @@ class SberbankAstConnector(HtmlEtpConnector):
             allow_redirects=False,
         )
         try:
-            return parse_goods_card(response.json(), external_id=external_id)
+            payload_json = response.json()
+        except ValueError as exc:
+            body = response.content[:4096].decode("utf-8", errors="replace").casefold()
+            if "действия блокированы защитой этп" in body:
+                raise SourceAccessError("sberbank-ast.ru: access limited by provider protection (HTTP 200)") from exc
+            raise SourceSchemaError("sberbank-ast.ru: invalid JSON goods card response") from exc
+        try:
+            return parse_goods_card(payload_json, external_id=external_id)
         except (SberbankAstContractError, ValueError) as exc:
             raise SourceSchemaError(str(exc)) from exc
 

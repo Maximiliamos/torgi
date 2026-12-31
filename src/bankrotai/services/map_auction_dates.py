@@ -33,6 +33,7 @@ from bankrotai.services.source_auction_facts import (
     clock_outcome, required_gap, AUCTION_DATE_FIELDS, TIMING_FORM_RECEIPT, auction_timing_kind, exact_timing_form_receipt, source_auction_date, update_akosta_sealed_timing,
 )
 from bankrotai.services.stale_status_review import record_status_review, stale_clock, status_observation
+from bankrotai.services.publication_recovery import _torgi_russia_url_matches
 from bankrotai.services.mets_identity_aliases import mets_native_identity
 from bankrotai.services.map_sale_evidence import coincident_bidexpert_rows
 from bankrotai.services.date_review_budget import prioritize_card_review, wave_ids
@@ -352,21 +353,6 @@ def _mets_url_matches(url: object, native_identity: str) -> bool:
         parsed.scheme == "https"
         and parsed.hostname in {"m-ets.ru", "meetings.m-ets.ru"}
         and observed == native_identity
-    )
-
-
-def _torgi_russia_url_matches(url: object, external_id: str) -> bool:
-    match = re.fullmatch(r"torgi-russia:(\d+)", external_id)
-    if match is None or not isinstance(url, str) or not url:
-        return False
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    return (
-        parsed.scheme == "https"
-        and parsed.hostname == "xn----etbpba5admdlad.xn--p1ai"
-        and parsed.path.rstrip("/") == f"/lot/{match.group(1)}"
     )
 
 
@@ -783,6 +769,9 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                 ids = candidates(session, self.published_ids, spec.source_id, include_complete=self.refresh_closures,
                                  prioritize_zero=spec.source_id != "tbankrot.ru",
                                  prioritize_review=prioritize_card_review(self, spec))
+            if self.refresh_closures and self.published_ids is None and spec.source_id == "torgi-russia.ru":
+                from bankrotai.services.publication_recovery import conflicting_ids
+                ids = list(dict.fromkeys(conflicting_ids(session, self.exact_ids) + list(ids)))
             error = self._access_error(session, spec.source_id) if ids else None
         result.progress_total = len(ids)
         outcomes = self.outcome_counts[spec.source_id]
@@ -868,6 +857,10 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                         if observed_row is not None and not restored:
                             record_status_review(
                                 observed_row, fetched_at=fetched_at, outcome=status, detail=detail, run_id=run_id)
+                            if status == "unknown" and observed_row.source_system == "torgi-russia.ru":
+                                from bankrotai.services.publication_recovery import hold_unconfirmed_projection
+                                if hold_unconfirmed_projection(session, observed_row, run_id):
+                                    changes["projection_status"] = "unverified"
                     if self.refresh_geo_inputs and row.processed_lot_id is not None:
                         from bankrotai.services.source_detail_geo_repair import repair_source_details_for_geo
                         repair = repair_source_details_for_geo(
@@ -886,7 +879,7 @@ class MapAuctionDateRefresh(NationwideIngestionService):
                     self.bidexpert_observations["price_" + str(payload.get("initial_price_state") or "unknown")] += 1
                     self.bidexpert_observations["gallery_found" if payload.get("bidexpert_gallery_v1") else "gallery_absent"] += 1
                 outcomes[clock_outcome(detail, observed_fields)] += 1
-                changed = bool(changes or closed or geo_updated or card_facts)
+                changed = bool(changes or closed or restored or geo_updated or card_facts)
                 result.items_updated += changed
                 result.items_unchanged += not changed
                 self.field_counts.update(changes.keys())
