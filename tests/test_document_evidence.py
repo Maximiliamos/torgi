@@ -95,7 +95,7 @@ def test_exact_version_pipeline_and_conflicting_stored_value():
     session.add.assert_not_called()
 
 
-@pytest.mark.parametrize("defect", ["wrong_source", "other_lot", "old", "digest", "scope"])
+@pytest.mark.parametrize("defect", ["wrong_source", "other_lot", "old", "digest", "scope", "bad_meta"])
 def test_binding_rejected_before_decoder(defect):
     blob = NOTICE.encode()
     session, source, version, document = record(blob)
@@ -107,6 +107,8 @@ def test_binding_rejected_before_decoder(defect):
         session.scalar.return_value = 4
     elif defect == "digest":
         version.sha256 = "f" * 64
+    elif defect == "bad_meta":
+        version.metadata_json = ["untyped"]
     elif defect == "scope":
         version.metadata_json["scope"] = "procedure"
     with patch("bankrotai.services.document_evidence.read_attachment") as decoder:

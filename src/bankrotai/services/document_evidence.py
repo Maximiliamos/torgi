@@ -127,8 +127,8 @@ def inspect_version(session: Session, *, version_id: int, source_id: int,
     if (not 0 < len(content) <= MAX_BYTES or version.size_bytes != len(content)
             or hashlib.sha256(content).hexdigest() != version.sha256):
         return {"state": "review", "reason": "content_integrity"}
-    meta = version.metadata_json or {}
-    raw = source.raw_data or {}
+    meta = version.metadata_json if isinstance(version.metadata_json, dict) else {}
+    raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     lot_number = raw.get("lotNumber") or raw.get("lot_number")
     if (meta.get("scope") != "lot" or meta.get("source_external_id") != external_id
             or meta.get("native_lot_number") != str(lot_number)
