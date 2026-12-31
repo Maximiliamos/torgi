@@ -48,6 +48,20 @@ def classify_trade_form(value: object) -> tuple[str, str | None, str | None, str
         kind = "PUBLIC_OFFER"
     elif name in {"competition", "конкурс", "электронный конкурс", "открытый конкурс", "закрытый конкурс"}:
         kind = "COMPETITION"
+    elif name in {"электронный аукцион", "аукцион в электронной форме",
+                  "аукцион на повышение", "аукцион на снижение",
+                  "аукцион с открытой формой представления цены",
+                  "аукцион с открытой формой подачи предложений",
+                  "аукцион с закрытой формой подачи предложений"}:
+        kind = "AUCTION"
+        if name.endswith("подачи предложений"):
+            submission = "CLOSED" if "закрытой" in name else "OPEN"
+    elif name in {"открытые торги посредством публичного предложения",
+                  "открытые торги посредством публичного предложения (банкротство)",
+                  "публичное предложение (зк рф)"}:
+        kind = "PUBLIC_OFFER"
+    elif name == "закрытые торги посредством публичного предложения":
+        kind = "PUBLIC_OFFER_CLOSED"
     elif name in {"auction open", "open auction"} or re.match(r"^открытый аукцион(?:$| на повышени| с (?:открытой|закрытой) формой)", name):
         kind, participation = "AUCTION_OPEN", "OPEN"
     elif name in {"auction closed", "closed auction"} or re.match(r"^закрытый аукцион(?:$| на повышени| с (?:открытой|закрытой) формой)", name):
@@ -69,9 +83,10 @@ def trade_form_payload(source, *, include_auction_end: bool = True) -> dict:
     # stored observation. Generic labels and a more specific public offer
     # subtype are not contradictions; missing axes are not negative facts.
     compatible_public_offer = {kind, stored_kind} <= {"PUBLIC_OFFER", "PUBLIC_OFFER_CLOSED"}
+    compatible_auction = "AUCTION" in {kind, stored_kind} and {kind, stored_kind} <= {"AUCTION", "AUCTION_OPEN", "AUCTION_CLOSED", "AUCTION_DUTCH"}
     conflicting = bool(receipt and (
         kind != "UNKNOWN" and stored_kind != "UNKNOWN"
-        and kind != stored_kind and not compatible_public_offer
+        and kind != stored_kind and not compatible_public_offer and not compatible_auction
         or any(a and b and a != b for a, b in zip(
             (direction, submission, participation), stored_axes
         ))

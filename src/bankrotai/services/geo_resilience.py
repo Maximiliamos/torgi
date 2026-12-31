@@ -50,10 +50,11 @@ _PROBE_TO_PROVIDER = {
 
 
 class GeoProviderUnavailable(RuntimeError):
-    def __init__(self, provider: str, category: str, message: str = "") -> None:
+    def __init__(self, provider: str, category: str, message: str = "", *, retry_at: float | None = None) -> None:
         super().__init__(message or f"{provider} unavailable: {category}")
         self.provider = provider
         self.category = category
+        self.retry_at = retry_at
 
 
 @dataclass(slots=True)
@@ -300,9 +301,18 @@ def last_available_success(provider: str) -> float | None:
     return provider_health(provider).last_success_at
 
 
+def provider_circuit_deadline(provider: str, *, external: bool) -> float | None:
+    """Read explicit circuit deadlines; no probes or circuit extension."""
+    now = time.time()
+    own = provider_health(provider).circuit_open_until or 0.0
+    global_until = float(_load_json(_GLOBAL_KEY).get("circuit_open_until") or 0) if external else 0.0
+    until = max(own, global_until)
+    return until if until > now else None
+
+
 def require_provider(provider: str, *, external: bool) -> None:
     if not provider_allowed(provider, external=external):
-        raise GeoProviderUnavailable(provider, "circuit_open")
+        raise GeoProviderUnavailable(provider, "circuit_open", retry_at=provider_circuit_deadline(provider, external=external))
 
 
 def global_network_state() -> dict[str, Any]:

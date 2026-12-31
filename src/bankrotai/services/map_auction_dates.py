@@ -149,7 +149,7 @@ def _candidate_rows(session, published_ids, source):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
                        SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at, SourceLot.is_active,
-                       SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price, SourceLot.current_price).where(
+                       SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price, SourceLot.current_price, SourceLot.lot_url).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
         yield from session.execute(query)
@@ -223,10 +223,11 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
                          and receipt.get("external_id") == row.external_id)
         if not exact_receipt or (checked is not None and checked > current):
             checked = None
-        item = SimpleNamespace(**row._mapping)
-        item.raw_data = raw
+        item = SimpleNamespace(**{**row._mapping, "raw_data": raw})
+        from bankrotai.services.publication_fields import reasons, RESOLVED
+        price_reasons = {k for f, k in reasons(item, raw) if f == "price"} if prioritize_review else set()
         if checked is not None and current - checked < MAX_AGE:
-            if (not required_gap(item)
+            if ((not required_gap(item) and "lost" not in price_reasons)
                     or ((receipt.get("gap_checked") or not receipt.get("outcome"))
                         and current - checked < timedelta(hours=1))):
                 continue
@@ -238,8 +239,7 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
         from bankrotai.services.roseltorg_dates import confirmed_day
         start_missing = (source_auction_date(item, "application_start_at") is None and not confirmed_day(item)
                          and auction_timing_kind(item) != "direct_sale")
-        from bankrotai.services.publication_fields import reasons, RESOLVED
-        price_gap = prioritize_review and any(f == "price" and k not in RESOLVED for f, k in reasons(item, raw))
+        price_gap = bool(price_reasons - RESOLVED)
         if price_gap and not core_missing and not start_missing:
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), -2, row.id))
         elif (prioritize_review and source == "bidexpert.ru" and not row.start_price
