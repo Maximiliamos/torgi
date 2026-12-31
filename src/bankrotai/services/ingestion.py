@@ -282,13 +282,10 @@ class NationwideIngestionService:
             )
 
     def _expire_elapsed_auctions(self, *, now: datetime | None = None) -> int:
-        """Archive only using an explicit terminal source status.
-
-        Even a fully elapsed stored public-offer schedule can be superseded.
-        Neither it nor an auction start clock proves that a publication closed.
-        """
+        from bankrotai.services.auction_expiry import archive_elapsed
         observed_at = now or trusted_utc_now().replace(tzinfo=None)
-        archived = last_id = 0
+        archived = archive_elapsed(self, observed_at)
+        last_id = 0
         while True:
             # Bounded PK windows avoid a production statement_timeout on large JSON rows.
             with self.session_factory() as session:
