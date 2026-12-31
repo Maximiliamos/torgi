@@ -1,5 +1,7 @@
 from unittest.mock import Mock, patch
 
+import pytest
+
 from bankrotai import geo
 from bankrotai.services.photon_search import queries, region_bbox
 
@@ -70,3 +72,33 @@ def test_fractional_number_bypasses_rejected_structured_syntax_but_stays_exact()
             "Московская область, г. Пушкино, пл. Советская, д. 1/7") is None
         assert get.call_count == 2
         assert get.call_args.args[0].endswith("/api")
+
+
+@pytest.mark.parametrize("house", ["7-12", "8-144", "30-12"])
+def test_digit_hyphen_digit_uses_free_text_and_preserves_entire_number(house):
+    search = list(queries(f"г. Мытищи, пл. Советская, д. {house}", [], "мытищи",
+                          ("площадь", "советская"), house, "50"))
+    assert [route for route, params in search] == ["api", "api"]
+    assert all(params["q"].endswith(house) for _, params in search)
+    assert all(params["layer"] == "house" for _, params in search)
+
+
+@pytest.mark.parametrize("house", ["7", "144", "77a"])
+def test_ordinary_house_number_still_uses_structured_first(house):
+    search = list(queries("Мытищи", [], "мытищи", ("улица", "советская"), house, "50"))
+    assert [route for route, _ in search] == ["structured", "api"]
+
+
+@pytest.mark.parametrize("offered,accepted", [("7", False), ("12", False), ("7-12", True)])
+def test_numeric_hyphen_photon_exact_match_required(offered, accepted):
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [37.8, 56.0]},
+        "properties": {"city": "Мытищи", "street": "Советская площадь", "housenumber": offered,
+                       "state": "Московская область"}}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        result = geo.PhotonGeocoder("http://photon").geocode(
+            "Московская область, г. Мытищи, пл. Советская, д. 7-12")
+        assert (result is not None) == accepted
+        assert all(call.args[0].endswith("/api") for call in get.call_args_list)
+        assert all(call.kwargs["params"]["q"].endswith("7-12") for call in get.call_args_list)
