@@ -38,8 +38,16 @@ def build_geocoding_address_candidates(
 ) -> list[str]:
     """Build conservative Nominatim queries from Russian auction-card addresses."""
     from bankrotai.services.property_address_evidence import (
-        prefer_evidenced_property_address,
+        conflicting_asset_address_claims, prefer_evidenced_property_address,
     )
+
+    # No independently confirmed building identity: avoid reintroducing a
+    # conflicting text address through either the fallback or supplemental
+    # candidate. The cadastral lookup remains independent.
+    if conflicting_asset_address_claims(
+        title=title, description=description, cadastral_number=cadastral_number,
+    ):
+        return []
 
     # Historical rows may still carry a seller/organizer address while the
     # asset's own title or description specifies its true street and building.

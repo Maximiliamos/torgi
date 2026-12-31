@@ -356,3 +356,27 @@ def test_legacy_cadastral_district_does_not_create_false_region_mismatch() -> No
     )
     assert valid is True
     assert reason == "validated"
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("г. Тверь, ул. Лесная, д. 12/1", "г. Тверь, ул. Лесная, д. 12, корпус 1"),
+    ("г. Тверь, ул. Лесная, д. 7, стр. 2", "г. Тверь, ул. Лесная, д. 7, корп. 2"),
+    ("г. Тверь, ул. Лесная, д. 7", "г. Ржев, ул. Лесная, д. 7"),
+    ("г. Тверь, ул. Лесная, д. 12а", "г. Тверь, ул. Лесная, д. 12"),
+    ("г. Тверь, ул. Лесная, д. 7, кв. 2", "г. Тверь, ул. Лесная, д. 7, кв. 3"),
+])
+def test_conflicting_numbered_asset_claims_do_not_reenter_geocoding(left, right):
+    title, description = (
+        "Адрес имущества: Тверская область, " + left,
+        "Адрес имущества: Тверская область, " + right,
+    )
+    assert extract_asset_property_address(title=title, description=description) is None
+    assert build_geocoding_address_candidates(None, title=title, description=description) == []
+    assert build_geocoding_address_candidates(left, title=title, description=description) == []
+
+
+def test_equivalent_numbered_asset_claims_keep_candidates():
+    title = "Адрес имущества: г. Тверь, ул. Лесная, д. 12, корп. 2"
+    description = "Адрес имущества: город Тверь, улица Лесная, дом 12, корпус 2"
+    assert extract_asset_property_address(title=title, description=description)
+    assert build_geocoding_address_candidates(None, title=title, description=description)

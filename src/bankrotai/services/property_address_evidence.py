@@ -84,6 +84,9 @@ def _extract_property_scoped_address(text: str) -> str | None:
         value = _clean_address(landmark.group(1))
         if value:
             return value
+    # Explicit native asset-address labels can precede regional fields that
+    # the generic extractor misses when the label contains a second word.
+    clean = re.sub(r"\bадрес\s+имущества\s*:", "адрес:", clean, flags=re.I)
     return extract_address(clean)
 
 
@@ -99,18 +102,10 @@ def property_address_precision(value: str | None) -> int:
     return 4 * (street and house) + 2 * street + 2 * house + region + locality + unit
 
 
-def extract_asset_property_address(
-    *, title: str | None = None, description: str | None = None,
-    cadastral_number: str | None = None,
-) -> str | None:
-    """Extract explicit *asset* address, never a generic seller/venue label.
-
-    Ignore addresses conflicting with a known cadastral region. If the title
-    and description each assert conflicting numbered street/building addresses
-    without an independently verified identity, refuse to choose either.
-    """
+def _asset_address_candidates(
+    title: str | None, description: str | None, cadastral_number: str | None,
+) -> list[tuple[int, str]]:
     cad_region = region_code_from_cadastral_number(cadastral_number)
-
     candidates: list[tuple[int, str]] = []
     for text in (title, description):
         if not text:
@@ -123,35 +118,67 @@ def extract_asset_property_address(
         if cad_region and detected and detected != cad_region:
             continue
         candidates.append((property_address_precision(address), address))
-    if not candidates:
-        return None
-    def street_house_key(value: str) -> tuple[str, str] | None:
-        street = re.search(
-            r"\b(ул\.?|улица|пр-?кт|пр-т|проспект|шоссе|переулок|пер\.|"
-            r"проезд|набережная|площадь)\s+([^,;.]+)",
-            value, re.IGNORECASE,
-        )
-        house = re.search(
-            r"\b(?:д\.|дом|вл\.|владение)\s*[№#]?\s*(\d+[а-яa-z]?)",
-            value, re.IGNORECASE,
-        )
-        if not street or not house:
-            return None
-        kind = street.group(1).casefold().strip(".")
-        kind = {
-            "ул": "улица", "пр-кт": "проспект", "пркт": "проспект",
-            "пр-т": "проспект", "пер": "переулок",
-        }.get(kind, kind)
-        name = re.sub(r"[^а-яёa-z0-9]+", "", street.group(2).casefold())
-        return kind + name, house.group(1).casefold()
+    return candidates
 
-    signatures = {
-        signature for _, address in candidates
-        if (signature := street_house_key(address)) is not None
-    }
-    # Two different building claims in the same verified lot mean review,
-    # not an arbitrary ranking between title and description.
-    if len(signatures) > 1:
+
+def _numbered_street_claim(value: str) -> tuple[str, str, str, str, str] | None:
+    from bankrotai.services.geo_feature_precision import (
+        expected_locality_name, explicit_municipal_district, property_number,
+        property_street,
+    )
+    # Only compare explicit street/building assertions; never promote an
+    # unlabelled numeric token or an address belonging to a different role.
+    if not _HOUSE.search(value):
+        return None
+    street = property_street(value)
+    number = property_number(value)
+    if not street or not number:
+        return None
+    unit_parts = re.findall(
+        r"(?<!\w)(кв\.?|квартира|пом\.?|помещение|комната|офис|лит\.?|литера)"
+        r"\s*[№#]?\s*([0-9]+[а-яa-z]?|[а-яa-z])(?=\s|[,;]|$)",
+        value.casefold(), re.I,
+    )
+    unit_names = {"кв": "квартира", "пом": "помещение", "лит": "литера"}
+    units = "|".join(sorted(
+        unit_names.get(kind.strip("."), kind) + "=" + identifier
+        for kind, identifier in unit_parts
+    ))
+    return (
+        " ".join(street), number, expected_locality_name(value),
+        explicit_municipal_district(value), units,
+    )
+
+
+def _conflicting_candidates(candidates: list[tuple[int, str]]) -> bool:
+    claims = [claim for _, addr in candidates if (claim := _numbered_street_claim(addr))]
+    if len(claims) != 2:
+        return False
+    left, right = claims
+    # House suffixes (slash, corpus, building, letters) are part of identity.
+    # Missing locality/district/unit is not evidence of a different value;
+    # two conflicting explicit values are. Distinct explicit unit types are
+    # not collapsed into the same address.
+    return left[:2] != right[:2] or any(
+        a and b and a != b for a, b in zip(left[2:], right[2:])
+    )
+
+
+def conflicting_asset_address_claims(
+    *, title: str | None = None, description: str | None = None,
+    cadastral_number: str | None = None,
+) -> bool:
+    """Detect mutually contradictory numbered street assertions."""
+    return _conflicting_candidates(_asset_address_candidates(title, description, cadastral_number))
+
+
+def extract_asset_property_address(
+    *, title: str | None = None, description: str | None = None,
+    cadastral_number: str | None = None,
+) -> str | None:
+    """Extract explicit asset address; refuse contradictory numbered claims."""
+    candidates = _asset_address_candidates(title, description, cadastral_number)
+    if not candidates or _conflicting_candidates(candidates):
         return None
     return max(candidates, key=lambda candidate: candidate[0])[1]
 
