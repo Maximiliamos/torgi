@@ -276,7 +276,21 @@ def exact_land_overrides_vehicle_classifier(classifier: str, title: str, descrip
     listed=norm(primary_object_title(listing_title)) if listing_title else primary
     land=re.compile(r"^земельн\w*\s+участ(?:ок|ка)\b",re.I)
     text=title+" "+description
-    return bool(norm(classifier)==label and land.search(primary) and land.search(listed)
+    # The exact native 8944-ОТПП lot 1 names a fractional land interest:
+    # both title and complete asset description state the same 3/4 share.
+    # Resolve the category contradiction, but leave the share-exclusion
+    # policy intact; this is not permission to publish the asset on the map.
+    share = re.compile(r"^([1-9]\d{0,7})\s*/\s*([1-9]\d{0,7})\s+доли\s+на\s+земельный\s+участок\b")
+    stated = re.findall(r"\bразмер\s+доли\s*:\s*([1-9]\d{0,7})\s*/\s*([1-9]\d{0,7})\b", norm(description))
+    primary_share, listed_share = share.match(primary), share.match(listed)
+    fraction_ok = bool(primary_share and listed_share
+        and primary_share.groups() == listed_share.groups()
+        and stated == [primary_share.groups()]
+        and int(primary_share[1]) < int(primary_share[2])
+        and land.search(norm(description))
+        and len(re.findall(r"\bземельн\w*\s+участ(?:ок|ка)\b", description, re.I)) == 1
+        and not re.search(r"\b(?:жилой\s+дом|квартира|гараж|строение|помещение|сооружение|оборудование)\w*\b", text, re.I))
+    return bool(norm(classifier)==label and ((land.search(primary) and land.search(listed)) or fraction_ok)
                 and re.search(r"\bземельн\w*\s+участ(?:ок|ка)\b",description,re.I)
                 and classify_etp_category(title)==classify_etp_category(description)=="land"
                 and len(set(_CAD.findall(text)))==1 and not explicit_nonproperty_category(title)
@@ -380,11 +394,15 @@ def parse_lot(doc, notice_doc, url: str, expected: Row | None=None, external_id:
         upcoming=next((x for x in periods if datetime.fromisoformat(x["starts_at"])>now),None)
         if upcoming: next_price,next_at=upcoming["price"],datetime.fromisoformat(upcoming["starts_at"])
     else: current=amount
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import PROOF, movable_receipt
+    movable = (movable_receipt(external_id=ident,url=url,title=title,description=description,
+        classifier=classifier,cadastral_number=cad[0] if cad else None,address=address,category=category)
+        if expected is None or norm(expected.title)==norm(title) else None)
     return NormalizedLot(external_id=ident,source="akosta",source_system=SOURCE,title=title[:500],
         description=description[:5000],category=category,region_slug=None,region_name=region,
         address=address,cadastral_number=cad[0] if len(cad)==1 else None,vin=None,area=area,
         start_price=amount,current_price=current,auction_status="active" if active else _status(status),
-        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"classification_correction":classification_correction,"offer_deposit_deadline":offer_deposit_deadline,"public_offer_schedule":periods,"akosta_sealed_timing_v1":sealed_timing},
+        lot_url=url,source_url=url,detail_level="detail",raw_data={"native_notice":notice,"native_lot":number,"source_scope":SCOPE,"classifier":classifier,"classification_correction":classification_correction,"offer_deposit_deadline":offer_deposit_deadline,"public_offer_schedule":periods,"akosta_sealed_timing_v1":sealed_timing,**({PROOF:movable} if movable else {})},
         platform_name="А-КОСТА",platform_code="akosta",procedure_number=notice,notice_number=notice,
         application_start_at=start,application_deadline=end,auction_at=auction,auction_type=form,
         auction_timezone="Europe/Moscow",public_offer_schedule=periods,next_interval_price=next_price,next_price_reduction_at=next_at,deposit_amount=current_deposit,

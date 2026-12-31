@@ -27,6 +27,10 @@ def exclusion_reason(lot):
     if category:
         return "explicit_primary_" + category
     raw = lot.raw_data if isinstance(lot.raw_data, dict) else {}
+    if getattr(lot, "source_system", None) == "akosta.info":
+        from bankrotai.connectors.etp_sources.akosta_asset_evidence import verified_movable_exclusion
+        if verified_movable_exclusion(lot, raw):
+            return "explicit_akosta_exact_movable"
     if (getattr(lot, "source_system", None) in {"zakazrf.ru", "utender.ru"}
             and getattr(lot, "detail_level", None) == "detail"
             and raw.get("detail_status_verified") is True
