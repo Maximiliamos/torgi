@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import Base, CanonicalLot, MapDataset, MapTile, ProcessedLot, SourceLot
-from bankrotai.services.map_dataset_audit import compare, dataset_membership
+from bankrotai.services.map_dataset_audit import compare, current_exclusion_reason, dataset_membership
 from bankrotai.services.map_builder import POINT_ZOOM
 
 
@@ -85,3 +85,20 @@ def test_unknown_and_identical_versions_fail_closed(db):
         compare(db, "a", "b")
     with pytest.raises(ValueError, match="different"):
         compare(db, "a", "a")
+
+
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"source_sale_eligible": False}, "source_sale_flag_false"),
+    ({"source_geo_identity_available": False}, "geo_identity_unavailable"),
+    ({"official_transaction": "RENT"}, "sale_filter_rejected"),
+])
+def test_diff_explains_property_rejection_before_region_checks(evidence, reason):
+    row = {
+        "id": 1, "duplicate_of_id": None, "processed_terminal": False,
+        "source_terminal": False, "is_archived": False,
+        "primary_source_archived": False, "primary_source_active": True,
+        "centroid_lat": 57.62, "centroid_lon": 39.88,
+        "region_code": "76", "category": "land", "title": "Земельный участок",
+        **evidence,
+    }
+    assert current_exclusion_reason(row) == reason

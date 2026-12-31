@@ -35,6 +35,7 @@ from typing import Callable, Optional
 from bankrotai.logic import classify_category, persist_lot, upsert_lot_events_from_raw
 from bankrotai.services.property_address_evidence import prefer_evidenced_property_address
 from bankrotai.services.torgi_gov_detail import fetch_torgi_gov_lot_detail
+from bankrotai.services.torgi_gov_pagination import extract_page_info
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +349,11 @@ class TorgiGovClient:
             raise TorgiGovClientError(f"GIS catalogue schema is unverified: {structure_warning}")
         total_pages = self._extract_total_pages(payload)
         page_info = self._extract_page_info(payload)
+        native_pages = page_info.get("totalPages")
+        if type(native_pages) is int or (isinstance(native_pages, str) and native_pages.isdecimal()):
+            if total_pages is not None and total_pages != int(native_pages):
+                raise TorgiGovClientError("GIS contradictory catalogue page metadata: totalPages")
+            total_pages = int(native_pages)
 
         normalize_started = time.perf_counter()
         lots: list[NormalizedLot] = []
@@ -1426,16 +1432,7 @@ class TorgiGovClient:
         return None
 
     def _extract_page_info(self, payload: Any) -> dict[str, Any]:
-        if not isinstance(payload, dict):
-            return {}
-        source = payload.get("page") if isinstance(payload.get("page"), dict) else payload
-        info: dict[str, Any] = {}
-        for key in ("number", "size", "last", "first", "hasNext", "totalPages", "totalElements"):
-            if isinstance(source, dict) and key in source:
-                info[key] = source.get(key)
-            elif key in payload:
-                info[key] = payload.get(key)
-        return info
+        return extract_page_info(payload, has_items=lambda value: self._extract_items(value)[2] is None, error_type=TorgiGovClientError)
 
     def _external_base_from_payload(self, payload: dict[str, Any]) -> str | None:
         raw_id = self._pick(payload, "id", "lotCardId", "lotId", "lotIdentifier", "lotGuid", "commonId")

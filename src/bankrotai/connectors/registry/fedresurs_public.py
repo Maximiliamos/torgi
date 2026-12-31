@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ from bankrotai.logic import _to_datetime
 from bankrotai.services.asset_category import classify_category
 from bankrotai.services.fedresurs_location import asset_region_codes, extract_property_address
 from bankrotai.regions import REGIONS_BY_CODE
+
+
+TRANSPORT_ENV = "FEDRESURS_TRANSPORT"
 
 
 class FedresursPublicError(RuntimeError):
@@ -119,6 +123,8 @@ class FedresursBiddingsConnector(AuctionConnector):
         self._refusal: str | None = None
 
     def _request(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        if os.environ.get(TRANSPORT_ENV, "public") != "public":
+            raise FedresursPublicError("Fedresurs non-public transport selected; JSON request stopped")
         if self._refusal:
             raise FedresursPublicError(self._refusal)
         from bankrotai.services.fedresurs_request_budget import wait_for_request

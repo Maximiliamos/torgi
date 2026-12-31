@@ -303,6 +303,9 @@ def test_exact_8944_fractional_land_conflict_is_resolved_but_share_remains_exclu
      "Компактная прикроватная тумба из светлого дерева с тремя выдвижными ящиками"),
     (80, "707267682048474C573E6F727758716C67203835363A343B",
      "Классический кожаный диван в стиле Честерфилд с характерной каретной стяжкой (капитоне) и закругленными подлокотниками"),
+    (101, "ABCDEF0102030405060708090A0B0C0D", "Настольная лампа"),
+    (102, "ABCDEF0102030405060708090A0B0C0E", "Двухкамерный холодильник из нержавеющей стали с вертикальными ручками-толкателями"),
+    (103, "ABCDEF0102030405060708090A0B0C0F", "Консоль Example от бренда Sample Model"),
 ])
 def test_exact_8925_furniture_review_can_be_excluded_without_archival(number, token, title):
     from dataclasses import replace
@@ -382,3 +385,183 @@ def test_akosta_bounded_grammar_fails_closed_for_ambiguous_or_mixed_assets(title
     assert movable_receipt(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
         title=title, description=title, classifier="Банкротство / Прочее",
         cadastral_number=None, address=None, category="other") is None
+
+
+@pytest.mark.parametrize("title", [
+    "Классическое полукресло в стиле Людовика XVI (2 штуки)",
+    "Прикроватная тумба Example от фабрики Sample",
+    "Прикроватная тумбочка Example от итальянского бренда Sample",
+    "Зеркальный телескоп, который похож на модель Example Sample",
+    "Большой металлический гонг на специальной подставке",
+    "Деревянный журнальный столик тёмно-коричневого цвета с нижней полкой для хранения",
+    "Прикроватная тумба в современном стиле с выдвижным ящиком и нижней полкой",
+    "Двухкамерный холодильник из нержавеющей стали с вертикальными ручками-толкателями",
+    "Премиальная стойка для Hi-Fi",
+    "Приставной столик в стиле китайского Чиппендейла или шинуазри",
+    "Обеденный стул Example Sample и современный обеденный стул Sample",
+    "Настольная лампа в стиле рустик",
+    "Керамическая настольная лампа",
+    "Традиционный буфет-витрина в георгианском стиле из коллекции Example от американского бренда Sample Furniture",
+    "Тёмно-коричневая деревянная консоль или приставной столик с выдвижными ящиками и открытыми полками",
+    "Классическое кресло выделяется элегантной утяжкой пуговицами на высокой спинке",
+    "Изголовье кровати",
+    "Бежевый пуфик из мягкой кожи на низких резных ножках",
+    "Деревянная односпальная кровать с матрасом в ромбовидную стежку и прикроватной тумбой",
+    "Вертикальная морозильная камера Example (высота 171 см., ширина 59,5 см.)",
+    "Декоративная этническая скульптура Example (испанский бренд Sample) высотой 210 см., шириной 50 см., глубиной 30, см.",
+    "Традиционное китайское кресло (2 штуки) со столиком, изготовленные из твердых пород дерева",
+    "Диван ИКЕА ЭКТРОП со съёмным чехлом",
+    "Кресло ИКЕА ЭКТРОП",
+    "Темно-коричневый комод",
+    "Темно-коричневый стол",
+    "Стул IKEA EXAMPLE (2 штуки)",
+    "Настольная лампа",
+    "Письменный стол Example от фабрики Sample Model, выполненный в современном стиле с элементами ар-деко",
+    "High-End аппаратура, которая внешне и по конструктивным особенностям напоминает модель Example AB-01",
+    "Темно-серая тумба или низкий столик с двумя открытыми полками в стиле мебели IKEA",
+    "Напольная акустическая система, которая внешне похожа на модель Example Sample Model французского производителя",
+    "Классический напольный торшер с темной точеной деревянной стойкой и светлым коническим абажуром",
+    "Точеный подсвечник классической формы",
+    "Консоль Example от бренда Sample Model",
+    "Классическое винтажное кресло в стиле Людовика XV с мягкой обивкой и резными деревянными ножками (2 штуки)",
+    "Традиционная двухъящичная тумба (прикроватный столик) из коллекции Example Sample от американского бренда Sample Model",
+    "Классическое кресло в стиле Людовика XV с резным белым деревянным каркасом и коричневой шелковистой обивкой",
+    "Классический деревянный комод из массива дерева с множеством выдвижных ящиков и резными ручками",
+    "Настольная лампа с квадратным деревянным основанием и белым тканевым абажуром",
+    "Стул, дизайн которого внешне напоминает модель Example 1 от итальянского производителя Sample 1920",
+    "Двухдверный шкаф-купе с белыми или кремовыми фасадами в лаконичной темной рамке (профиле).",
+    "Большой деревянный шкаф-купе с раздвижными дверями и текстурой под натуральное дерево (орех или гикори)",
+    "Декоративный фонарь или подвесной светильник из бамбука, созданный на основе винтажной рыболовной ловушки (3 штуки)",
+    "Классическое кресло с высокой спинкой и мягкой подушкой в красно-терракотовой гамме",
+    "Профессиональный саммит-тренажер (климбер-эллипсоид) модели Example Sample 99Ab Example Trainer",
+    "Беговая дорожка модели Example Sample T3 с фирменной системой амортизации бегового полотна Example",
+    "Односпальная кровать с мягким коричневым изголовьем и ярким узорчатым покрывалом",
+    "Деревянный открытый стеллаж, похожий на популярные модели мебели для хранения от IKEA",
+    "Деревянный стеллаж-этажерка из натурального дерева с реечными полками, похожий на универсальные модели для хранения",
+    "Пуф-глайдер с маятниковым механизмом качения (например, модель Example Sample или аналогичный пуф фабрики Model)",
+    "Классическое кресло в традиционную красно-синюю шотландскую клетку (tartan) с мягкими округлыми подлокотниками",
+    "Боевой щит народа даяков с острова Борнео (Индонезия/Малайзия), известный как клиау (kliau) или терабаи",
+    "Журнальный столик с насыщенным красно-коричневым оттенком дерева",
+])
+def test_new_bounded_movable_object_phrase(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=title, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    assert movable_receipt(**kwargs)
+    for suffix in (" и земельный участок", " в жилом доме", "; здание"):
+        assert not movable_receipt(**{**kwargs, "title": title + suffix, "description": title + suffix})
+        assert not movable_receipt(**{**kwargs, "description": title + suffix})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, д. 1"})
+    assert not movable_receipt(**{**kwargs, "category": "real_estate"})
+
+
+def test_akosta_ambiguous_art_still_requires_review():
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    title = "Традиционная настенная роспись"
+    assert not movable_receipt(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+        title=title, description=title, classifier="Банкротство / Прочее",
+        cadastral_number=None, address=None, category="other")
+
+
+@pytest.mark.parametrize("description", [
+    "Двуспальная кровать с высоким мягким изголовьем оформлена вертикальными декоративными строчками и оснащена ортопедическим основанием с ламелями",
+    "Письменный стол с деревянной отделкой, двумя боковыми ящиками слева и тумбой с двумя выдвижными ящиками справа под столешницей",
+    "Книжный стеллаж серии Example Design, созданный архитектором Иван Иванов (Ivan Ivanov) и Петр Петров (Petr Petrov) для итальянской фабрики Example 1920",
+    "Двухъящичная тумба или прикроватный столик из коллекции Example Sample от Brand Model из массива вишни в традиционном стиле с изящными резными ножками и классической фурнитурой",
+    "Керамическая настольная лампа в стиле ретро с цветами и птицами с бежевым плиссированным абажуром на резной деревянной подставке",
+    "Прикроватная тумба, которая похожа на изделия итальянских брендов современного класса, таких как тумбы фабрики Example Sample",
+    "Деревянная двуспальная кровать с ортопедическим основанием на ламелях и мягким светлым изголовьем с вертикальной прострочкой",
+    "Белый шкаф-пенал с комбинированными секциями: закрытым верхним отделением, открытыми полками посередине и двумя выдвижными ящиками с металлическими ручками снизу.",
+    "Традиционное китайское низкое кресло с подлокотниками (в стиле династий Мин или Цин), выполненное из бамбука или твердых пород дерева с лаковым покрытием сиденья (2 штуки)",
+    "Традиционная индонезийская теневая кукла ваянг кулит (wayang kulit), изготовленная из расписанной и перфорированной кожи (обычно буйволиной)",
+    "Традиционное балийское черно-белое полотно (вероятно, тушь или акрил на ткани/холсте), выполненное в стиле балийской народной живописи (например, школы Батуан, традиций Убуда или творчества балийских мастеров вроде Example Author / Another Artist), изображающее многофигурную мифологическую или религиозную сцену с божествами, духами и животными в плотных зарослях и орнаментах",
+    "Классическая обеденная группа из деревянного стола со светлой скатертью и стульев с резными каркасами и спинками из ротанга (палхи / кане)",
+])
+def test_native_120_character_title_requires_complete_safe_description(description):
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import PROOF, movable_receipt, verified_movable_exclusion
+    title = description[:120].strip()
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=description, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    proof = movable_receipt(**kwargs)
+    assert proof and proof["version"] == 2 and proof["description_sha256"]
+    lot = SimpleNamespace(external_id=kwargs["external_id"], source_system="akosta.info",
+                          detail_level="detail", lot_url=URL, title=title, description=description,
+                          cadastral_number=None, address=None, category="other")
+    raw = {PROOF: proof, "classifier": kwargs["classifier"]}
+    assert verified_movable_exclusion(lot, raw)
+    for suffix in (" и земельный участок", "; помещение", " и иной предмет", " неизвестный хвост"):
+        assert not movable_receipt(**{**kwargs, "description": description + suffix})
+    assert not movable_receipt(**{**kwargs, "title": title[:-1]})
+    lot.description = description[:-1]
+    assert not verified_movable_exclusion(lot, raw)
+    lot.description = description
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+    lot.description += " и помещение"
+    assert not verified_movable_exclusion(lot, raw)
+
+
+def test_native_specialized_machine_needs_exact_classifier_and_asset():
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    title = "Фронтальный погрузчик Example A903"
+    classifier = "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Специализированная техника"
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL, title=title, description=title,
+                  classifier=classifier, cadastral_number=None, address=None, category="vehicle")
+    assert movable_receipt(**kwargs)
+    assert not movable_receipt(**{**kwargs, "classifier": "Банкротство / Прочее"})
+    assert not movable_receipt(**{**kwargs, "title": "Техника", "description": "Техника"})
+    assert not movable_receipt(**{**kwargs, "description": title + " и склад"})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+
+
+@pytest.mark.parametrize("description,classifier,category", [
+    ("Двуспальная кровать с высоким мягким изголовьем оформлена вертикальными декоративными строчками и оснащена ортопедическим основанием с ламелями",
+     "Банкротство / Прочее", "other"),
+    ("Фронтальный погрузчик Example A903",
+     "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Специализированная техника", "vehicle"),
+])
+def test_new_native_movable_proof_through_parser_entrypoint(description, classifier, category):
+    from dataclasses import replace
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import PROOF
+    from bankrotai.services.source_eligibility_evidence import exclusion_reason
+    title = description[:120].strip()
+    row = replace(a.filtered_catalogue(soup(listing()))[2][0], title=title)
+    base = detail().replace(item("Лот № 1", "Земельный участок"), item("Лот № 1", title))
+    base = base.replace(item("Предмет торгов (полностью)",
+                             "Земельный участок площадью 600 кв. м, кадастровый номер 34:02:110003:509, адрес: тестовый адрес"),
+                        item("Предмет торгов (полностью)", description))
+    base = base.replace("Земельные участки", classifier)
+    lot = a.parse_lot(soup(base), soup(notice()), URL, row, external_id=f"akosta.info:{NUMBER}:1:{TOKEN}")
+    assert lot.category == category and lot.raw_data[PROOF]["version"] == 2
+    assert exclusion_reason(lot) == "explicit_akosta_exact_movable"
+
+
+@pytest.mark.parametrize("title,description,classifier,category", [
+    ("Isuzu Fargo 1995 год", "Isuzu Fargo 1995 год",
+     "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Средства транспортные прочие, не включенные в другие группировки", "vehicle"),
+    ("Mitsubishi Fuso 2001 года", "Mitsubishi Fuso 2001 года",
+     "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Средства транспортные прочие, не включенные в другие группировки", "vehicle"),
+    ("Товарно-материальные ценности",
+     "Товарно-материальные ценности, запчасти и комплектующие, в том числе автотовары, электро- аудио- и видеотовары, товары для дома",
+     "Банкротство / Прочее", "other"),
+    ("Вещи мужские, женские, аксессуары, отпариватель (2 шт), ионизатор, принтер НР, ноутбук",
+     "Вещи мужские, женские, аксессуары (100 кг), отпариватель (2 шт), ионизатор, принтер НР (в нерабочем состоянии), ноутбук (в нерабочем состоянии, нет блока питания)",
+     "Банкротство / Материальные активы / товары народного потребления / Одежда, спецодежда", "other"),
+])
+def test_native_category_and_closed_movable_composition_reject_mixed_assets(title, description, classifier, category):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=description, classifier=classifier,
+                  cadastral_number=None, address=None, category=category)
+    proof = movable_receipt(**kwargs)
+    assert proof and proof["version"] == 2 and proof["description_sha256"]
+    for suffix in (" и помещение", " и земельный участок", " и неизвестное имущество"):
+        assert not movable_receipt(**{**kwargs, "description": description + suffix})
+    assert not movable_receipt(**{**kwargs, "title": "Имущество"})
+    assert not movable_receipt(**{**kwargs, "classifier": "unknown"})
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})

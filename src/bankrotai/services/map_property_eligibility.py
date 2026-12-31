@@ -4,7 +4,7 @@ from typing import Any
 import json
 
 from bankrotai.domain import NormalizedLot
-from bankrotai.services.real_estate_filter import is_sale_real_estate_lot
+from bankrotai.services.real_estate_filter import is_real_estate_lot, is_sale_real_estate_lot
 
 
 def map_property_evidence_columns() -> tuple:
@@ -36,9 +36,12 @@ def map_source_join_condition():
                 SourceLot.external_id == ProcessedLot.external_id)
 
 
-def map_property_eligible(row: Mapping[str, Any]) -> bool:
-    if row.get("source_sale_eligible") is False or row.get("source_geo_identity_available") is False:
-        return False
+def map_property_rejection_reason(row: Mapping[str, Any]) -> str | None:
+    """Report the first decisive exclusion using the unchanged eligibility contract."""
+    if row.get("source_sale_eligible") is False:
+        return "source_sale_flag_false"
+    if row.get("source_geo_identity_available") is False:
+        return "geo_identity_unavailable"
     transaction = row.get("official_transaction") or row.get("source_transaction")
     if isinstance(transaction, str) and transaction.startswith("{"):
         try:
@@ -59,5 +62,11 @@ def map_property_eligible(row: Mapping[str, Any]) -> bool:
     if evidence.source_system == "bidexpert.ru":
         from bankrotai.services.bidexpert_sale import lease_offer
         if lease_offer(evidence.title, evidence.description or ""):
-            return False
-    return is_sale_real_estate_lot(evidence)
+            return "bidexpert_lease_offer"
+    if is_sale_real_estate_lot(evidence):
+        return None
+    return "sale_filter_rejected" if is_real_estate_lot(evidence) else "not_property_filter"
+
+
+def map_property_eligible(row: Mapping[str, Any]) -> bool:
+    return map_property_rejection_reason(row) is None

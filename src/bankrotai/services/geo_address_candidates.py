@@ -38,8 +38,16 @@ def build_geocoding_address_candidates(
 ) -> list[str]:
     """Build conservative Nominatim queries from Russian auction-card addresses."""
     from bankrotai.services.property_address_evidence import (
-        prefer_evidenced_property_address,
+        conflicting_asset_address_claims, prefer_evidenced_property_address,
     )
+
+    # No independently confirmed building identity: avoid reintroducing a
+    # conflicting text address through either the fallback or supplemental
+    # candidate. The cadastral lookup remains independent.
+    if conflicting_asset_address_claims(
+        title=title, description=description, cadastral_number=cadastral_number,
+    ):
+        return []
 
     # Historical rows may still carry a seller/organizer address while the
     # asset's own title or description specifies its true street and building.
@@ -226,6 +234,38 @@ def build_geocoding_address_candidates(
             seen.add(key)
             unique.append(normalized)
     return unique
+
+
+def bounded_address_attempts(
+    address_candidates: list[str], provider_address_fallbacks: list[str], source_text: str,
+    *, region_name: str | None, cadastral_number: str | None,
+    address_claim_conflict: bool, bulk: bool,
+) -> list[str]:
+    """Order existing candidates within the resolver's original fallback budget."""
+    from bankrotai.services.geo_feature_precision import property_number
+
+    address_attempt_limit = 3 if bulk else 1
+    address_attempts: list[str] = []
+    strong_address_candidates = [candidate for candidate in address_candidates if property_number(candidate)]
+    for candidate in [*strong_address_candidates, *provider_address_fallbacks, *address_candidates]:
+        if candidate.casefold() in {item.casefold() for item in address_attempts}:
+            continue
+        address_attempts.append(candidate)
+        if len(address_attempts) >= address_attempt_limit:
+            break
+    supplemental = extract_best_numbered_address(source_text) if source_text else None
+    if supplemental and not cadastral_number and not address_claim_conflict:
+        supplemental = supplemental.strip(" ,.;")
+        if region_name and region_name.casefold() not in supplemental.casefold():
+            supplemental = f"{supplemental}, {region_name}"
+        if supplemental.casefold() not in {item.casefold() for item in address_attempts}:
+            if len(address_attempts) < address_attempt_limit:
+                address_attempts.append(supplemental)
+            elif bulk and address_attempts:
+                # In bulk mode a numbered address extracted from the card is
+                # more specific than the least-preferred generic candidate.
+                address_attempts[-1] = supplemental
+    return address_attempts
 
 
 def extract_best_numbered_address(text: str | None) -> str | None:

@@ -108,3 +108,86 @@ def test_partial_page_overlap_invalidates_completion_without_losing_verified_pee
     lots, metadata = client.search_lots(BidExpertSearchFilters(category="land", page=2))
     assert {lot.external_id for lot in lots} == {"bidexpert:2", "bidexpert:3"}
     assert metadata["catalogue_pagination"] == "unknown" and metadata["has_more"] is False
+
+
+def test_gis_nested_native_total_blocks_false_terminal_at_connector():
+    connector = TorgiGovConnector()
+    payload = {
+        "data": {"content": [{"id": "A", "lotName": "land", "categoryCode": "903",
+                              "lotStatus": "PUBLISHED", "priceMin": 100}],
+                 "totalElements": 2, "totalPages": 1, "number": 0, "last": True}
+    }
+    connector.client._request_json = lambda _params: payload
+    result = asyncio.run(connector.search(TorgiGovSearchFilters(category_code="903")))
+    assert result.next_cursor is None
+    assert result.metadata["advertised_total"] == 2
+    assert result.metadata["unique_ids_seen"] == 1
+    assert result.metadata["count_proof_issue"] == "terminal_unique_count_mismatch"
+    assert result.metadata["catalogue_pagination"] == "unknown"
+
+
+def test_gis_nested_native_total_pages_can_drive_next_page():
+    client = TorgiGovClient()
+    client._request_json = lambda _params: {
+        "data": {"content": [{"id": "A", "lotName": "land", "categoryCode": "903",
+                              "lotStatus": "PUBLISHED", "priceMin": 100}],
+                 "page": {"number": 0, "totalPages": 2, "totalElements": 2}}
+    }
+    _, metadata = client.search_lots(TorgiGovSearchFilters(category_code="903", page_size=100))
+    assert metadata["page_number"] == 0
+    assert metadata["total_pages"] == 2
+    assert metadata["has_more"] is True
+
+
+@pytest.mark.parametrize("root, nested", [
+    ({"totalElements": 2}, {"totalElements": 3}),
+    ({"page": {"number": 0}}, {"number": 1}),
+    ({"page": {"last": True}}, {"last": False}),
+])
+def test_gis_contradictory_nested_page_metadata_is_rejected(root, nested):
+    client = TorgiGovClient()
+    client._request_json = lambda _params: {
+        **root, "data": {"content": [{"id": "A"}], **nested}
+    }
+    with pytest.raises(TorgiGovClientError, match="contradictory catalogue page metadata"):
+        client.search_lots(TorgiGovSearchFilters(category_code="903"))
+
+
+def test_gis_nested_batch_terminal_checks_exact_counts():
+    async def run(total):
+        connector = TorgiGovConnector(concurrency=1)
+        def mock(params):
+            if params["catCode"] == "2":
+                return {"data": {"content": [], "page": {"totalElements": 0, "totalPages": 0, "number": 0, "last": True}}}
+            page = int(params["page"])
+            return {"data": {"content": [{"id": "A" if page == 0 else "B",
+                        "lotName": "land", "categoryCode": "903", "lotStatus": "PUBLISHED", "priceMin": 100}],
+                        "page": {"totalElements": total, "totalPages": 2, "number": page, "last": page == 1}}}
+        for client in connector._batch_clients:
+            client._request_json = mock
+        filters = TorgiGovSearchFilters(category_code="903,2", page_size=100)
+        first = await connector.search(filters)
+        assert first.next_cursor is not None
+        second = await connector.search(filters, first.next_cursor)
+        assert second.next_cursor is None
+        return second.metadata
+
+    complete = asyncio.run(run(2))
+    assert complete["catalogue_pagination"] == "terminal"
+    assert complete["page_manifest"][0]["advertised_total"] == 2
+    assert complete["page_manifest"][0]["unique_ids_seen"] == 2
+    incomplete = asyncio.run(run(3))
+    assert incomplete["catalogue_pagination"] == "unknown"
+    assert incomplete["page_manifest"][0]["count_proof_issue"] == "terminal_unique_count_mismatch"
+
+
+def test_gis_page_metadata_ignores_unselected_sibling_envelope():
+    client = TorgiGovClient()
+    client._request_json = lambda _params: {
+        "content": [], "totalElements": 0, "last": True, "number": 0,
+        "data": {"content": [{"id": "unselected"}], "totalElements": 5, "last": False}
+    }
+    lots, metadata = client.search_lots(TorgiGovSearchFilters(category_code="903"))
+    assert lots == []
+    assert metadata["catalogue_pagination"] == "terminal"
+    assert metadata["page_info"]["totalElements"] == 0
