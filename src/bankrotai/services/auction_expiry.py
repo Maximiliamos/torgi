@@ -25,13 +25,21 @@ def elapsed(row, local):
     if (not re.search(r"аукцион|auction", forms)
             or re.search(r"публичн|public.?offer|public.?proposal|конкурс|прям[а-я]+ продаж|своя цена", forms)
             or auction_timing_kind(row) != "auction" or raw.get("price_periods")
+            or raw.get("auction_at_applicable") is False
             or receipt.get("auction_at_applicable") is False
             or raw.get("date_conflicts") or receipt.get("conflicting_date_fields")):
         return None
     start = to_moscow_datetime(source_auction_date(row, "auction_at"))
     if not start or start > local or (row.application_deadline and row.application_deadline > local):
         return None
-    value = receipt.get("auction_end_at") if "auction_end_at" in receipt else raw.get("auction_end_at")
+    # An independently retained end clock must not be overridden by a
+    # contradictory or empty receipt. It is a review case, not expiry evidence.
+    raw_end = raw.get("auction_end_at")
+    observed_end = receipt.get("auction_end_at")
+    if raw_end and "auction_end_at" in receipt and (
+            not observed_end or to_moscow_datetime(raw_end) != to_moscow_datetime(observed_end)):
+        return None
+    value = observed_end if "auction_end_at" in receipt else raw_end
     if value:
         end = to_moscow_datetime(value)
         if not end or end < start or ":" not in str(value):
