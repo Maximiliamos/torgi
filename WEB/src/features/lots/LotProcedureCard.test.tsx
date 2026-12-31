@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LotProcedureCard, formatProcedureDate } from "./LotProcedureCard";
 
@@ -18,6 +18,39 @@ describe("LotProcedureCard", () => {
     expect(screen.getByText("Следующая цена")).toBeInTheDocument();
     expect(screen.getByText("График изменения цены (1)")).toBeInTheDocument();
     expect(screen.getByText(/15:00 МСК/)).toBeInTheDocument();
+  });
+  it("shows exact Fabrikant and SistemaTorg stage clocks, decimal price and deposit without inventing current price", () => {
+    render(<LotProcedureCard procedure={{ public_offer_schedule: [
+      {stage_number: "1", application_start_at: "2027-01-05T09:00:00+03:00", application_deadline: "2027-01-10T18:00:00+03:00", price: "10000.50", deposit: "1000.05"},
+      {application_start_at: "2027-01-11T09:00:00", application_deadline: "2027-01-15T18:00:00", price: "9000.00", deposit: "0.00"},
+    ]}} currentPrice={null} />);
+    fireEvent.click(screen.getByText("График изменения цены (2)"));
+    const periods = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(periods[0]).toHaveTextContent("Этап 1:");
+    expect(periods[0]).toHaveTextContent(/09:00 МСК.*18:00 МСК/);
+    expect(periods[0]).toHaveTextContent(/10\s000,5\s₽.*Задаток: 1\s000,05\s₽/);
+    expect(periods[1]).toHaveTextContent(/9\s000\s₽.*Задаток: 0\s₽/);
+    expect(screen.getByText("Текущая цена").nextElementSibling).toHaveTextContent("Не указана");
+  });
+  it("accepts matching aliases, rejects conflicting clocks/deposits and invalid decimal strings", () => {
+    render(<LotProcedureCard procedure={{ public_offer_schedule: [
+      {starts_at: "2027-01-05T09:00:00+03:00", application_start_at: "2027-01-05T06:00:00Z", ends_at: "2027-01-10T18:00:00", application_deadline: "2027-01-10T15:00:00Z", price: 1200.5, deposit: "0.00", deposit_amount: 0},
+      {stage_number: "02", starts_at: "2027-01-05T09:00:00", application_start_at: "2027-01-06T09:00:00", ends_at: "2027-02-30T18:00:00", price: "1e3", deposit: "10", deposit_amount: 11},
+      {price: " 1200.5", deposit: "-1"},
+      {price: "01.00", source_currency: "USD"},
+    ]}} />);
+    fireEvent.click(screen.getByText("График изменения цены (4)"));
+    const periods = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(periods[0]).toHaveTextContent(/09:00 МСК.*18:00 МСК/);
+    expect(periods[0]).toHaveTextContent(/1\s200,5\s₽.*Задаток: 0\s₽/);
+    expect(periods[1]).toHaveTextContent("Номер этапа требует проверки");
+    expect(periods[1]).toHaveTextContent("Даты этапа требуют проверки");
+    expect(periods[1]).toHaveTextContent("Цена этапа требует проверки");
+    expect(periods[1]).toHaveTextContent("Задаток этапа требует проверки");
+    expect(periods[1]).not.toHaveTextContent("2027");
+    expect(periods[2]).toHaveTextContent("Цена этапа требует проверки");
+    expect(periods[2]).toHaveTextContent("Задаток этапа требует проверки");
+    expect(periods[3]).toHaveTextContent("Цена этапа требует проверки");
   });
   it("never upgrades an unverified form or manufactures a date or price from absence", () => {
     render(<LotProcedureCard procedure={{ trade_type: "PUBLIC_OFFER", trade_type_verified: false,

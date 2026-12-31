@@ -16,7 +16,7 @@ const textValue = (value: unknown) => typeof value === "string" && value.trim() 
 
 // Procedure clocks are Moscow-local when offsetless, per backend contract.
 // Explicit timestamps are converted once; invalid values never display as dates.
-export function formatProcedureDate(value: unknown): string | null {
+function parseProcedureDate(value: unknown): Date | null {
   if (typeof value !== "string") return null;
   const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[zZ]|[+-]\d\d:\d\d)?$/.exec(value);
   if (!parts) return null;
@@ -25,7 +25,60 @@ export function formatProcedureDate(value: unknown): string | null {
   if (!maxDay || day < 1 || day > maxDay || hour > 23 || minute > 59 || (second || 0) > 59) return null;
   const explicit = /(?:[zZ]|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}+03:00`;
   const time = new Date(explicit);
-  return Number.isFinite(time.getTime()) ? `${new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "medium", timeStyle: "short" }).format(time)} МСК` : null;
+  return Number.isFinite(time.getTime()) ? time : null;
+}
+
+const displayProcedureDate = (time: Date) => `${new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "medium", timeStyle: "short" }).format(time)} МСК`;
+export function formatProcedureDate(value: unknown): string | null {
+  const time = parseProcedureDate(value);
+  return time === null ? null : displayProcedureDate(time);
+}
+
+// Accept native decimal strings, never coerce whitespace, exponents, currency
+// symbols, booleans, negative numbers or malformed values into a stage price.
+function canonicalStageMoney(value: unknown): string | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const raw = String(value);
+  if (raw.length > 64 || !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw) || !Number.isFinite(Number(raw))) return null;
+  const [whole, fraction] = raw.split(".");
+  const trimmed = fraction?.replace(/0+$/, "") || "";
+  return trimmed ? `${whole}.${trimmed}` : whole;
+}
+
+function displayStageMoney(value: string): string {
+  const [whole, fraction] = value.split(".");
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0")}${fraction ? `,${fraction}` : ""}\u00a0₽`;
+}
+
+function exactAliased<T>(period: Record<string, unknown>, keys: string[], parse: (value: unknown) => T | null, equal: (a: T, b: T) => boolean) {
+  const values = keys.filter(key => period[key] != null).map(key => parse(period[key]));
+  if (!values.length) return { value: null, invalid: false };
+  const first = values[0];
+  return first !== null && values.every(value => value !== null && equal(first, value))
+    ? { value: first, invalid: false } : { value: null, invalid: true };
+}
+
+function ProcedurePricePeriod({ period }: { period: Record<string, unknown> }) {
+  const start = exactAliased(period, ["starts_at", "application_start_at"], parseProcedureDate, (a, b) => a.getTime() === b.getTime());
+  const end = exactAliased(period, ["ends_at", "application_deadline"], parseProcedureDate, (a, b) => a.getTime() === b.getTime());
+  const reversed = start.value !== null && end.value !== null && start.value > end.value;
+  const price = canonicalStageMoney(period.price);
+  const deposit = exactAliased(period, ["deposit_amount", "deposit"], canonicalStageMoney, (a, b) => a === b);
+  const hasStage = period.stage_number != null;
+  const stage = typeof period.stage_number === "number" || typeof period.stage_number === "string" ? String(period.stage_number) : "";
+  const validStage = /^[1-9]\d{0,8}$/.test(stage);
+  const invalidCurrency = period.source_currency != null && period.source_currency !== "RUB";
+  return <li>
+    {hasStage && <strong>{validStage ? `Этап ${stage}: ` : "Номер этапа требует проверки. "}</strong>}
+    {start.invalid || end.invalid || reversed
+      ? <span role="status">Даты этапа требуют проверки.</span>
+      : <>{start.value ? displayProcedureDate(start.value) : "Начало не указано"} — {end.value ? displayProcedureDate(end.value) : "Конец не указан"}</>}
+    {": "}{invalidCurrency || period.price != null && price === null
+      ? <span role="status">Цена этапа требует проверки.</span>
+      : price !== null ? displayStageMoney(price) : "Цена этапа не указана"}
+    {(deposit.invalid || deposit.value !== null) && <>{" · "}{deposit.invalid || invalidCurrency
+      ? <span role="status">Задаток этапа требует проверки.</span> : `Задаток: ${displayStageMoney(deposit.value!)}`}</>}
+  </li>;
 }
 
 export function TradeFormEvidence({ procedure, loading, unavailable }: { procedure: Procedure | null; loading?: boolean; unavailable?: boolean }) {
@@ -81,7 +134,7 @@ export function LotProcedureCard({ procedure, loading = false, unavailable = fal
     </dl>
     {periods.length > 0 && <details><summary>График изменения цены ({periods.length})</summary><ol>{periods.map((item, index) => {
       const period = item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : {};
-      return <li key={index}>{formatProcedureDate(period.starts_at) || "Начало не указано"} — {formatProcedureDate(period.ends_at) || "Конец не указан"}: {fmtMoney(period.price)}</li>;
+      return <ProcedurePricePeriod key={index} period={period} />;
     })}</ol></details>}
   </section>;
 }
