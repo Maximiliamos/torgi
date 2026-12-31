@@ -178,3 +178,25 @@ def test_form_only_review_due_in_existing_candidates(monkeypatch):
     assert dates.candidates(None, None, source, now=now, prioritize_review=True) == [5, 6, 7, 8, 9, 10]
     assert dates.candidates(None, None, "tbankrot.ru", now=now, prioritize_review=True) == []
     assert dates.candidates(None, None, source, now=now, prioritize_review=False) == []
+
+
+@pytest.mark.parametrize(("label", "kind", "direction", "submission"), [
+    ("\u042d\u043b\u0435\u043a\u0442\u0440\u043e\u043d\u043d\u044b\u0439 \u0430\u0443\u043a\u0446\u0438\u043e\u043d", "AUCTION", None, None),
+    ("\u0410\u0443\u043a\u0446\u0438\u043e\u043d \u0432 \u044d\u043b\u0435\u043a\u0442\u0440\u043e\u043d\u043d\u043e\u0439 \u0444\u043e\u0440\u043c\u0435", "AUCTION", None, None),
+    ("\u0410\u0443\u043a\u0446\u0438\u043e\u043d \u043d\u0430 \u043f\u043e\u0432\u044b\u0448\u0435\u043d\u0438\u0435", "AUCTION", "ASCENDING", None),
+    ("\u041e\u0442\u043a\u0440\u044b\u0442\u044b\u0435 \u0442\u043e\u0440\u0433\u0438 \u043f\u043e\u0441\u0440\u0435\u0434\u0441\u0442\u0432\u043e\u043c \u043f\u0443\u0431\u043b\u0438\u0447\u043d\u043e\u0433\u043e \u043f\u0440\u0435\u0434\u043b\u043e\u0436\u0435\u043d\u0438\u044f", "PUBLIC_OFFER", None, None),
+])
+def test_explicit_native_forms_do_not_invent_axes(label, kind, direction, submission):
+    assert classify_trade_form(label) == (kind, direction, submission, None)
+    row = SimpleNamespace(source_system="example", external_id="1", auction_type=label, raw_data={})
+    assert not trade_form_payload(row)["trade_type_verified"]
+    receipt = {"source_system": "example", "external_id": "1", "status": "completed",
+               "sha256": "a"*64, "checked_at_utc": "2026-12-31T12:00:00+00:00",
+               "observed_auction_type": label}
+    row.raw_data["map_auction_timing_form_v1"] = receipt
+    assert trade_form_payload(row)["trade_type_verified"]
+    row.auction_type = "direct_sale"
+    assert not trade_form_payload(row)["trade_type_verified"]
+    row.auction_type = label
+    receipt["external_id"] = "other"
+    assert not trade_form_payload(row)["trade_type_verified"]

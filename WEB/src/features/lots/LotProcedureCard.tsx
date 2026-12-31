@@ -1,6 +1,7 @@
 import type { Procedure } from "../../lib/api";
 
 const labels: Record<string, string> = {
+  AUCTION: "Аукцион",
   AUCTION_OPEN: "Открытый аукцион", AUCTION_CLOSED: "Закрытый аукцион",
   AUCTION_DUTCH: "Голландский аукцион", PUBLIC_OFFER: "Публичное предложение",
   PUBLIC_OFFER_CLOSED: "Закрытое публичное предложение", COMPETITION: "Конкурс",
