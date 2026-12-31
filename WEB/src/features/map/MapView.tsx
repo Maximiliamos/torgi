@@ -1,6 +1,7 @@
 import { loadSelectedLot } from "./loadSelectedLot";
 import { MapPublicationResolver, type PublicationGroup } from "./mapPublications";
 import React from "react";
+import { SelectedLotTradeForm } from "../lots/SelectedLotTradeForm";
 import {
   Check,
   ChevronLeft,
@@ -1012,6 +1013,8 @@ function LotPreview({
           {lot.source_name || lot.source}
         </span>
         <h2>{lot.title}</h2>
+        <SelectedLotTradeForm lotId={lot.id} enabled={!detailLoading && !detailError &&
+          !!lot.sources?.some(source => source.is_primary && source.processed_lot_id === lot.id && source.external_id === lot.external_id && source.source_system === lot.source)} />
         {lot.status_verification?.state === "needs_review" && (
           <p role="note">Сохранённый срок прошёл. Текущий статус нужно сверить с площадкой.</p>
         )}
