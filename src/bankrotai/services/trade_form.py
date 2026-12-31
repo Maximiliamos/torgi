@@ -89,4 +89,3 @@ def trade_form_payload(source) -> dict:
         "participation_type": participation,
         "auction_end_at": end_at,
     }
-
