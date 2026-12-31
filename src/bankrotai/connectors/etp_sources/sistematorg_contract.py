@@ -293,13 +293,18 @@ def _field(segment: str, label: str, next_labels: tuple[str, ...]) -> str | None
 
 
 def _labelled_money(segment: str, label: str) -> float | None:
-    match = re.search(
+    matches = list(re.finditer(
         rf"{label}\s*[:|]?\s*"
         r"(\d[\d\s\u00a0]*(?:[.,]\d{1,2})?)\s*(?:₽|руб(?:\.|лей)?)",
         segment,
         re.IGNORECASE,
-    )
-    return _float_money(match.group(1)) if match else None
+    ))
+    # The flattened section can include a conflicting amount in prose or
+    # a duplicate field. Never accept the first one silently.
+    if not matches:
+        return None
+    amounts = {_float_money(match.group(1)) for match in matches}
+    return next(iter(amounts)) if len(amounts) == 1 and None not in amounts else None
 
 
 def _global_field(prefix: str, label: str, next_labels: tuple[str, ...]) -> str | None:
