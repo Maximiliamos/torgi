@@ -166,7 +166,7 @@ def test_form_only_review_due_in_existing_candidates(monkeypatch):
             receipt.update({"status": "completed", "sha256": "a" * 64,
                             "observed_auction_type": "Открытый аукцион"})
         values = {"id": ident, "external_id": str(ident), "source_system": source,
-                  "auction_type": "auction", "application_start_at": clock,
+                  "auction_type": "auction", "is_active": ident != 4, "application_start_at": clock,
                   "application_deadline": clock, "auction_at": clock,
                   "address": "address", "cadastral_number": "1:2:3:4",
                   "start_price": 100, "current_price": 100,
@@ -175,6 +175,6 @@ def test_form_only_review_due_in_existing_candidates(monkeypatch):
     monkeypatch.setattr(dates, "_candidate_rows", lambda *_: rows)
     monkeypatch.setattr(dates, "_latest_catalogue_start", lambda *_: None)
     monkeypatch.setattr(dates, "_review_priority", lambda *_: None)
-    assert dates.candidates(None, None, source, now=now, prioritize_review=True) == [4, 5, 6, 7, 8, 9]
+    assert dates.candidates(None, None, source, now=now, prioritize_review=True) == [5, 6, 7, 8, 9, 10]
     assert dates.candidates(None, None, "tbankrot.ru", now=now, prioritize_review=True) == []
     assert dates.candidates(None, None, source, now=now, prioritize_review=False) == []

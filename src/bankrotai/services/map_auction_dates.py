@@ -148,7 +148,7 @@ def _candidate_rows(session, published_ids, source):
     for offset in range(0, len(ids), _DATE_BATCH):
         query = select(SourceLot.id, SourceLot.external_id, SourceLot.source_system,
                        SourceLot.application_start_at, SourceLot.application_deadline, SourceLot.auction_at,
-                       SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at,
+                       SourceLot.auction_type, SourceLot.raw_data, SourceLot.last_seen_at, SourceLot.is_active,
                        SourceLot.address, SourceLot.cadastral_number, SourceLot.start_price, SourceLot.current_price).where(
             SourceLot.id.in_(ids[offset:offset + _DATE_BATCH]), SourceLot.source_system == source,
         ).execution_options(yield_per=100)
@@ -258,9 +258,9 @@ def candidates(session, published_ids: list[int] | None, source: str, *, now=Non
               and (reason < 2 or not (core_missing or start_missing))):
             priority.append((checked or datetime.min.replace(tzinfo=timezone.utc), reason, row.id))
         elif (prioritize_review and source not in {"tbankrot.ru", "fedresurs.ru"}
-              and not core_missing and not start_missing
+              and getattr(item, "is_active", False) is True and not core_missing and not start_missing
               and (checked is None or current - checked >= MAX_AGE)
-              and receipt.get("outcome") not in {"source_access_error", "publication_unavailable", "schema_mismatch"}):
+              and not (exact_receipt and receipt.get("outcome") in {"source_access_error", "publication_unavailable", "schema_mismatch"})):
             # Only form-only candidates reach this final lane. Existing price,
             # property, status, and date priorities are not displaced.
             from bisect import insort
