@@ -43,6 +43,23 @@ _FURNITURE = re.compile(
     r"(?: в стиле честерфилд| в традиционном китайском стиле)?"
     rf"(?: с {_PART_PHRASE}(?: и {_PART_PHRASE}){{0,2}})?"
 )
+
+# Native reviewed cards include specific bounded model, style and accessory
+# phrases. Keep full-match semantics: generic words or a notice number alone
+# are not proof and an unrestricted description suffix is never accepted.
+_STANDALONE_OBJECT = re.compile(
+    r"(?:классическое )?полукресло в стиле людовика xvi(?: \([1-9] штуки\))?"
+    r"|прикроватная (?:тумба|тумбочка) [a-z]{2,24} от "
+    r"(?:фабрики|итальянского бренда) [a-z]{2,24}"
+    r"|зеркальный телескоп, который похож на модель [a-z]{2,24} [a-z]{2,24}"
+    r"|большой металлический гонг на специальной подставке"
+    r"|деревянный журнальный столик темно-коричневого цвета с нижней полкой для хранения"
+    r"|прикроватная тумба в современном стиле с выдвижным ящиком и нижней полкой"
+    r"|двухкамерный холодильник из нержавеющей стали с вертикальными ручками-толкателями"
+    r"|премиальная стойка для hi-fi"
+    r"|приставной столик в стиле китайского чиппендейла или шинуазри"
+)
+
 PROOF = "akosta_exact_movable_exclusion_v1"
 
 
@@ -52,7 +69,8 @@ def movable_receipt(*, external_id: str, url: str, title: str, description: str,
     """Only exact native single-furniture statements with bounded wording."""
     if (category != "other" or cadastral_number or address
             or _norm(classifier) != "банкротство / прочее"
-            or _norm(title) != _norm(description) or not _FURNITURE.fullmatch(_norm(title))):
+            or _norm(title) != _norm(description)
+            or not (_FURNITURE.fullmatch(_norm(title)) or _STANDALONE_OBJECT.fullmatch(_norm(title)))):
         return None
     try:
         parts = urlsplit(url)

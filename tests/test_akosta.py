@@ -382,3 +382,29 @@ def test_akosta_bounded_grammar_fails_closed_for_ambiguous_or_mixed_assets(title
     assert movable_receipt(external_id=f"akosta.info:8925-ОАОФ:1:{TOKEN}", url=URL,
         title=title, description=title, classifier="Банкротство / Прочее",
         cadastral_number=None, address=None, category="other") is None
+
+
+@pytest.mark.parametrize("title", [
+    "Классическое полукресло в стиле Людовика XVI (2 штуки)",
+    "Прикроватная тумба Example от фабрики Sample",
+    "Прикроватная тумбочка Example от итальянского бренда Sample",
+    "Зеркальный телескоп, который похож на модель Example Sample",
+    "Большой металлический гонг на специальной подставке",
+    "Деревянный журнальный столик тёмно-коричневого цвета с нижней полкой для хранения",
+    "Прикроватная тумба в современном стиле с выдвижным ящиком и нижней полкой",
+    "Двухкамерный холодильник из нержавеющей стали с вертикальными ручками-толкателями",
+    "Премиальная стойка для Hi-Fi",
+    "Приставной столик в стиле китайского Чиппендейла или шинуазри",
+])
+def test_new_bounded_movable_object_phrase(title):
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import movable_receipt
+    kwargs = dict(external_id=f"akosta.info:1234-ОАОФ:1:{TOKEN}", url=URL,
+                  title=title, description=title, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    assert movable_receipt(**kwargs)
+    for suffix in (" и земельный участок", " в жилом доме", "; здание"):
+        assert not movable_receipt(**{**kwargs, "title": title + suffix, "description": title + suffix})
+        assert not movable_receipt(**{**kwargs, "description": title + suffix})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, д. 1"})
+    assert not movable_receipt(**{**kwargs, "category": "real_estate"})
