@@ -1,6 +1,7 @@
 """Bounded read-only audit by source, using exactly the card classification."""
 from collections import Counter
 from types import SimpleNamespace
+from time import monotonic
 
 from sqlalchemy import select
 
@@ -10,7 +11,7 @@ from bankrotai.services.source_auction_facts import TIMING_FORM_RECEIPT
 from bankrotai.services.trade_form import trade_form_payload
 
 
-def active_trade_form_counts(session, *, sources=None):
+def active_trade_form_counts(session, *, sources=None, deadline_monotonic=None):
     """Report active publication counts; unverified count is the review backlog.
 
     This routine intentionally does not create review jobs or mark them complete.
@@ -26,7 +27,9 @@ def active_trade_form_counts(session, *, sources=None):
     ).where(S.is_active.is_(True), S.is_archived.is_(False), S.source_system.not_in(PAUSED))
     if sources is not None:
         query = query.where(S.source_system.in_(scope))
-    for row in session.execute(query.execution_options(yield_per=200)):
+    for index, row in enumerate(session.execute(query.execution_options(yield_per=200))):
+        if deadline_monotonic is not None and index % 200 == 0 and monotonic() >= deadline_monotonic:
+            raise TimeoutError("Trade form count exceeded its background scan budget")
         payload = trade_form_payload(SimpleNamespace(
             source_system=row.source_system, external_id=row.external_id, auction_type=row.auction_type,
             raw_data={TIMING_FORM_RECEIPT: row.form_receipt, "map_auction_dates_refresh": row.date_receipt},
