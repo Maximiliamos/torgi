@@ -80,9 +80,21 @@ def publish_current_map_dataset(
                 "current_version": current_version,
             }
 
+        # A certificate can change independently of the public marker fields.
+        # Recheck after an hour even without a new input fingerprint.
+        blocked_key = fingerprint_key + ":coverage-blocked"
+        signature = f"{current_version}:{source_fingerprint}:{settings.min_map_coverage_ratio}:{settings.min_map_points}"
+        if client.get(blocked_key) in (signature, signature.encode()):
+            mark_dirty(client)
+            return {"status": "deferred", "reason": "unchanged-coverage-rejection"}
         result = build_map_dataset(session_factory)
+        if result.get("stage") == "coverage_preflight":
+            client.set(blocked_key, signature, ex=3600)
+        if result.get("promotion_status") == "rejected":
+            mark_dirty(client)
         if result.get("promotion_status") == "published":
             client.set(fingerprint_key, source_fingerprint)
+        if result.get("promotion_status") in {"published", "rejected"}:
             try:
                 cleanup()
                 result["retention"] = {"status": "queued"}
