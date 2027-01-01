@@ -18,7 +18,7 @@ binding, verified native detail, matching product URL, identical source and
 projection title/description, matching stored cadastral fields and region,
 explicit complex subject prefix, and at least two distinct independently
 labelled building clauses. It uses the established native clause parser.
-Neighbor/encumbrance/share roles, ambiguous multi-number clauses and repeats
+Neighbor/encumbrance/share roles, explicit exclusions even after the KN, ambiguous multi-number clauses and repeats
 cannot prove several primary buildings. No category or number-count-only
 heuristic is used. A mismatching or unavailable native detail does not establish
 this particular proof.
@@ -33,3 +33,5 @@ It does not recover coordinates. A real composite publication requires separate
 independently verified object evidence, with a future publication-to-object
 representation; neither one arbitrary asset nor a derived common centroid
 can substitute. The current map guard remains unchanged.
+
+An already published incorrect singular current point can still be displayed by the existing map projection. Independently audit exact current source identity and old/new map coverage before any separately authorized removal or replacement; this patch deliberately performs no such repair.

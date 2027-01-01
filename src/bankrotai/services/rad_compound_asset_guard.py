@@ -19,6 +19,16 @@ _PRIMARY_OBJECT_LABEL = re.compile(
     r"|сооружени\w+|нежил\w+\s+помещени\w+|квартир\w+)\b",
     re.I,
 )
+# The general clause parser intentionally reads roles before the KN, because
+# legal restrictions after a number need not change the asset's role. Explicit
+# exclusions are different: even after the KN, do not count that object.
+_EXPLICIT_NOT_OFFERED = re.compile(
+    r"\b(?:не\s+вход\w*\s+в\s+состав|исключ\w*\s+из\s+состава"
+    r"|не\s+явля\w*\s+предметом\s+(?:торг\w*|продаж\w*|лота|аукцион\w*)"
+    r"|не\s+(?:подлеж\w*\s+продаж\w*|прода(?:ется|ётся|ются)|переда(?:ется|ётся|ются))"
+    r"|привед[её]н\w*\s+справочно|в\s+справочных\s+целях)\b",
+    re.I,
+)
 _REASON = "rad_compound_publication_point_mismatch"
 
 
@@ -44,6 +54,7 @@ def explicit_complex_buildings(title: str | None, description: str | None) -> fr
         if all(
             mention.role == "asset" and mention.kind == "building" and not mention.reason
             and _PRIMARY_OBJECT_LABEL.search(mention.fragment)
+            and not _EXPLICIT_NOT_OFFERED.search(mention.fragment)
             for mention in mentions
         )
     )

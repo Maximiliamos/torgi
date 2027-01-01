@@ -91,6 +91,9 @@ def test_exact_native_multibuilding_card_never_persists_one_automatic_point(sess
     f"Ограничение права на здание, кадастровый номер {B}",
     f"Здания, кадастровые номера {A}, {B}",
     A_CLAUSE,
+    B_CLAUSE + ", не входит в состав лота",
+    B_CLAUSE + ", не является предметом торгов",
+    B_CLAUSE + ", приведено справочно",
 ])
 def test_single_primary_building_and_references_are_not_a_proven_bundle(session, reference):
     description = "; ".join((T, LAND_CLAUSE, A_CLAUSE, reference))
