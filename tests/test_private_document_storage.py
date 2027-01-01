@@ -114,13 +114,22 @@ def test_unknown_key_and_fifo_fail_without_hang(store):
     with pytest.raises(DocumentStorageError):
         store.read(key, size=1)
 
-def test_writer_opaque_key_and_digest_compatible(store):
+def test_private_store_writer_and_offline_interpreter(store):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
     from bankrotai.db import Base, CanonicalLot, SourceLot
     from bankrotai.documents import record_document_version
+    from bankrotai.services.document_evidence import inspect_version
 
-    data = b"synthetic fixture only"
+    # Synthetic labels, dates and cadastral number: no source traffic or PII.
+    data = """Лот № 7
+Начальная цена лота: 125 000,00 руб.
+Дата и время начала приема заявок: 01.01.2027 10:00 МСК
+Дата и время окончания приема заявок: 02.01.2027 10:00 МСК
+Дата и время проведения аукциона: 03.01.2027 12:00 МСК
+Форма торгов: аукцион
+Кадастровый номер объекта: 76:01:1234567:10
+""".encode("utf-8")
     key = store.put(data)
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
@@ -129,13 +138,29 @@ def test_writer_opaque_key_and_digest_compatible(store):
         session.add(canonical)
         session.flush()
         source = SourceLot(canonical_lot_id=canonical.id, source_system="torgi.gov.ru",
-                           external_id="synthetic-storage")
+                           external_id="synthetic-storage", raw_data={"lotNumber": 7})
         session.add(source)
         session.flush()
         _, version, created = record_document_version(
             session, source_lot_id=source.id, external_document_id="synthetic-doc",
-            filename="synthetic.txt", content=data, storage_key=key)
+            filename="synthetic.txt", content=data, storage_key=key, mime_type="text/plain",
+            document_kind="auction_notice", metadata={"scope": "lot", "source_external_id": "synthetic-storage",
+                                                       "native_lot_number": "7", "native_revision_id": "synthetic-r1"})
         assert created and version.storage_key == key
         assert version.sha256 == key.split(":")[1]
-        assert store.read(version.storage_key, size=version.size_bytes) == data
+        retained = store.read(version.storage_key, size=version.size_bytes)
+        assert retained == data
+        result = inspect_version(session, version_id=version.id, source_id=source.id,
+                                 source_system=source.source_system, external_id=source.external_id,
+                                 content=retained)
+        assert result["state"] == "candidate_review"
+        assert result["fields"]["start_price"]["value"] == "125000.00"
+        assert result["fields"]["application_start_at"]["value"] == "2027-01-01T07:00:00+00:00"
+        assert result["fields"]["cadastral_number"]["value"] == "76:01:1234567:10"
+        assert source.start_price is source.application_start_at is source.cadastral_number is None
+        assert not session.dirty
+        path = store.root / version.sha256
+        path.write_bytes(b"x" * len(data))
+        with pytest.raises(DocumentStorageError, match="integrity"):
+            store.read(version.storage_key, size=version.size_bytes)
         session.rollback()

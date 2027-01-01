@@ -41,8 +41,11 @@ must be reviewed separately, not garbage-collected by this component.
 
 The existing LotDocumentVersion.storage_key text field can hold this opaque
 key; the writer's SHA-256 and size_bytes match read verification. The synthetic
-SQLite test passes the key to the stock writer. No integration or DB mutation
-is performed by storage itself. Any future operator collector must establish
+SQLite test passes the key to the stock writer, reads the verified bytes back,
+then invokes the existing exact-version offline interpreter for labelled price,
+date and cadastral candidates. Source fields stay unchanged; same-size tampering
+fails integrity verification. No integration or DB mutation is performed by
+storage itself. Any future operator collector must establish
 authorized source access, exact active lot, native lot-specific document role,
 first-party link, verified supported MIME/size/hash and gate before retaining
 any real bytes. Storage cannot establish those facts and must never become a
