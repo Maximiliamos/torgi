@@ -219,6 +219,9 @@ def parse_lots(profile, general, fragment, *, trade, page=1, selected_number=Non
             public_offer_schedule=schedule, next_price_reduction_at=active[1] if active else None,
             next_interval_price=float(active[2]) if active and active[2] is not None else None,
             platform_name=profile.platform_name, platform_code=profile.platform_code)
+        from bankrotai.services.exact_primary_nonproperty import verified_primary_nonproperty
+        if verified_primary_nonproperty(item) == "vehicle":
+            item.category = "vehicle"
         raw["detail_observed_fields"] = [name for name in (
             "application_start_at", "application_deadline", "auction_at", "start_price",
             "cadastral_number", "address", "auction_status") if getattr(item, name) is not None]

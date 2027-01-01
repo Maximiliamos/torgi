@@ -20,6 +20,13 @@ def _cadastral_region(value: str | None) -> str | None:
 
 
 def _property_conflict(current: ProcessedLot, detail: NormalizedLot) -> str | None:
+    from bankrotai.services.exact_primary_nonproperty import (
+        candidate_primary_nonproperty, verified_primary_nonproperty,
+    )
+    if verified_primary_nonproperty(detail):
+        return "source_property_mismatch"
+    if candidate_primary_nonproperty(detail):
+        return "source_primary_subject_unverified"
     raw = detail.raw_data if isinstance(detail.raw_data, dict) else {}
     detail_numbers = raw.get("cadastral_numbers") or []
     if not isinstance(detail_numbers, (list, tuple)):
