@@ -250,7 +250,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     finally { setAction(""); }
   };
 
-  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, sourceTime, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
+  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, sourceTime, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle, validatedGeo, validatedPercent };
 }
 
 type ReliabilityModel = ReturnType<typeof useReliabilityModel>;
@@ -320,7 +320,7 @@ function ReliabilityHero({ model }: { model: ReliabilityModel }) {
 }
 
 function ReliabilityKpis({ model }: { model: ReliabilityModel }) {
-  const { configured, geo, map, quality, stable } = model;
+  const { configured, map, quality, stable, validatedGeo, validatedPercent } = model;
   return <div className="rel-heroStats">
           <StatCard icon={<Layers3 />} label="Источники" value={n(stable) + " / " + n(configured)} sub="в штатном режиме · настроенные" onClick={() => moveTo("rel-sources")} />
           <StatCard icon={<MapPin />} label="GEO" value={pct(validatedPercent)} sub={n(validatedGeo) + " с координатами"} onClick={() => moveTo("rel-geo")} />
@@ -414,7 +414,7 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
 }
 
 function GeoPanel({ model }: { model: ReliabilityModel }) {
-  const { geo } = model;
+  const { geo, validatedGeo, validatedPercent } = model;
   return <section className="rel-card" id="rel-geo">
           <h2><MapPin size={19} />GEO · координаты</h2>
           <div className="rel-geoNumbers"><div><strong>{n(validatedGeo)}</strong><small>с текущими координатами</small></div><div><strong>{pct(validatedPercent)}</strong><small>покрытие выборки</small></div></div>
