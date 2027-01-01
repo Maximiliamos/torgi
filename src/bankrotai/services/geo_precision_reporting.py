@@ -93,15 +93,16 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
     rows = [(source, confidence, valid - parking[(source, confidence)])
             for source, confidence, _raw, valid in grouped]
     raw_db_points = sum(int(raw) for _, _, raw, _ in grouped)
-    active = int(
-        session.scalar(
-            select(func.count()).where(
-                ProcessedLot.duplicate_of_id.is_(None),
-                active_map_condition(),
-            )
-        )
-        or 0
-    )
+    # GeoFailure.lot_id is unique. A retained failure must not make an
+    # archived, duplicate or subsequently located lot look like pending work.
+    missing = ~raw_geo
+    active, pending, terminal = session.execute(select(
+        func.count(),
+        func.count().filter(missing, GeoFailure.status.not_in(("resolved", "terminal"))),
+        func.count().filter(missing, GeoFailure.status == "terminal"),
+    ).select_from(ProcessedLot).outerjoin(
+        GeoFailure, GeoFailure.lot_id == ProcessedLot.id,
+    ).where(*population)).one()
     with_coordinates = sum(int(count) for _source, _confidence, count in rows)
     result = {
         "active_lots": active,
@@ -116,7 +117,9 @@ def geocoding_statistics(session: Any) -> dict[str, int]:
         "yandex": 0,
         "address": 0,
         "low_confidence": 0,
-        "geocoding_failed": int(
+        "geocoding_failed": pending,
+        "geocoding_terminal": terminal,
+        "unresolved_failure_records_all_lots": int(
             session.scalar(select(func.count()).where(GeoFailure.status.not_in(("resolved",)))) or 0
         ),
     }

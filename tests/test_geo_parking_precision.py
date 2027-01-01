@@ -173,3 +173,29 @@ def test_reporting_title_prefilter_preserves_parking_decision(title):
         assert geocoding_statistics(session)["precision_unverified"] == int(
             parking_map_point_rejection(evidence) == REASON
         )
+
+
+def test_pending_geo_failure_counts_only_active_unlocated_rows():
+    from bankrotai.db import GeoFailure
+    from bankrotai.services.geo_precision_reporting import geocoding_statistics
+
+    with sessions()() as db:
+        lot, _ = fixture(db)
+        lot.current_geo_lat = lot.current_geo_lon = None
+        failure = GeoFailure(lot_id=lot.id, status="network_wait", error_message="offline")
+        db.add(failure)
+        db.commit()
+        assert geocoding_statistics(db)["geocoding_failed"] == 1
+        failure.status = "terminal"
+        db.commit()
+        stats = geocoding_statistics(db)
+        assert stats["geocoding_failed"] == 0 and stats["geocoding_terminal"] == 1
+        failure.status = "queued"
+        lot.current_geo_lat, lot.current_geo_lon = 57.62, 39.89
+        db.commit()
+        assert geocoding_statistics(db)["geocoding_failed"] == 0
+        lot.current_geo_lon = None
+        lot.is_archived = True
+        db.commit()
+        stats = geocoding_statistics(db)
+        assert stats["geocoding_failed"] == 0 and stats["unresolved_failure_records_all_lots"] == 1
