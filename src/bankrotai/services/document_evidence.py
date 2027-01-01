@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import LotDocument, LotDocumentVersion, SourceLot
-from bankrotai.services.lot_location_documents import MAX_BYTES, read_attachment
+from bankrotai.services.document_formats import MAX_BYTES, Rejected, decode_document
 
 _LABELS = {
     "начальная цена продажи": "start_price",
@@ -95,6 +95,9 @@ def interpret_fields(text: str, *, lot_number: str) -> dict[str, dict[str, Any]]
             result[field] = {"state": "candidate", "value": next(iter(candidates))}
         else:
             result[field] = {"state": "review", "reason": "conflicting_or_invalid_label"}
+    if "cadastral_number" in result and len(set(re.findall(
+            r"(?<![\d:])\d{2}:\d{2}:\d{6,7}:\d{1,10}(?![\d:])", text))) != 1:
+        result["cadastral_number"] = {"state": "review", "reason": "multiple_object_numbers"}
     clocks = [result.get(k, {}).get("value") for k in
               ("application_start_at", "application_deadline", "auction_at")]
     observed = [clock for clock in clocks if clock is not None]
@@ -135,19 +138,25 @@ def inspect_version(session: Session, *, version_id: int, source_id: int,
             or document.document_kind not in {"notice", "auction_notice"}):
         return {"state": "review", "reason": "native_attachment_scope"}
     try:
-        if version.mime_type == "text/plain":
-            text = content.decode("utf-8-sig", "strict")
-            mode = "text"
-        else:
-            text, mode = read_attachment(content)
-    except (ValueError, OSError, RuntimeError, KeyError, UnicodeError):
-        return {"state": "review", "reason": "decoder_failure"}
-    except Exception:
-        # Parsing untrusted files is best effort; never emit raw exception contents.
-        return {"state": "review", "reason": "decoder_failure"}
-    if mode not in {"text", "pdf", "docx", "doc"}:
-        return {"state": "review", "reason": "unverified_text_or_ocr"}
-    fields = interpret_fields(text, lot_number=str(lot_number))
+        decoded = decode_document(content, version.mime_type)
+    except Rejected as exc:
+        return {"state": "review", "reason": str(exc)}
+    if decoded.review:
+        return {"state": "review", "reason": decoded.review, "format": decoded.mode}
+    normalized_lines = [(locator, line) for locator, line in decoded.lines]
+    fields = interpret_fields("\n".join(line for _, line in normalized_lines), lot_number=str(lot_number))
+    locations: dict[str, list[str]] = defaultdict(list)
+    seen_header = False
+    for locator, line in normalized_lines:
+        if _HEADER.fullmatch(line):
+            seen_header = True
+            continue
+        if not seen_header:
+            continue
+        label, sep, _ = line.strip().partition(":")
+        field = _LABELS.get(" ".join(label.casefold().replace("ё", "е").split()))
+        if sep and field in fields:
+            locations[field].append(locator)
     for field, finding in fields.items():
         if finding["state"] != "candidate":
             continue
@@ -168,4 +177,4 @@ def inspect_version(session: Session, *, version_id: int, source_id: int,
     # Never publish raw text, actual addresses or source document URLs. Candidate
     # values are internal and require independent review before any DB write.
     return {"state": "candidate_review" if fields else "review", "version_id": version_id,
-            "sha256": version.sha256, "format": mode, "fields": fields}
+            "sha256": version.sha256, "format": decoded.mode, "fields": fields, "field_locations": dict(locations)}
