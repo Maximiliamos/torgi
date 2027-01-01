@@ -270,3 +270,15 @@ def test_scheduled_ingestion_permits_only_consistent_map():
                                                expected_source_fingerprint="stale")
     assert result["reason"] == "source_changed_during_build"
     _assert_old_preserved(factory)
+
+
+def test_scheduled_retry_does_not_block_consistent_map():
+    factory = _db()
+    old, new = _ids(factory)
+    with factory() as s:
+        s.add(LotSyncRun(id="retry", trigger_type="scheduled_retry", status="running"))
+        s.commit()
+        fingerprint = map_builder.map_source_fingerprint(s)
+    result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
+                                               expected_source_fingerprint=fingerprint)
+    assert result["status"] == "published"
