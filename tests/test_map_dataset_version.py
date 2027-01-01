@@ -62,11 +62,12 @@ def test_current_dataset_must_match_layout_and_revision():
     )
 
 
-def test_r19_dataset_never_matches_new_precision_pipeline_in_either_mode():
-    assert MAP_DATASET_REVISION == "r20"
+def test_r19_and_r20_datasets_never_match_r21_pipeline_in_either_mode():
+    assert MAP_DATASET_REVISION == "r21"
     for enabled, layout, suffix in ((False, "tiles", ""), (True, "tiles", "-s3"),
                                   (True, "regional-bundles-v1", "-bundle-s3")):
-        assert not dataset_matches_current_pipeline("20270101T020815706738Z-r19" + suffix,
-            object_store_enabled=enabled, object_store_layout=layout)
-        assert dataset_matches_current_pipeline("20270101T020815706738Z-r20" + suffix,
+        for stale in ("r19", "r20"):
+            assert not dataset_matches_current_pipeline("20270101T020815706738Z-" + stale + suffix,
+                object_store_enabled=enabled, object_store_layout=layout)
+        assert dataset_matches_current_pipeline("20270101T020815706738Z-r21" + suffix,
             object_store_enabled=enabled, object_store_layout=layout)

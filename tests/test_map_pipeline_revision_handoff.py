@@ -18,7 +18,8 @@ from test_gis_batch_persistence import sessions
 
 @pytest.mark.parametrize("enabled,layout,suffix", [(False,"tiles",""), (True,"tiles","-s3"),
                                                   (True,"regional-bundles-v1","-bundle-s3")])
-def test_revision_handoff_marks_once_and_polls_read_only_even_when_ingestion_running(monkeypatch, enabled, layout, suffix):
+@pytest.mark.parametrize("stale_revision", ["r19", "r20"])
+def test_revision_handoff_marks_once_and_polls_read_only_even_when_ingestion_running(monkeypatch, enabled, layout, suffix, stale_revision):
     import redis
     FakeRedis.values = {}
     monkeypatch.setattr(redis, "Redis", FakeRedis)
@@ -26,12 +27,12 @@ def test_revision_handoff_marks_once_and_polls_read_only_even_when_ingestion_run
     factory = sessions()
     settings = SimpleNamespace(map_object_store_enabled=enabled, map_object_store_layout=layout, redis_url="stub")
     with factory() as session:
-        old = MapDataset(version="old-r19" + suffix, is_current=True, status="ready", published_at=utc_now())
+        old = MapDataset(version=f"old-{stale_revision}" + suffix, is_current=True, status="ready", published_at=utc_now())
         session.add_all([old, LotSyncRun(id="normal-scheduled", trigger_type="auction_dates", status="running")])
         session.commit()
     state = current_map_pipeline_state(factory, settings=settings)
-    assert not state["matches"] and state["current_version"] == "old-r19" + suffix
-    assert state["expected_revision"] == "r20"
+    assert not state["matches"] and state["current_version"] == f"old-{stale_revision}" + suffix
+    assert state["expected_revision"] == "r21"
     marked = request_current_pipeline_publication(factory, settings=settings,
         mark_dirty=tasks._mark_map_dirty, dirty_key=tasks._MAP_DIRTY_KEY)
     assert marked["notification"] == "marked_dirty"
@@ -45,11 +46,11 @@ def test_revision_handoff_marks_once_and_polls_read_only_even_when_ingestion_run
     with factory() as session:
         assert map_builder.map_publication_blockers(session) == ["ingestion_in_progress"]
         current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)))
-        assert current.version == "old-r19" + suffix and current.status == "ready"
+        assert current.version == f"old-{stale_revision}" + suffix and current.status == "ready"
         run = session.scalar(select(LotSyncRun))
         assert run.status == "running"  # notification neither kills nor changes the scheduled task
         current.is_current = False
-        session.add(MapDataset(version="new-r20" + suffix, is_current=True, status="ready", published_at=utc_now()))
+        session.add(MapDataset(version="new-r21" + suffix, is_current=True, status="ready", published_at=utc_now()))
         session.commit()
     assert current_map_pipeline_state(factory, settings=settings)["matches"]
     assert request_current_pipeline_publication(factory, settings=settings,
@@ -85,7 +86,7 @@ def test_stock_fingerprint_skip_requires_current_revision(monkeypatch, enabled, 
         session.add(MapDataset(version="old-r19"+suffix, is_current=True, status="ready", published_at=utc_now()))
         session.commit()
         old = exact_map_input_fingerprint(session, revision="r19", layout=layout, object_store_enabled=enabled)
-        new = exact_map_input_fingerprint(session, revision="r20", layout=layout, object_store_enabled=enabled)
+        new = exact_map_input_fingerprint(session, revision="r21", layout=layout, object_store_enabled=enabled)
         assert old != new  # same DB data cannot have the same fingerprint across a revision bump
     monkeypatch.setattr(map_builder,"map_source_fingerprint",lambda _: "same-fingerprint")
     calls = []
@@ -103,9 +104,9 @@ def test_stock_fingerprint_skip_requires_current_revision(monkeypatch, enabled, 
 
 
 @pytest.mark.parametrize("version,status,published", [
-    ("new-r20-s3", "ready", True),  # wrong layout for configured DB API
-    ("new-r20", "building", True),
-    ("new-r20", "ready", False),
+    ("new-r21-s3", "ready", True),  # wrong layout for configured DB API
+    ("new-r21", "building", True),
+    ("new-r21", "ready", False),
 ])
 def test_stale_layout_or_unpublished_candidate_is_not_current_pipeline(version, status, published):
     settings = SimpleNamespace(map_object_store_enabled=False, map_object_store_layout="tiles", redis_url="stub")

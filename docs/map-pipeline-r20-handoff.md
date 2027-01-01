@@ -1,11 +1,11 @@
-# r20 map pipeline handoff
+# r21 map pipeline handoff
 
 The verified building-only marker and exact parking-unit address rejection changed
 public map payloads and membership. Both old and new datasets were formerly
 labelled `r19`. A valid older database-API dataset could remain current through a
 code deployment because only the S3 delivery branch checked revision and layout.
 
-`r20` identifies the revised public semantics, not a database schema migration.
+`r21` identifies the installed public semantics, including reversible review holds. The prior r20 handoff candidate and r19 are stale; this deployment handoff is not a database schema migration.
 Home deployment checks the installed pipeline and the one ready, published
 current dataset in **both** database API and S3 delivery modes. Installed delivery
 mode and, for S3, layout must match the protected configured values. A revision mismatch
