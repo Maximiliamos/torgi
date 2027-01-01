@@ -214,3 +214,24 @@ def test_178fz_display_spaces_match_provider_filename_but_not_other_asset():
 
     assert parse(label).raw_data["schedule_attachment"] == url
     assert "schedule_attachment" not in parse(label.replace("17010742", "17010743")).raw_data
+
+
+def test_explicit_no_price_is_not_schema_damage():
+    from bankrotai.services.ingestion_models import SourceSyncResult
+    from bankrotai.services.ingestion_quarantine import enforce_source_quarantine_limit
+    result = SourceSyncResult(source_system="roseltorg.ru", items_seen=323, quarantined_records=32)
+    result.quarantine_reasons = {"roseltorg_explicit_no_price": 32}
+    enforce_source_quarantine_limit(result)
+    result.quarantined_records += 21
+    result.quarantine_reasons["unverified"] = 21
+    with pytest.raises(RuntimeError):
+        enforce_source_quarantine_limit(result)
+
+
+def test_other_category_requires_exact_furniture_label():
+    from bankrotai.connectors.etp_sources.roseltorg import _standalone_furniture
+    residual = {"Иное и годные остатки (кроме автомобильных)"}
+    for name in ("Тумба подкатная дверочная ТПД -53.48.61.ПЛС","Кресло лабораторное, размер сиденья 470х450 мм"):
+        assert _standalone_furniture(name, residual, "", None)
+        assert not _standalone_furniture(name + " и здание", residual, "", None)
+        assert not _standalone_furniture(name, residual, "жилой дом", None)

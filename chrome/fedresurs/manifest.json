@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "BankrotAI ЕФРСБ",
+  "description": "Сверка публичных торгов с локальной программой BankrotAI",
+  "version": "1.0.0",
+  "permissions": ["scripting","webRequest"],
+  "host_permissions": ["https://fedresurs.ru/*","http://127.0.0.1/*"],
+  "background": {"service_worker": "start.js"},
+  "action": {"default_title": "Открыть монитор ЕФРСБ"}
+}
