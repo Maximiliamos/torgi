@@ -209,3 +209,46 @@ def test_six_reduced_source_card_building_queries_keep_region_guard(lot_id, regi
         region_name=region_name, region_code=region_code,
     )
     assert valid == accepted
+
+
+
+@pytest.mark.parametrize(("lot_id", "region_name", "region_code", "accepted"), [
+    (1215129, "г. Москва", "77", True),
+    (1215130, "г. Москва", "77", True),
+    (1215131, "г. Москва", "77", True),
+    (1215140, "г. Москва", "77", True),
+    (1215993, "г. Санкт-Петербург", "78", False),
+    (1233005, None, None, True),
+])
+def test_resolver_round_trip_of_observed_exact_public_building_features(
+    monkeypatch, lot_id, region_name, region_code, accepted,
+):
+    # Reduced public building feature actually observed in local Photon.
+    # No private unit or details, no network, no provider health writes.
+    if lot_id == 1233005:
+        address = "г. Тверь, ул. Дарвина, д. 4, корп.2"
+        props = {"city": "Тверь", "street": "улица Дарвина", "housenumber": "4 к2",
+                 "state": "Тверская область", "osm_key": "building", "osm_type": "W",
+                 "osm_id": 89334051}
+        lat, lon = 56.8490357, 35.9030164
+    else:
+        address = "г. Москва, ул. Скотопрогонная, дом 35, стр. 2"
+        props = {"city": "Москва", "street": "Скотопрогонная улица", "housenumber": "35 с2",
+                 "state": "Москва", "osm_key": "building", "osm_type": "W",
+                 "osm_id": 595114339}
+        lat, lon = 55.7263504, 37.7004819
+    from bankrotai.services import yandex_geocoder
+    monkeypatch.setattr(yandex_geocoder, "try_yandex", lambda **_: None)
+    monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "false")
+    monkeypatch.setattr(geo, "PHOTON_GEOCODER", geo.PhotonGeocoder("http://photon"))
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [lon, lat]},
+                                                "properties": props}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        result = geo.resolve_lot_geo(address=address, region_name=region_name,
+                                     region_code=region_code, bulk=True)
+        assert bool(result and result.lat is not None and result.lon is not None) == accepted
+        if accepted:
+            assert (result.lat, result.lon, result.source) == (lat, lon, "photon")
+        assert get.call_args_list[0].args[0].endswith("/api")
