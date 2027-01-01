@@ -49,7 +49,8 @@ def _inspect(row, cutoff):
     if (row.get("active") is not True or row.get("source_active") is not True
             or row.get("source_archived") is not False):
         reasons.append("publication_activity_unproven")
-    if (row.get("source_identity_proven") is not True or not _hash(row.get("source_identity_evidence_sha256"))
+    if (type(row.get("source_lot_id")) is not int or row["source_lot_id"]<1
+            or row.get("source_identity_proven") is not True or not _hash(row.get("source_identity_evidence_sha256"))
             or normalized_kn(row.get("source_cadastral_number")) != kn):
         reasons.append("native_identity_unproven")
     numbers = row.get("cadastral_numbers")
@@ -135,7 +136,7 @@ def audit(rows, *, cutoff, group_counts):
         if (not kn or row.get("source_system") in EXCLUDED
                 or not isinstance(row.get("source_system"),str) or not _hash(row.get("external_id_sha256"))
                 or type(row.get("processed_id")) is not int or row["processed_id"]<1 or (kn,row["processed_id"]) in ids
-                or type(row.get("source_lot_id")) is not int or row["source_lot_id"]<1):
+                or (row.get("source_lot_id") is not None and (type(row["source_lot_id"]) is not int or row["source_lot_id"]<1))):
             raise ValueError("Invalid or repeated publication binding")
         ids.add((kn,row["processed_id"]))
         groups[kn].append(row)
@@ -171,10 +172,12 @@ def audit(rows, *, cutoff, group_counts):
                                     info["geometry_bound"] and info["own_containment"]=="outside")})
         result.append({"cadastral_number":kn,"projection_count":len(group),"unique_publications":len(pub),
                        "unique_valid_points":len({info["point"] for info in inspected if info["point"]}),
-                       "pair_counts":dict(pair_counts),"pair_point_relations":dict(Counter(p["point_relation"] for p in pairs)),"max_distance_m":max((p["distance_m"] for p in pairs if p["distance_m"] is not None),default=None),
+                       "pair_counts":dict(pair_counts),"review_required":any(pair["status"]!="same_point_consistent_not_truth" for pair in pairs),
+                       "pair_point_relations":dict(Counter(p["point_relation"] for p in pairs)),"max_distance_m":max((p["distance_m"] for p in pairs if p["distance_m"] is not None),default=None),
                        "pairs":pairs,"publications":candidates})
     return {"snapshot_at":cutoff,"unique_cadastral_groups":len(groups),"projection_count":len(projection_ids),"group_memberships":len(rows),
             "unique_publications":len(pub_keys),"pair_counts":dict(counts),"groups":result,
+            "manual_review_groups":sum(group["review_required"] for group in result),
             "review_hold_candidates":len({item["processed_id"] for group in result for item in group["publications"] if item["review_hold_candidate"]}),
             "replacement_points_selected":0,"deleted_publications":0,"semantics":"descriptive_conflict_review_not_accuracy_or_automatic_quarantine"}
 
@@ -206,7 +209,8 @@ def main():
     if meta.get("schema_version")!=1 or meta.get("complete_group_scope") is not True or meta.get("snapshot_sha256")!=sha:
         raise ValueError("Unproven or changed conflict cohort")
     report = audit(rows,cutoff=meta["snapshot_at"],group_counts=meta["group_counts"])
-    print(json.dumps({**report,"snapshot_sha256":sha},ensure_ascii=True))
+    print(json.dumps({**report,"snapshot_sha256":sha,"scalar_group_counts":meta.get("scalar_group_counts"),
+                      "scalar_publications":meta.get("scalar_publications")},ensure_ascii=True))
 
 
 if __name__=="__main__":

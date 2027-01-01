@@ -90,3 +90,27 @@ identity, separate sales, multi-group membership, shared retained contours,
 outside points, incorrect region and unit/parcel scope, stale inputs,
 missing proof, malformed CRS and incomplete group scope. No actual parcel
 coordinates are committed.
+
+## Shared collector adapter
+
+The consolidated_geo_proof_v1 export has one manifest row, target/donor rows
+and conflict_group rows with exact active_conflict_ids and
+active_scalar_conflict_ids. Only the full active/current conflict members are
+selected; historical donor rows outside those groups do not expand the
+current denominator. The adapter streams the same local snapshot twice,
+verifies the exact SHA on both passes, checks both group/publication counts,
+requires complete member rows, and rejects inconsistent duplicate target/
+donor records. No new database query is made.
+
+    python scripts/prepare_shared_coordinate_conflicts.py shared.jsonl --expected-sha256 <verified_sha> cohort.jsonl manifest.json
+    python -m bankrotai.services.geo_coordinate_conflict_audit cohort.jsonl manifest.json > report.json
+
+The collector's PostgreSQL lat/lon fields are WGS84 by the application
+storage contract; this does not establish the original provider CRS or the
+correctness of the original point. The adapter converts database UTC-naive
+timestamps explicitly to UTC. It only uses the exact KN-specific retained
+role receipt and matching cadastral field proof digest when present. Neither
+a title/category alone nor a method called cadastral is elevated into an
+exact provider object precision. Absent explicit provider precision stays
+unknown. The shared collector intentionally omits actual geometry, so no
+live containment judgement is possible from a geometry type/hash alone.

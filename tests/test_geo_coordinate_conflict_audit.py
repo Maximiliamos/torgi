@@ -97,3 +97,28 @@ def test_multi_group_membership_not_double_counted():
     c=row(3,[57.61,39.8],cadastral_number=kn2,source_cadastral_number=kn2,cadastral_numbers=[kn2])
     report=audit([a,b,another,c],cutoff=CUT,group_counts={KN:2,kn2:2})
     assert report["projection_count"]==3 and report["unique_publications"]==3 and report["group_memberships"]==4
+
+def test_shared_adapter_preserves_unknown_evidence_and_exact_denominator(tmp_path):
+    from scripts.prepare_shared_coordinate_conflicts import prepare, select_conflicts
+
+    def donor(pid):
+        return {"kind":"donor","processed_id":pid,"source_id":pid+1000,"source_system":"torgi.gov.ru",
+                "external_id_sha256":f"{pid:064x}","cadastres":[KN],"source_cadastres":[KN],
+                "current_point":[57.6,39.8],"current_point_crs":"EPSG:4326","native_role":"land",
+                "native_identity_verified":True,"native_role_proven":True,"snapshot":{"id":pid+500,
+                "current_point_matches":True},"active":True,"source_active":True,"source_archived":False}
+    values=[{"kind":"manifest","as_of":CUT,"active_current_conflict_kn_groups":1,
+             "active_current_conflict_publications":2},donor(1),donor(2),
+            {"kind":"conflict_group","kn":KN,"active_conflict_ids":[1,2]}]
+    path=tmp_path/"shared.jsonl"
+    raw="".join(json.dumps(x)+"\n" for x in values).encode()
+    path.write_bytes(raw)
+    shared,membership,meta=select_conflicts(path,hashlib.sha256(raw).hexdigest())
+    rows=prepare(shared,membership)
+    report=audit(rows,cutoff=meta["as_of"],group_counts={KN:2})
+    assert report["unique_publications"]==2
+    assert report["groups"][0]["pairs"][0]["point_relation"]=="identical"
+    assert report["groups"][0]["pairs"][0]["status"]=="identity_or_geo_provenance_unproven"
+    assert "native_identity_unproven" in report["groups"][0]["publications"][0]["reasons"]
+    with pytest.raises(ValueError,match="changed"):
+        select_conflicts(path,"b"*64)
