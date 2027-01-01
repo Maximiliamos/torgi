@@ -93,13 +93,13 @@ coordinates are committed.
 
 ## Shared collector adapter
 
-The consolidated_geo_proof_v2 export has one manifest row, target/donor rows
+The consolidated_geo_proof_v3 export has one manifest row, target/donor rows
 and conflict_group rows with exact active_conflict_ids and
 active_scalar_conflict_ids. Only the full active/current conflict members are
 selected; historical donor rows outside those groups do not expand the
 current denominator. The adapter streams the same local snapshot twice,
 verifies the exact SHA on both passes, checks both group/publication counts,
-requires complete member rows, and rejects inconsistent duplicate target/
+requires complete member rows and exactly one matched current receipt for proof, and rejects inconsistent duplicate target/
 donor records. No new database query is made.
 
     python scripts/prepare_shared_coordinate_conflicts.py shared.jsonl --expected-sha256 <verified_sha> cohort.jsonl manifest.json

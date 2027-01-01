@@ -107,7 +107,7 @@ def test_shared_adapter_preserves_unknown_evidence_and_exact_denominator(tmp_pat
                 "current_point":[57.6,39.8],"current_point_crs":"EPSG:4326","native_role":"land",
                 "native_identity_verified":True,"native_role_proven":True,"snapshot":{"id":pid+500,
                 "current_point_matches":True},"active":True,"source_active":True,"source_archived":False}
-    values=[{"kind":"manifest","schema":"consolidated_geo_proof_v2","as_of":CUT,"active_current_conflict_kn_groups":1,
+    values=[{"kind":"manifest","schema":"consolidated_geo_proof_v3","as_of":CUT,"active_current_conflict_kn_groups":1,
              "active_current_conflict_publications":2},donor(1),donor(2),
             {"kind":"conflict_group","kn":KN,"active_conflict_ids":[1,2]}]
     path=tmp_path/"shared.jsonl"

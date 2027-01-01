@@ -64,7 +64,7 @@ def prepare(rows, membership):
                 "snapshot_id":snap.get("id"),"snapshot_current_point_matches":snap.get("current_point_matches"),
                 "snapshot_source_identity_matches":snap.get("source_identity_matches"),
                 "snapshot_source_input_matches":snap.get("source_input_hash_matches"),
-                "current_snapshot_bound":all(snap.get(k) is True for k in ("current_point_matches","source_identity_matches","source_lot_id_matches","source_input_hash_matches")) and snap.get("source")==row.get("current_geo_source"),
+                "current_snapshot_bound":row.get("current_snapshot_match_count")==1 and all(snap.get(k) is True for k in ("current_point_matches","source_identity_matches","source_lot_id_matches","source_input_hash_matches")) and snap.get("source")==row.get("current_geo_source"),
                 "observed_at":_utc(snap.get("observed_at")),"source_checked_at":_utc(snap.get("source_checked_at")),
                 "needs_geo_check":row.get("needs_geo_check"),"input_sha256":row.get("recomputed_geo_input_hash"),
                 "stored_geo_input_sha256":row.get("geo_input_hash"),
@@ -115,7 +115,7 @@ def select_conflicts(path, expected_sha):
                 if scalars:
                     if not set(scalars)<=set(members):raise ValueError("Invalid scalar group subset")
                     scalar_membership[kn]=scalars
-    if (meta is None or meta.get("schema")!="consolidated_geo_proof_v2" or digest is None or digest.hexdigest()!=expected_sha
+    if (meta is None or meta.get("schema")!="consolidated_geo_proof_v3" or digest is None or digest.hexdigest()!=expected_sha
             or meta.get("active_current_conflict_kn_groups")!=len(membership)):
         raise ValueError("Shared snapshot changed or group count mismatches")
     ids={pid for members in membership.values() for pid in members}
