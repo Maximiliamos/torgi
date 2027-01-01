@@ -400,10 +400,16 @@ def map_delivery_reconciliation_report(
     eligible_change_times: dict[int, tuple[datetime | None, datetime | None]] = {}
     spatial_rejections: dict[str, int] = {}
     spatial_rejected_ids: list[int] = []
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
     property_rejections = 0
     for row in candidates:
         if not map_property_eligible(row._mapping):
             property_rejections += 1
+            continue
+        if precision_reason := parking_map_point_rejection(row._mapping):
+            spatial_rejections[precision_reason] = spatial_rejections.get(precision_reason, 0) + 1
+            if len(spatial_rejected_ids) < max(1, problem_limit):
+                spatial_rejected_ids.append(int(row.id))
             continue
         lat = float(row.current_geo_lat)
         lon = float(row.current_geo_lon)

@@ -685,10 +685,14 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
             ))
         points: list[dict] = []
         spatial_rejection_counts: dict[str, int] = {}
+        from bankrotai.services.geo_parking_precision import parking_map_point_rejection
         property_rejections = 0
         for row in rows:
             if not map_property_eligible(row._mapping):
                 property_rejections += 1
+                continue
+            if precision_reason := parking_map_point_rejection(row._mapping):
+                spatial_rejection_counts[precision_reason] = spatial_rejection_counts.get(precision_reason, 0) + 1
                 continue
             raw_region_rejection = coordinate_region_sanity_rejection_reason(
                 float(row.centroid_lat),

@@ -41,6 +41,8 @@ _next_refresh = 0.0
 
 
 def count_sales(rows) -> dict[str, dict[str, int]]:
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
+
     result = {source: dict.fromkeys(FIELDS, 0) for source in SOURCES}
     for row in rows:
         if row.source_system not in result or not map_property_eligible(row._mapping):
@@ -56,7 +58,10 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         counts["auction_missing"] += kind == "auction" and clock is None
         counts["unknown_no_clock"] += kind == "unknown" and clock is None
         counts["offer"] += kind == "public_offer"
-        if row.current_geo_lat is None or row.current_geo_lon is None:
+        if parking_map_point_rejection(row._mapping):
+            counts["geo_missing"] += 1
+            counts["geo_validation"] += 1
+        elif row.current_geo_lat is None or row.current_geo_lon is None:
             counts["geo_missing"] += 1
             counts[_GEO_BUCKETS.get(row.geo_status, "geo_pending")] += 1
         counts["price_missing"] += not row.start_price or row.start_price < 0

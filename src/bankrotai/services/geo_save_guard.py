@@ -14,8 +14,9 @@ def final_geo_result_allowed(lot, result):
             or getattr(result, "source", None) == "manual"):
         return True
     from bankrotai.services.exact_asset_subject import unsafe_asset_geo_reason
+    from bankrotai.services.geo_parking_precision import parking_result_rejection
 
-    if reason := unsafe_asset_geo_reason(lot, result):
+    if reason := unsafe_asset_geo_reason(lot, result) or parking_result_rejection(lot, result):
         lot.needs_geo_check = True
         result.attempts = list(result.attempts or []) + [
             {"source": result.source, "valid": False, "reason": reason}]
