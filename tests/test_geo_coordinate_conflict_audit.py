@@ -122,3 +122,18 @@ def test_shared_adapter_preserves_unknown_evidence_and_exact_denominator(tmp_pat
     assert "native_identity_unproven" in report["groups"][0]["publications"][0]["reasons"]
     with pytest.raises(ValueError,match="changed"):
         select_conflicts(path,"b"*64)
+
+def test_source_semantic_review_not_coordinate_error_and_digest_only():
+    a=row(1,[57.6,39.8],source_sale_eligible=False,retained_geometry_type="Polygon",
+          retained_geometry_digest="a"*32,building_key=SHA,source_asset_address_corroborated=True)
+    b=row(2,[57.61,39.8],source_address_conflict=True,retained_geometry_type="Polygon",
+          retained_geometry_digest="b"*32,building_key=SHA,source_asset_address_corroborated=True)
+    report=run([a,b])
+    assert report["source_semantic_review_publications"]==2
+    assert report["source_semantic_review_by_reason"]=={"source_sale_flag_false":1,"source_address_conflict":1}
+    assert report["review_hold_candidates"]==0
+    pair=report["groups"][0]["pairs"][0]
+    assert pair["retained_contour_digest_relation"]=="different_polygon_digest"
+    assert pair["left_contains_right"] is None and pair["right_contains_left"] is None
+    assert pair["same_building_key"] and pair["both_source_asset_address_corroborated"]
+    assert point_pair(a,{**b,"retained_geometry_type":None})["retained_contour_digest_relation"]=="polygon_vs_point_or_absent"

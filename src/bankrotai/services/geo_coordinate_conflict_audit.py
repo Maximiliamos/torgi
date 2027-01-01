@@ -19,7 +19,7 @@ from bankrotai.services.geo_independent_benchmark import (
 
 KN = re.compile(r"\d{2}:\d{2}:\d{6,7}:\d{1,10}")
 ROLES = {"parcel", "building", "premise"}
-MAX_ROWS, MAX_GROUP, MAX_LINE, MAX_BYTES = 1000, 50, 512 * 1024, 64 * 1024 * 1024
+MAX_ROWS, MAX_GROUP, MAX_LINE, MAX_BYTES = 5000, 50, 512 * 1024, 64 * 1024 * 1024
 
 
 def normalized_kn(value):
@@ -94,6 +94,22 @@ def _inspect(row, cutoff):
             "raw_proof_verified":row.get("raw_response_verified") is True and _hash(row.get("raw_response_sha256"))}
 
 
+def _semantic_reasons(row):
+    return [reason for reason,condition in (("source_sale_flag_false",row.get("source_sale_eligible") is False),
+            ("source_address_conflict",row.get("source_address_conflict") is True),
+            ("primary_asset_conflict",row.get("primary_asset_conflict") is True)) if condition]
+
+def _contour_relation(a,b):
+    kinds={"Polygon","MultiPolygon"}
+    poly_a=a.get("retained_geometry_type") in kinds
+    poly_b=b.get("retained_geometry_type") in kinds
+    if poly_a!=poly_b:return "polygon_vs_point_or_absent"
+    x,y=a.get("retained_geometry_digest"),b.get("retained_geometry_digest")
+    if not (poly_a and poly_b and isinstance(x,str) and isinstance(y,str) and len(x)==len(y)
+            and re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})",x) and re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})",y)):
+        return "no_two_polygon_proofs"
+    return "same_polygon_digest" if x==y else "different_polygon_digest"
+
 def _pair(a, b, left, right):
     p, q = left["point"], right["point"]
     distance = _distance(p,q) if p and q else None
@@ -123,6 +139,9 @@ def _pair(a, b, left, right):
             "point_relation":"unavailable" if p is None or q is None else "identical" if p==q else "different",
             "left_contains_right":a_contains_b, "right_contains_left":b_contains_a,
             "same_provider":a.get("provider")==b.get("provider"),
+            "same_building_key":_hash(a.get("building_key")) and a.get("building_key")==b.get("building_key"),
+            "both_source_asset_address_corroborated":a.get("source_asset_address_corroborated") is True and b.get("source_asset_address_corroborated") is True,
+            "retained_contour_digest_relation":_contour_relation(a,b),
             "same_geometry_sha256":_hash(a.get("geometry_sha256")) and a.get("geometry_sha256")==b.get("geometry_sha256")}
 
 
@@ -166,7 +185,7 @@ def audit(rows, *, cutoff, group_counts):
                                "source_system":row["source_system"],"external_id_sha256":row["external_id_sha256"],
                                "snapshot_id":row.get("snapshot_id"),"provider":row.get("provider"),"method":row.get("method"),
                                "role":row.get("role"),"geo_precision":row.get("geo_precision"),"source_checked_at":row.get("source_checked_at"),
-                               "input_sha256":row.get("input_sha256"),"reasons":reasons,"age_days":info["age_days"],
+                               "input_sha256":row.get("input_sha256"),"reasons":reasons,"source_semantic_review_reasons":_semantic_reasons(row),"age_days":info["age_days"],
                                "own_containment":info["own_containment"],"raw_proof_verified":info["raw_proof_verified"],
                                "review_hold_candidate":bool(hard.intersection(reasons)) or (
                                     info["geometry_bound"] and info["own_containment"]=="outside")})
@@ -175,10 +194,18 @@ def audit(rows, *, cutoff, group_counts):
                        "pair_counts":dict(pair_counts),"review_required":any(pair["status"]!="same_point_consistent_not_truth" for pair in pairs),
                        "pair_point_relations":dict(Counter(p["point_relation"] for p in pairs)),"max_distance_m":max((p["distance_m"] for p in pairs if p["distance_m"] is not None),default=None),
                        "pairs":pairs,"publications":candidates})
+    semantic: dict = defaultdict(set)
+    for group in result:
+        for item in group["publications"]:
+            for reason in item["source_semantic_review_reasons"]:semantic[reason].add(item["processed_id"])
+    semantic_ids={pid for values in semantic.values() for pid in values}
     return {"snapshot_at":cutoff,"unique_cadastral_groups":len(groups),"projection_count":len(projection_ids),"group_memberships":len(rows),
             "unique_publications":len(pub_keys),"pair_counts":dict(counts),"groups":result,
             "manual_review_groups":sum(group["review_required"] for group in result),
             "review_hold_candidates":len({item["processed_id"] for group in result for item in group["publications"] if item["review_hold_candidate"]}),
+            "source_semantic_review_publications":len(semantic_ids),
+            "source_semantic_review_by_reason":{reason:len(pids) for reason,pids in semantic.items()},
+            "source_semantic_review_groups":sum(any(item["source_semantic_review_reasons"] for item in group["publications"]) for group in result),
             "replacement_points_selected":0,"deleted_publications":0,"semantics":"descriptive_conflict_review_not_accuracy_or_automatic_quarantine"}
 
 

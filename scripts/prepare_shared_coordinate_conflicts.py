@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from bankrotai.services.geo_coordinate_conflict_audit import normalized_kn
+from bankrotai.services.geo_coordinate_conflict_audit import MAX_ROWS, normalized_kn
 from bankrotai.services.geo_independent_benchmark import _invalid_constant, _unique_fields
 
 ROLES = {"land":"parcel","parcel":"parcel","building":"building","apartment":"premise","premise":"premise"}
@@ -58,6 +58,10 @@ def prepare(rows, membership):
                 "source_identity_evidence_sha256":identity_sha,
                 "role":role,"role_proven":len(receipts)==1 and row.get("primary_asset_conflict") is False,
                 "role_evidence_sha256":role_sha,
+                "source_sale_eligible":row.get("source_sale_eligible"),"source_address_conflict":row.get("source_address_conflict"),
+                "primary_asset_conflict":row.get("primary_asset_conflict"),
+                "building_key":(row.get("address_precision") or {}).get("building_key"),
+                "source_asset_address_corroborated":row.get("source_asset_address_corroborated"),
                 "point":row.get("current_point"),"crs":"EPSG:4326" if row.get("current_point") is not None else None,
                 "provider":row.get("current_geo_source"),"method":snap.get("method"),
                 "geo_precision":precision,"geo_cadastral_number":snap.get("cadastral_number"),
@@ -69,7 +73,8 @@ def prepare(rows, membership):
                 "needs_geo_check":row.get("needs_geo_check"),"input_sha256":row.get("recomputed_geo_input_hash"),
                 "stored_geo_input_sha256":row.get("geo_input_hash"),
                 "geometry":snap.get("geometry"),"geometry_bound":snap.get("current_point_matches") is True,
-                "geometry_sha256":snap.get("geometry_sha256"),
+                "geometry_sha256":snap.get("geometry_sha256"),"retained_geometry_type":snap.get("type"),
+                "retained_geometry_digest":snap.get("geometry_sql_md5") or snap.get("geometry_sha256"),
                 "raw_response_verified":snap.get("raw_response_verified") is True,
                 "raw_response_sha256":snap.get("verified_response_sha256"),
             })
@@ -119,7 +124,7 @@ def select_conflicts(path, expected_sha):
             or meta.get("active_current_conflict_kn_groups")!=len(membership)):
         raise ValueError("Shared snapshot changed or group count mismatches")
     ids={pid for members in membership.values() for pid in members}
-    if meta.get("active_current_conflict_publications")!=len(ids) or len(ids)>1000:
+    if meta.get("active_current_conflict_publications")!=len(ids) or len(ids)>MAX_ROWS:
         raise ValueError("Shared publication count mismatches")
     by_id: dict = {}
     for row,digest in _stream(path):

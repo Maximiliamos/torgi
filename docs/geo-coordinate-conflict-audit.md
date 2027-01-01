@@ -59,7 +59,7 @@ Run:
 
     python -m bankrotai.services.geo_coordinate_conflict_audit cohort.jsonl manifest.json > report.json
 
-Limits: 1000 memberships, 50 per exact KN, 512 KiB per line, 64 MiB total.
+Limits: 5000 memberships, 50 per exact KN, 512 KiB per line, 64 MiB total.
 Malformed or nonfinite JSON, repeated membership, mismatched hash/count,
 unsupported/excluded source, absent complete scope all fail closed.
 
@@ -114,3 +114,38 @@ a title/category alone nor a method called cadastral is elevated into an
 exact provider object precision. Absent explicit provider precision stays
 unknown. The shared collector intentionally omits actual geometry, so no
 live containment judgement is possible from a geometry type/hash alone.
+
+## First shared offline run: 2027-01-01
+
+Exact v3 shared snapshot at 01:07:59 UTC, deployed revision 47bcb03f,
+source snapshot SHA cfefd5f229a5cc84cded9aaa6a49baad257111a581d932b2c7eae8353aa8fbe4.
+The bounded auditor limit is 5,000 memberships; the actual 3,751 memberships
+fit without sampling. All 1,746 active same-KN groups contained unequal
+stored point tuples, representing 3,600 unique publications/projections.
+The stricter exact scalar subset was 1,665 groups / 3,550 publications.
+These are not all independently proven property conflicts or necessarily
+currently published map markers.
+
+Of 2,304 pairs, 1,984 had incomplete identity/point provenance and 320 had
+distinct/unproven asset scope; 268 pair point tuples were identical within
+groups with other disagreements. All 3,600 lacked complete exact native
+field/point precision evidence. No actual contour bytes were exported.
+Retained digest comparison of two polygon-type snapshots is descriptive:
+1,024 pairs shared a polygon digest, 24 had differing polygon digests, and
+215 compared a polygon to a point or absent geometry. No exact containment
+or independent error adjudication follows from this.
+
+The offline source-semantic review union was 91 unique publications / 70
+KN groups: 41 explicitly negative stored source-sale flags, 41 conflicting
+asset-address claims, and nine primary subject conflicts (mutually exclusive
+in this snapshot). These are prioritized review candidates, not verified
+coordinate errors or authorization to alter the map. The historic user
+count of 90 cannot be reconstructed from this snapshot without its original
+criterion. Descriptive distance thresholds are not a substitute: groups /
+publications with a pair exceeding 100 m: 266/561; 1 km: 80/171; 5 km:
+50/104; 10 km: 39/77. No threshold is chosen to reproduce 90.
+
+The full local report had zero independently supported coordinate
+review-hold candidates from invalid/contradictory region or own contour
+proof; unknown provenance still requires review. No replacement selected
+and no lot, point or snapshot deleted. All data stayed outside Git.
