@@ -171,6 +171,34 @@ _TRUNCATED_OBJECT = re.compile(
     r"|традиционное этническое ожерелье из ракушек на подставке \(также известное как ожерелье папуаса или аборигена\), созданное мастерами из индонезии"
     r"|классическая обеденная группа из деревянного стола со светлой скатертью и стульев с резными каркасами и спинками из ротанга \(палхи / кане\)"
 )
+# Complete all-movable compositions. Each item has its own closed noun
+# phrase grammar; the allowed separator and whole-description match prevent
+# the 120-character title cutoff from hiding an unknown or immovable item.
+# Qualifiers are bounded materials, styles, colors, shape and model fields.
+_FLOOR_LAMP = (
+    r"(?:классический|современный|винтажный) напольный торшер с "
+    r"(?:металлической|деревянной) стойкой"
+    r"(?: под (?:античную бронзу(?: или латунь)?|латунь)| из дерева)?"
+    r" и (?:светлым|белым|бежевым) (?:плиссированным|тканевым)"
+    r" абажуром (?:конической|цилиндрической|прямоугольной) формы"
+)
+_CARVED_SCULPTURE = (
+    r"ручная резная деревянная (?:этническая|декоративная) скульптура в "
+    r"(?:традиционном(?: или племенном)?|племенном|классическом) стиле"
+    r"(?: \(например, (?:bali|indonesian|asian) (?:natural|carved) wood (?:statue|figurine)"
+    r" или статуэтки вроде hampatong\))?"
+)
+_DINING_TABLE = (
+    r"обеденный стол с деревянной столешницей из (?:тиковых|дубовых|буковых) реек"
+    r" и (?:массивным (?:белым|черным|серым)|массивными (?:белыми|черными|серыми))"
+    r" основанием из (?:керамики|дерева)"
+    r"(?:, который похож на модель [a-z]{2,24} [0-9]{1,3}"
+    r" от итальянского бренда [a-z]{2,24}(?: [a-z]{2,24})?)?"
+)
+_CHAIR_COUNT = r"(?:1 стул|[2-4] стула|(?:[5-9]|[1-9][0-9]) стульев)"
+_MOVABLE_COMPOSITION = re.compile(
+    rf"(?:{_FLOOR_LAMP}\. {_CARVED_SCULPTURE}|{_DINING_TABLE}, {_CHAIR_COUNT})"
+)
 _PROPERTY_CONFLICT = re.compile(r"\b(?:земельн\w*|недвижим\w*|здани\w*|помещени\w*|квартир\w*|кадастров\w*|адрес\w*)\b")
 _SPECIALIZED_CLASSIFIER = "банкротство / материальные активы / средства транспортные / специализированная техника"
 _SPECIALIZED_OBJECT = re.compile(r"фронтальный погрузчик [a-z]{2,30} [a-z0-9]{2,16}")
@@ -212,7 +240,8 @@ def movable_receipt(*, external_id: str, url: str, title: str, description: str,
             version = 2
         else:
             if (len(description) <= 120 or title != description[:120].strip()
-                    or not _TRUNCATED_OBJECT.fullmatch(normal_description)
+                    or not (_TRUNCATED_OBJECT.fullmatch(normal_description)
+                            or _MOVABLE_COMPOSITION.fullmatch(normal_description))
                     or _PROPERTY_CONFLICT.search(normal_description)):
                 return None
             version = 2
