@@ -288,7 +288,7 @@ def recover_nspd_failures_with_ik12(session_factory: Any, *, limit: int = 5) -> 
                             continue
                         # Preserve source-specific final validation reason (e.g.
                         # RAD compound), not the earlier "validated" label.
-                        last = (candidate.attempts or [None])[-1]
+                        last = candidate.attempts[-1] if candidate.attempts else None
                         reason = "apply_lot_geo_result_rejected"
                         if isinstance(last, dict) and last.get("source") == "source_input_identity" and last.get("valid") is False:
                             final_reason = last.get("reason")
