@@ -34,7 +34,9 @@ from bankrotai.geo import (
     validate_geocoding_result,
 )
 from bankrotai.services.geo_wait_release import encode_operational_failure
-from bankrotai.services.geo_circuit_wait import circuit_failure_policy, defer_due_circuit_waits
+from bankrotai.services.geo_circuit_wait import (
+    circuit_failure_policy, defer_due_circuit_waits, defer_selected_circuit_waits,
+)
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
 from bankrotai.services.geo_save_guard import (
@@ -1478,6 +1480,14 @@ def _geocode_pending_lots_unlocked(
             ranked = ranked.where(or_(GeoFailure.id.is_(None), GeoFailure.status != "network_wait"))
 
         items = network_items + pick(ranked.order_by(*ordinary_order), batch_limit - len(network_items))
+    # The selected retry lane may extend past the bounded circuit preflight.
+    # Recheck only these IDs outside the selection transaction; do not double
+    # submit unchanged circuit-only work, or suppress healthy alternative routes.
+    deferred_ids = defer_selected_circuit_waits(session_factory, utc_now(), [item.lot_id for item in network_items])
+    if deferred_ids:
+        circuit_deferred += len(deferred_ids)
+        items = [item for item in items if item.lot_id not in deferred_ids]
+        network_items = [item for item in network_items if item.lot_id not in deferred_ids]
     selection_duration_ms, resolve_started_at = round((time.monotonic() - started_at) * 1000), time.monotonic()
     network_lot_ids = {item.lot_id for item in network_items}
     groups: dict[str, list[GeoWorkItem]] = {}

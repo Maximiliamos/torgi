@@ -1,7 +1,7 @@
 """Normalize explicit native trade-form observations; do not infer from clocks."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 
 from bankrotai.business_time import to_moscow_datetime
@@ -71,12 +71,67 @@ def classify_trade_form(value: object) -> tuple[str, str | None, str | None, str
     return kind, direction, submission, participation
 
 
+# These connectors bind the sale type to the individual native route and ID.
+# Distinct routes exist for contests and public offers; no generic listing proof.
+TYPED_AUCTION_HOSTS = {
+    "centerr.ru": "bankrupt.centerr.ru",
+    "arbbitlot.ru": "torgi.arbbitlot.ru",
+    "etpu.ru": "bankrupt.etpu.ru",
+}
+TYPED_AUCTION_RAW_FIELDS = (
+    "detail_identity_verified", "individual_lot_identity_verified",
+    "detail_enrichment_status", "detail_external_id", "sale_type",
+    "trade_form", "auction_type", "source_auction_process",
+)
+
+
+def _typed_auction_verified(source, raw: dict, receipt: dict) -> bool:
+    host = TYPED_AUCTION_HOSTS.get(source.source_system)
+    if not host:
+        return False
+    external_id = getattr(source, "external_id", "")
+    match = re.fullmatch(re.escape(source.source_system) + r":auctions-([1-9][0-9]*)", external_id)
+    if not match:
+        return False
+    url = f"https://{host}/public/auctions/lots/view/{match.group(1)}/"
+    # Require exact canonical URL and matching prior/current observations. In
+    # particular, a later failed, redirected or stale read cannot supply proof.
+    latest = raw.get("map_auction_dates_refresh")
+    if (not isinstance(latest, dict) or latest != receipt
+            or receipt.get("version") != 1 or receipt.get("source_lot_id") != getattr(source, "id", None)
+            or receipt.get("source_lot_id") is None
+            or receipt.get("status") != "completed" or receipt.get("outcome") != "completed"
+            or receipt.get("sales_deferred") is not False
+            or receipt.get("conflicting_date_fields")
+            or getattr(source, "lot_url", None) != url
+            or any(receipt.get(key) != url for key in ("source_url", "detail_url", "requested_url"))
+            or raw.get("detail_identity_verified") is not True
+            or raw.get("individual_lot_identity_verified") is not True
+            or raw.get("detail_enrichment_status") != "success"
+            or raw.get("detail_external_id") not in (None, external_id)
+            or raw.get("sale_type") not in (None, "auctions")):
+        return False
+    expected = "\u0430\u0443\u043a\u0446\u0438\u043e\u043d" if source.source_system != "etpu.ru" else "auction"
+    if (_label(receipt.get("observed_auction_type")) != expected
+            or _label(getattr(source, "auction_type", None)) != expected
+            or any(raw.get(key) not in (None, "") and _label(raw[key]) != expected
+                   for key in ("trade_form", "auction_type", "source_auction_process"))):
+        return False
+    try:
+        observed = datetime.fromisoformat(receipt["checked_at_utc"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return observed.tzinfo is not None and observed <= datetime.now(timezone.utc)
+
+
 def trade_form_payload(source, *, include_auction_end: bool = True) -> dict:
     """Additive API contract backed by the exact publication, not asset siblings."""
     raw = source.raw_data if isinstance(source.raw_data, dict) else {}
     receipt = exact_timing_form_receipt(source, raw)
     original = receipt.get("observed_auction_type") or getattr(source, "auction_type", None)
     kind, direction, submission, participation = classify_trade_form(original)
+    if kind == "UNKNOWN" and _typed_auction_verified(source, raw, receipt):
+        kind, direction, submission, participation = "AUCTION", None, None, None
     stored = getattr(source, "auction_type", None)
     stored_kind, *stored_axes = classify_trade_form(stored)
     # An older exact receipt cannot silently override an incompatible explicit
