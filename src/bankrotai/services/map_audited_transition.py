@@ -57,6 +57,22 @@ def audited_transition_ids(session, *, previous, candidate, old_points, new_ids)
             LotGeoSnapshot.id.in_(ids[start:start+1000])))})
     accepted = confirmed_source_closure_ids(session, lot_ids=missing,
         previous_published_at=previous.published_at, candidate_created_at=candidate.created_at)
+    # Review holds are reversible. Only account for exact primary identities
+    # already on the previous map, with evidence at candidate creation time.
+    if dataset_pipeline_revision(candidate.version) == "r21":
+        from bankrotai.services.map_lifecycle import stale_publication_condition
+        from datetime import timezone as tz
+        stamp = candidate.created_at
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=tz.utc)
+        missing_ids = sorted(missing)
+        for offset in range(0, len(missing_ids), 900):
+            accepted.update(session.scalars(select(ProcessedLot.id).join(SourceLot, and_(
+                SourceLot.source_system == ProcessedLot.source_system,
+                SourceLot.external_id == ProcessedLot.external_id,
+                SourceLot.processed_lot_id == ProcessedLot.id,
+            )).where(ProcessedLot.id.in_(missing_ids[offset:offset+900]),
+                     stale_publication_condition(stamp), stale_publication_condition())))
     # Only the initial migration may discount pre-existing exact publications
     # excluded by the new visibility rule. This is not a closure certificate.
     if (dataset_pipeline_revision(previous.version) == "r14"
