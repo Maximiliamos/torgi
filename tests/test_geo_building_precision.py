@@ -274,6 +274,7 @@ def test_stale_building_snapshot_not_shown_by_detail():
                                    "wrong_native_point", "malformed_native_point", "wrong_native_street", "wrong_native_state", "wrong_native_house",
                                    "blank_native_value", "malformed_source_bool", "string_source_bool", "numeric_source_bool",
                                    "malformed_unique_bool", "string_unique_bool", "nested_raw_kn",
+                                   "nested_raw_mixed", "nested_raw_multi_units", "changed_raw_key",
                                    "source_title", "terminal_source", "later_invalid_snapshot"])
 def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(tamper):
     factory = make_factory()
@@ -319,6 +320,11 @@ def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(
             snap.metadata_json = data
         elif tamper == "nested_raw_kn":
             owner.raw_data = {**owner.raw_data, "raw": {"lotDescription": "Кадастровый номер 01:01:1234567:123"}}
+        elif tamper in {"nested_raw_mixed", "nested_raw_multi_units"}:
+            value = "Квартира; автомобиль" if tamper == "nested_raw_mixed" else "Квартира и 2 квартиры"
+            owner.raw_data = {**owner.raw_data, "raw": {"lotDescription": value}}
+        elif tamper == "changed_raw_key":
+            owner.raw_data = {**owner.raw_data, "transport_metadata": "new evidence"}
         elif tamper == "source_title":
             owner.title += " изменилось описание объекта"
         elif tamper == "terminal_source":
@@ -343,6 +349,21 @@ def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(
             assert progress["eligible_now"] == 0
             assert progress["all_sales_building_unverified"] == 1
             assert map_source_fingerprint(session) != before
+
+
+def test_unrelated_source_timestamp_does_not_invalidate_raw_building_proof():
+    from datetime import timedelta
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
+
+    factory = make_factory()
+    with factory() as session:
+        lot, owner, result = seed(session, CASES[0])
+        assert _save_geo_item(session, lot, result)[0]
+        session.commit()
+        owner.last_seen_at += timedelta(hours=1)
+        session.commit()
+        assert session.scalar(select(ProcessedLot.id).where(
+            ProcessedLot.id == lot.id, public_geo_projection_condition())) == lot.id
 
 
 def test_invalid_building_proof_cannot_replace_working_published_dataset():

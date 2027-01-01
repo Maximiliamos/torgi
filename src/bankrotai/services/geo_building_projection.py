@@ -29,6 +29,25 @@ def _postgres_json_boolean(element, compiler, **kwargs):
     )
 
 
+class SourceRawProofDigest(FunctionElement):
+    """Hash the database's stored JSON, never copy raw source contents to the snapshot."""
+    type = String()
+    inherit_cache = True
+
+
+@compiles(SourceRawProofDigest)
+@compiles(SourceRawProofDigest, "sqlite")
+def _sqlite_raw_proof_digest(element, compiler, **kwargs):
+    root = list(element.clauses)[0]
+    return "bankrotai_text_sha256(CAST(%s AS TEXT))" % compiler.process(root, **kwargs)
+
+
+@compiles(SourceRawProofDigest, "postgresql")
+def _postgres_raw_proof_digest(element, compiler, **kwargs):
+    root = list(element.clauses)[0]
+    return "encode(sha256(convert_to(CAST(CAST(%s AS JSONB) AS TEXT), 'UTF8')), 'hex')" % compiler.process(root, **kwargs)
+
+
 def _json_boolean(root, *keys):
     return _JsonBooleanToken(root, literal("$." + ".".join(keys)), *(literal(key) for key in keys))
 
@@ -145,6 +164,8 @@ def building_projection_condition(lot=ProcessedLot, *, snapshot_id=None):
             or_(_json_boolean(raw, "source_sale_eligibility").is_(None),
                 _json_boolean(raw, "source_sale_eligibility").in_(("true", "null"))),
             func.length(cast(raw, String)) <= MAX_RAW_PROOF_TEXT,
+            func.length(info["building_source_raw_sha256"].as_string()) == 64,
+            info["building_source_raw_sha256"].as_string() == SourceRawProofDigest(raw),
             ~cast(raw, String).regexp_match(CADASTRAL_PATTERN.removeprefix(r"\b")),
             *(_empty_json(raw[key]) for key in ("cadastral_numbers", "cadastrals", "cadastral_number",
                                                 "cadastralNumber", "cadNumber")),

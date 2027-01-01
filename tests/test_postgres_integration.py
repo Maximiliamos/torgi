@@ -639,6 +639,17 @@ def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
         flag_modified(_source, "raw_data")
         session.flush()
         assert session.scalar(query) == lot.id
+        original_raw = dict(_source.raw_data)
+        for value in ("Квартира; автомобиль", "Квартира и 2 квартиры"):
+            _source.raw_data = {**original_raw, "raw": {"lotDescription": value}}
+            session.flush()
+            assert session.scalar(query) is None
+        # Restoring identical source evidence, even with its JSON keys reordered,
+        # restores proof without a new snapshot or raw data duplication.
+        _source.raw_data = dict(reversed(list(original_raw.items())))
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) == lot.id
         snapshot = session.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot.id))
         snapshot.metadata_json = {**snapshot.metadata_json, "source_identity": {
             "source_system": lot.source_system, "external_id": "unrelated-publication"}}

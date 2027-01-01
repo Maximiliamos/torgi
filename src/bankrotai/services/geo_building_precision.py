@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.orm import object_session
 
 from bankrotai.db import SourceLot
@@ -192,11 +192,18 @@ def building_precision_rejection(lot, result) -> str | None:
     session = object_session(lot)
     if session is None:
         return "building_source_unverified"
-    owner = session.scalar(select(SourceLot).where(
+    from bankrotai.services.geo_building_projection import SourceRawProofDigest
+
+    # Read the raw SQL value and its digest in the same locked row. Do not
+    # derive a proof from a potentially stale identity-map or dirty ORM value.
+    raw_column = SourceLot.raw_data
+    digest = case((func.length(cast(raw_column, String)) <= MAX_RAW_PROOF_TEXT,
+                   SourceRawProofDigest(raw_column)), else_=None)
+    found = session.execute(select(SourceLot, raw_column, digest).where(
         SourceLot.processed_lot_id == lot.id, SourceLot.source_system == lot.source_system,
         SourceLot.external_id == lot.external_id, SourceLot.is_active.is_(True), SourceLot.is_archived.is_(False),
-    ).with_for_update())
-    raw = (owner.raw_data or {}) if owner else {}
+    ).with_for_update()).one_or_none()
+    owner, raw, raw_digest = found if found is not None else (None, {}, None)
     if (not owner or owner.source_status not in {"active", "scheduled"}
             or not isinstance(raw, dict) or not _exact_source_detail(owner, raw)
             or raw.get("source_sale_eligibility") is False
@@ -230,8 +237,13 @@ def building_precision_rejection(lot, result) -> str | None:
         return "building_native_feature_unverified"
     from bankrotai.services.geo_backfill import geo_input_hash
 
+    # Only the digest is stored; changed raw evidence needs revalidation.
+    if not isinstance(raw_digest, str) or len(raw_digest) != 64:
+        return "building_source_raw_unverified"
+
     result.info = {**info, "precision": BUILDING, "provider_confidence": confidence,
                    "building_geo_input_hash": geo_input_hash(lot),
+                   "building_source_raw_sha256": raw_digest,
                    "building_validated_native": deepcopy(feature),
                    "building_category": lot.category, "building_source_category": owner.category,
                    "building_source_region_name": owner.region_name,

@@ -75,3 +75,13 @@ source invalidates the projection too. Exact JSON Boolean token comparisons
 reject malformed, quoted and numeric identity flags without PostgreSQL
 Boolean cast exceptions. The ordinary unsupported parking-result policy is
 handled separately; no parking title alone creates this building marker.
+
+A SHA-256 of the exact locked source's retained JSON binds the complete inspected
+source payload to the building receipt. Projection SQL recomputes the digest
+only for explicit building markers; no raw payload is copied into metadata.
+Any changed raw claim (including nested mixed property text) invalidates the
+marker until source evidence is revalidated. This is deliberately conservative:
+changed unrelated raw metadata also requires revalidation; unchanged SQL source
+metadata outside the raw payload does not affect this receipt. PostgreSQL hashes
+canonical JSONB text, using built-in SHA-256 without extensions. SQLite hashes
+its exact stored JSON text through a deterministic local function.
