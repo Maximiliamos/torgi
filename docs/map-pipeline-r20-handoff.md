@@ -7,7 +7,8 @@ code deployment because only the S3 delivery branch checked revision and layout.
 
 `r20` identifies the revised public semantics, not a database schema migration.
 Home deployment checks the installed pipeline and the one ready, published
-current dataset in **both** database API and S3 delivery modes. A mismatch
+current dataset in **both** database API and S3 delivery modes. Installed delivery
+mode and, for S3, layout must match the protected configured values. A revision mismatch
 produces one normal dirty notification unless a generation or build is already
 pending. Subsequent polling is read-only and bounded by the existing 15-minute
 publication window. The minute watchdog retains the existing quiet/cadence

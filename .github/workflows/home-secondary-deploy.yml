@@ -908,10 +908,26 @@ jobs:
       - name: Ensure current map pipeline revision is published
         shell: powershell
         run: |
+          function Assert-ConfiguredMapDelivery($state) {
+            # Match the installed protected environment against the configured
+            # workflow values. The service defaults to DB mode and tiles layout.
+            $expectedStore = @('true', '1', 'yes') -contains ([string]$env:MAP_S3_ENABLED).ToLowerInvariant()
+            $expectedLayout = ([string]$env:MAP_S3_LAYOUT).Trim().ToLowerInvariant()
+            if (-not $expectedLayout) { $expectedLayout = 'tiles' }
+            if ($state.object_store_enabled -isnot [bool] -or $state.object_store_enabled -ne $expectedStore) {
+              throw "Installed map delivery mode does not match configured mode"
+            }
+            if ($expectedStore -and $state.layout -ne $expectedLayout) {
+              throw "Installed map object-store layout does not match configured layout"
+            }
+          }
+
           function Get-CurrentMapPipelineState {
             $output = docker exec $env:MAP_WORKER_CONTAINER python -c "import json; from bankrotai.core import get_settings; from bankrotai.db import SessionLocal; from bankrotai.services.map_publication_job import current_map_pipeline_state; print(json.dumps(current_map_pipeline_state(SessionLocal, settings=get_settings())))"
             if ($LASTEXITCODE -ne 0 -or -not $output) { throw "Could not inspect current map pipeline" }
-            return (($output | Select-Object -Last 1) | ConvertFrom-Json)
+            $state = (($output | Select-Object -Last 1) | ConvertFrom-Json)
+            Assert-ConfiguredMapDelivery $state
+            return $state
           }
 
           $state = Get-CurrentMapPipelineState

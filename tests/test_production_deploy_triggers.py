@@ -56,6 +56,10 @@ def test_home_rollout_rebuilds_and_verifies_stale_map_revision() -> None:
     step = workflow.split("- name: Ensure current map pipeline revision is published", 1)[1].split("- name: Verify local API stability", 1)[0]
     assert "MAP_OBJECT_STORE_ENABLED" not in step  # DB mode is also gated.
     assert "current_map_pipeline_state" in step
+    assert "Assert-ConfiguredMapDelivery $state" in step
+    assert "MAP_S3_ENABLED" in step and "MAP_S3_LAYOUT" in step
+    assert "$state.object_store_enabled -ne $expectedStore" in step
+    assert "$expectedStore -and $state.layout -ne $expectedLayout" in step
     assert step.count("request_current_pipeline_publication(SessionLocal") == 1
     assert "mark_dirty=_mark_map_dirty" in step
     assert "if (-not $state.matches)" in step
