@@ -21,11 +21,16 @@ def _parking_rejections(session, population, has_geo):
     """
     lot = ProcessedLot
     input_present = or_(lot.cadastral_number.is_not(None), lot.address.is_not(None))
+    # Both accepted Russian parking titles contain this literal word.
+    # Explicit case pairs also work with SQLite and C database locales.
+    # Reject unrelated rows before parsing large source JSON documents.
+    place = r"[мМ][еЕ][сС][тТ][оО]"
     rows = session.execute(select(
         lot.title, lot.description, lot.category, lot.current_geo_source, lot.current_geo_confidence,
         input_present.is_(True).label("input_present"), *parking_map_evidence_columns(),
     ).select_from(lot).join(SourceLot, map_source_join_condition()).where(
-        *population, has_geo, parking_source_exact_condition(),
+        *population, has_geo, lot.title.regexp_match(place),
+        SourceLot.title.regexp_match(place), parking_source_exact_condition(),
     ).execution_options(yield_per=500))
     counts: Counter[tuple[str | None, str | None]] = Counter()
     inputs = 0
