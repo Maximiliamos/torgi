@@ -200,3 +200,69 @@ def test_explicit_native_forms_do_not_invent_axes(label, kind, direction, submis
     row.auction_type = label
     receipt["external_id"] = "other"
     assert not trade_form_payload(row)["trade_type_verified"]
+
+
+@pytest.mark.parametrize(("source", "host", "label"), [
+    ("centerr.ru", "bankrupt.centerr.ru", "\u0410\u0443\u043a\u0446\u0438\u043e\u043d"),
+    ("arbbitlot.ru", "torgi.arbbitlot.ru", "\u0410\u0443\u043a\u0446\u0438\u043e\u043d"),
+    ("etpu.ru", "bankrupt.etpu.ru", "auction"),
+])
+def test_exact_typed_auction_receipt(source, host, label):
+    from copy import deepcopy
+    from datetime import datetime, timezone, timedelta
+
+    url = f"https://{host}/public/auctions/lots/view/123/"
+    external_id = f"{source}:auctions-123"
+    receipt = {"version": 1, "source_lot_id": 8, "source_system": source,
+               "external_id": external_id, "status": "completed", "outcome": "completed",
+               "sha256": "a" * 64, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+               "observed_auction_type": label, "sales_deferred": False,
+               "detail_url": url, "requested_url": url, "source_url": url}
+    row = SimpleNamespace(id=8, source_system=source, external_id=external_id,
+                          lot_url=url, auction_type=label,
+                          raw_data={"map_auction_timing_form_v1": receipt,
+                                    "map_auction_dates_refresh": deepcopy(receipt),
+                                    "detail_identity_verified": True,
+                                    "individual_lot_identity_verified": True,
+                                    "detail_enrichment_status": "success"})
+    verified = trade_form_payload(row)
+    assert verified["trade_type_verified"]
+    assert verified["trade_type"] == "AUCTION"
+    assert all(verified[k] is None for k in ("bidding_direction", "price_submission_type", "participation_type"))
+
+    mutations = [
+        ("outer", "external_id", f"{source}:auctions-124"),
+        ("outer", "lot_url", url.replace(host, "evil.example")),
+        ("outer", "lot_url", url.replace("auctions", "public-offers")),
+        ("outer", "lot_url", url + "?other=1"),
+        ("outer", "auction_type", "public_offer"),
+        ("raw", "individual_lot_identity_verified", False),
+        ("raw", "detail_identity_verified", False),
+        ("raw", "detail_enrichment_status", "review"),
+        ("raw", "sale_type", "public-offers"),
+        ("raw", "trade_form", "public_offer"),
+        ("receipt", "external_id", f"{source}:auctions-124"),
+        ("receipt", "source_lot_id", 9),
+        ("receipt", "requested_url", url.replace(host, "evil.example")),
+        ("receipt", "detail_url", url.replace("123", "124")),
+        ("receipt", "source_url", url.replace("auctions", "public-offers")),
+        ("receipt", "status", "source_access_error"),
+        ("receipt", "outcome", "review"),
+        ("receipt", "sales_deferred", True),
+        ("receipt", "checked_at_utc", (datetime.now(timezone.utc)+timedelta(days=1)).isoformat()),
+        ("latest", "sha256", "b"*64),
+        ("latest", "status", "source_access_error"),
+        ("latest", "outcome", "review"),
+    ]
+    for scope, key, value in mutations:
+        altered = deepcopy(row)
+        if scope == "outer":
+            setattr(altered, key, value)
+        elif scope == "raw":
+            altered.raw_data[key] = value
+        elif scope == "receipt":
+            altered.raw_data["map_auction_timing_form_v1"][key] = value
+            altered.raw_data["map_auction_dates_refresh"][key] = value
+        else:
+            altered.raw_data["map_auction_dates_refresh"][key] = value
+        assert not trade_form_payload(altered)["trade_type_verified"], (scope, key, value)
