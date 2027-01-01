@@ -33,3 +33,11 @@ not edited. Any later reviewed remediation of the current projection must
 compare the exact native source and current snapshot in a bounded transaction.
 Address-only building visualization, if wanted, needs its own explicit
 precision/rendering contract rather than a fake exact parking point.
+
+The parking identity marker uses native JSON Boolean type checks in both
+SQLite and PostgreSQL; strings, numbers and malformed literals do not become
+a true detail receipt or raise a Boolean cast error. Direct viewport queries
+apply the same parking predicate before the item limit is finalized and
+subtract rejected markers from exact mapped statistics. The direct detail
+remains readable with null coordinates and the explicit diagnostic reason.
+This keeps old immutable tiles explainable without editing them.

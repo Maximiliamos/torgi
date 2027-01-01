@@ -611,3 +611,24 @@ def test_geo_network_release_uses_exact_failure_generation_on_postgres(engine, m
             for row in session.scalars(select(GeoFailure).where(GeoFailure.lot_id.in_([unchanged, updated])))
         }
         assert observed == {unchanged: now, updated: next_retry}
+
+
+def test_exact_parking_json_identity_tokens_are_safe_in_postgres(engine):
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
+    from bankrotai.services.map_property_eligibility import map_property_evidence_columns, map_source_join_condition
+    from test_geo_parking_precision import fixture
+
+    with Session(engine) as session:
+        row, source = fixture(session)
+        row.current_geo_lat, row.current_geo_lon = 57.62, 39.89
+        row.current_geo_source = "photon"
+        for token in (True, "true", "bad-boolean", 1, {}, [], None):
+            source.raw_data = {**source.raw_data, "detail_identity_verified": token}
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(source, "raw_data")
+            session.flush()
+            values = session.execute(select(*map_property_evidence_columns()).select_from(
+                ProcessedLot).outerjoin(SourceLot, map_source_join_condition()).where(
+                    ProcessedLot.id == row.id)).one()._mapping
+            assert bool(parking_map_point_rejection(values)) is (token is True)
+        session.rollback()

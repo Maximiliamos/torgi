@@ -30,7 +30,7 @@ def fixture(session, *, category="real_estate", title="Машино-место, 
     lot.detail_level = "detail"
     row = persist_lot(session, lot)
     session.flush()
-    return row, session.scalar(select(SourceLot))
+    return row, session.scalar(select(SourceLot).where(SourceLot.processed_lot_id == row.id))
 
 
 def result(source="photon", cadastre=None):
@@ -113,3 +113,46 @@ def test_independent_structured_asset_bundle_is_not_parking_only():
         row.cadastral_numbers = ["76:23:010101:99", "76:23:010101:101"]
         source.raw_data = {**source.raw_data, "cadastral_numbers": row.cadastral_numbers}
         assert parking_result_rejection(row, result()) is None
+
+
+@pytest.mark.parametrize("token,expected", [(True, True), ("true", False), (1, False), ("malformed", False),
+                                            ({"flag": True}, False), ([], False), (None, False)])
+def test_json_types_are_strict_and_safe_for_map_evidence(token, expected):
+    with sessions()() as session:
+        row, source = fixture(session)
+        row.current_geo_lat, row.current_geo_lon = 57.62, 39.89
+        row.current_geo_source = "photon"
+        source.raw_data = {**source.raw_data, "detail_identity_verified": token}
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(source, "raw_data")
+        session.flush()
+        values = session.execute(select(*map_property_evidence_columns()).select_from(
+            ProcessedLot).outerjoin(SourceLot, map_source_join_condition())).one()._mapping
+        assert bool(parking_map_point_rejection(values)) is expected
+
+
+def test_direct_map_statistics_list_limit_and_detail_match_tile_eligibility():
+    from datetime import timedelta
+    from bankrotai.services.map_view import build_map_lot_statistics, build_map_lots_response, build_map_lot_detail
+    factory = sessions()
+    with factory() as session:
+        invalid, _ = fixture(session)
+        invalid.current_geo_lat, invalid.current_geo_lon = 57.62, 39.89
+        invalid.current_geo_source, invalid.current_geo_confidence = "photon", "high"
+        invalid.last_update = utc_now()
+        control = ProcessedLot(external_id="anonymous-control", source_system="example", title="Здание",
+                               category="commercial_building", auction_status="active",
+                               current_geo_lat=57.60, current_geo_lon=39.80,
+                               current_geo_source="photon", current_geo_confidence="high",
+                               last_update=utc_now() - timedelta(days=1))
+        session.add(control)
+        session.commit()
+        stats = build_map_lot_statistics(session, city_slug=None)
+        assert stats["total"] == 2 and stats["mapped_total"] == 1
+        response = build_map_lots_response(session, city_slug=None, limit=1, statistics=stats)
+        assert [row["id"] for row in response["items"]] == [control.id]
+        assert not response["truncated"] and response["without_coordinates"] == 1
+        detail = build_map_lot_detail(session, invalid.id)
+        assert detail["lat"] is detail["lon"] is detail["geometry"] is None
+        assert detail["geo_precision_reason"] == REASON and detail["confidence"] == "unknown"
+        assert invalid.current_geo_lat == 57.62

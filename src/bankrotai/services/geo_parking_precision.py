@@ -3,6 +3,10 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
+from sqlalchemy import Boolean
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
+
 from bankrotai.extractors import extract_cadastral_numbers
 from bankrotai.services.asset_category import primary_object_title
 
@@ -81,17 +85,45 @@ def parking_result_rejection(lot: Any, result: Any) -> str | None:
     return REASON if exact_source_parking(lot, source) else None
 
 
+class _ExactDetailIdentity(FunctionElement):
+    """Test JSON identity types and values without casting arbitrary JSON tokens."""
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(_ExactDetailIdentity, "postgresql")
+def _postgresql_detail_identity(element, compiler, **kw):
+    raw, external = (compiler.process(clause, **kw) for clause in element.clauses)
+    return (f"(json_typeof({raw} -> 'detail_identity_verified') = 'boolean'"
+            f" AND ({raw} ->> 'detail_identity_verified') = 'true'"
+            f" AND json_typeof({raw} -> 'detail_external_id') = 'string'"
+            f" AND ({raw} ->> 'detail_external_id') = {external})")
+
+
+@compiles(_ExactDetailIdentity, "sqlite")
+def _sqlite_detail_identity(element, compiler, **kw):
+    raw, external = (compiler.process(clause, **kw) for clause in element.clauses)
+    return (f"(CASE WHEN json_valid({raw}) THEN "
+            f"json_type({raw}, '$.detail_identity_verified') = 'true'"
+            f" AND json_type({raw}, '$.detail_external_id') = 'text'"
+            f" AND json_extract({raw}, '$.detail_external_id') = {external} ELSE 0 END)")
+
+
+def parking_source_exact_condition():
+    from sqlalchemy import and_
+    from bankrotai.db import ProcessedLot as P, SourceLot as S
+    return and_(
+        P.current_geo_source.in_(ADDRESS_PROVIDERS), P.category.in_(CATEGORIES), S.category.in_(CATEGORIES),
+        S.processed_lot_id == P.id, S.source_system == P.source_system, S.external_id == P.external_id,
+        _ExactDetailIdentity(S.raw_data, P.external_id),
+    )
+
+
 def parking_map_evidence_columns() -> tuple:
     """One exact SQL source join; avoid loading source prose for unrelated rows."""
-    from sqlalchemy import and_, case
+    from sqlalchemy import case
     from bankrotai.db import ProcessedLot as P, SourceLot as S
-
-    candidate = and_(P.current_geo_source.in_(ADDRESS_PROVIDERS), P.category.in_(CATEGORIES),
-                     S.category.in_(CATEGORIES))
-    exact = and_(candidate, S.processed_lot_id == P.id,
-                 S.source_system == P.source_system, S.external_id == P.external_id,
-                 S.raw_data["detail_identity_verified"].as_boolean().is_(True),
-                 S.raw_data["detail_external_id"].as_string() == P.external_id)
+    exact = parking_source_exact_condition()
     return (
         exact.is_(True).label("parking_source_exact"),
         case((exact, S.title), else_=None).label("parking_source_title"),
