@@ -288,16 +288,16 @@ def test_page_write_waits_for_exclusive_map_lock_and_times_out(monkeypatch):
     import asyncio
     from unittest.mock import Mock, AsyncMock
     import pytest
-    from bankrotai.services.ingestion import _wait_for_map_promotion
+    from bankrotai.services.map_page_write import wait_for_map_promotion
 
     session = Mock()
     session.get_bind.return_value.dialect.name = "postgresql"
     session.scalar.side_effect = [False, True, False]
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
-    asyncio.run(_wait_for_map_promotion(session))
+    asyncio.run(wait_for_map_promotion(session))
     sleep.assert_awaited_once()
     assert "pg_try_advisory_xact_lock_shared" in str(session.scalar.call_args.args[0])
     assert session.scalar.call_args.args[1]["key"] == map_builder._PROMOTION_ADVISORY_LOCK_KEY
     with pytest.raises(TimeoutError):
-        asyncio.run(_wait_for_map_promotion(session, deadline_seconds=0))
+        asyncio.run(wait_for_map_promotion(session, deadline_seconds=0))
