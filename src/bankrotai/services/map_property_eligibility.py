@@ -11,6 +11,7 @@ def map_property_evidence_columns() -> tuple:
     from bankrotai.db import ProcessedLot, SourceLot
     from sqlalchemy import or_
     from bankrotai.services.geographic_source_identity import geographic_source_identity_condition
+    from bankrotai.services.geo_parking_precision import parking_map_evidence_columns
 
     return (
         ProcessedLot.source_system.label("identity_source_system"),
@@ -25,6 +26,7 @@ def map_property_evidence_columns() -> tuple:
         SourceLot.raw_data["source_sale_eligibility"].as_boolean().label("source_sale_eligible"),
         or_(ProcessedLot.current_geo_source == "manual",
             geographic_source_identity_condition()).is_(True).label("source_geo_identity_available"),
+        *parking_map_evidence_columns(),
     )
 
 

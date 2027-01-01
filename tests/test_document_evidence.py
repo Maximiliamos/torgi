@@ -91,6 +91,7 @@ def test_exact_version_pipeline_and_conflicting_stored_value():
     assert result["state"] == "candidate_review"
     assert result["fields"]["start_price"] == {"state": "review", "reason": "stored_value_conflict"}
     assert result["fields"]["cadastral_number"]["state"] == "candidate"
+    assert result["field_locations"]["cadastral_number"] == ["line/7"]
     session.commit.assert_not_called()
     session.add.assert_not_called()
 
@@ -111,7 +112,7 @@ def test_binding_rejected_before_decoder(defect):
         version.metadata_json = ["untyped"]
     elif defect == "scope":
         version.metadata_json["scope"] = "procedure"
-    with patch("bankrotai.services.document_evidence.read_attachment") as decoder:
+    with patch("bankrotai.services.document_evidence.decode_document") as decoder:
         assert call(session, blob)["state"] == "review"
         decoder.assert_not_called()
 
@@ -120,8 +121,9 @@ def test_ocr_never_supplies_candidate():
     blob = NOTICE.encode()
     session, _, version, _ = record(blob)
     version.mime_type = "application/pdf"
-    with patch("bankrotai.services.document_evidence.read_attachment", return_value=(NOTICE, "ocr")):
-        assert call(session, blob)["reason"] == "unverified_text_or_ocr"
+    from bankrotai.services.document_formats import Decoded
+    with patch("bankrotai.services.document_evidence.decode_document", return_value=Decoded("ocr", (), "ocr_requires_review")):
+        assert call(session, blob)["reason"] == "ocr_requires_review"
 
 def test_real_sqlite_version_ingestion_to_interpretation():
     from sqlalchemy import create_engine

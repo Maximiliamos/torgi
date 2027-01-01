@@ -186,4 +186,8 @@ class TorgiRussiaConnector(AuctionConnector):
         lot.procedure_number = detail.procedure_number or lot.procedure_number
         lot.auction_timezone = lot.auction_timezone or "Europe/Moscow"
         lot.detail_level = "detail"
+        if not schedule_only:
+            from bankrotai.services.exact_primary_nonproperty import verified_primary_nonproperty
+            if verified_primary_nonproperty(lot) == "receivable":
+                lot.category = "receivable"
         return lot

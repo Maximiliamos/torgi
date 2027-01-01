@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from bankrotai.db import SessionLocal
 from bankrotai.services.document_evidence import inspect_version
-from bankrotai.services.lot_location_documents import MAX_BYTES
+from bankrotai.services.document_formats import MAX_BYTES
 
 
 def main() -> None:

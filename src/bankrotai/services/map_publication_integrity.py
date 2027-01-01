@@ -14,6 +14,7 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.db import ProcessedLot, SourceLot
 from bankrotai.services.map_property_eligibility import map_property_evidence_columns, map_source_join_condition
 
@@ -38,6 +39,7 @@ def exact_map_input_fingerprint(session: Session, *, revision: str, layout: str,
             ProcessedLot.auction_status,
             ProcessedLot.review_status,
             ProcessedLot.is_archived,
+            ProcessedLot.current_geo_confidence,
             ProcessedLot.current_geo_lat,
             ProcessedLot.current_geo_lon,
         )
@@ -47,7 +49,7 @@ def exact_map_input_fingerprint(session: Session, *, revision: str, layout: str,
             ProcessedLot.duplicate_of_id.is_(None),
             ProcessedLot.is_archived.is_(False),
             ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
-            ProcessedLot.current_geo_lon.between(-180.0, 180.0),
+            ProcessedLot.current_geo_lon.between(-180.0, 180.0), public_geo_projection_condition(),
         )
         .order_by(ProcessedLot.id)
         .execution_options(yield_per=1000)

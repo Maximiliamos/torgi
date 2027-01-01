@@ -611,3 +611,99 @@ def test_geo_network_release_uses_exact_failure_generation_on_postgres(engine, m
             for row in session.scalars(select(GeoFailure).where(GeoFailure.lot_id.in_([unchanged, updated])))
         }
         assert observed == {unchanged: now, updated: next_retry}
+
+
+def test_exact_parking_json_identity_tokens_are_safe_in_postgres(engine):
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
+    from bankrotai.services.map_property_eligibility import map_property_evidence_columns, map_source_join_condition
+    from test_geo_parking_precision import fixture
+
+    with Session(engine) as session:
+        row, source = fixture(session)
+        row.current_geo_lat, row.current_geo_lon = 57.62, 39.89
+        row.current_geo_source = "photon"
+        for token in (True, "true", "bad-boolean", 1, {}, [], None):
+            source.raw_data = {**source.raw_data, "detail_identity_verified": token}
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(source, "raw_data")
+            session.flush()
+            values = session.execute(select(*map_property_evidence_columns()).select_from(
+                ProcessedLot).outerjoin(SourceLot, map_source_join_condition()).where(
+                    ProcessedLot.id == row.id)).one()._mapping
+            assert bool(parking_map_point_rejection(values)) is (token is True)
+        session.rollback()
+
+
+def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
+    from datetime import timezone
+    from test_geo_building_precision import CASES, seed
+    from bankrotai.services.geo_backfill import _save_geo_item
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
+
+    with Session(engine) as session:
+        lot, _source, result = seed(session, CASES[0], commit=False)
+        assert _save_geo_item(session, lot, result) == (True, "photon_building")
+        session.flush()
+        query = select(ProcessedLot.id).where(ProcessedLot.id == lot.id, public_geo_projection_condition())
+        assert session.scalar(query) == lot.id
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": "garbage"}
+        session.flush()
+        assert session.scalar(query) is None
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": True}
+        session.flush()
+        assert session.scalar(query) == lot.id
+        from sqlalchemy.orm.attributes import flag_modified
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": 1}
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) is None
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": True}
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) == lot.id
+        original_raw = dict(_source.raw_data)
+        for value in ("Квартира; автомобиль", "Квартира и 2 квартиры"):
+            _source.raw_data = {**original_raw, "raw": {"lotDescription": value}}
+            session.flush()
+            assert session.scalar(query) is None
+        # Restoring identical source evidence, even with its JSON keys reordered,
+        # restores proof without a new snapshot or raw data duplication.
+        _source.raw_data = dict(reversed(list(original_raw.items())))
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) == lot.id
+        from bankrotai.services.source_verification_metadata import ingestion_metadata
+        refreshed = ingestion_metadata(original_raw, original_raw,
+            run_id="12345678-1234-4234-8234-123456789abc", observed_at=datetime(2027, 1, 2, 12, 31, 45, 123456, tzinfo=timezone.utc))
+        _source.raw_data = refreshed
+        session.flush()
+        assert session.scalar(query) == lot.id
+        for invalid in ({"ingestion_run_id": "Квартира; автомобиль"},
+                        {"ingestion_observed_at": {"lotDescription": "Квартира и 2 квартиры"}},
+                        {"ingestion_run_id": None}, {"ingestion_observed_at": 20270101},
+                        {"ingestion_observed_at": "2027-99-01T00:00:00+00:00"},
+                        {"raw": {"ingestion_run_id": "Квартира; автомобиль"}}):
+            _source.raw_data = {**refreshed, **invalid}
+            session.flush()
+            assert session.scalar(query) is None
+        _source.raw_data = refreshed
+        session.flush()
+        assert session.scalar(query) == lot.id
+        snapshot = session.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot.id))
+        snapshot.metadata_json = {**snapshot.metadata_json, "source_identity": {
+            "source_system": lot.source_system, "external_id": "unrelated-publication"}}
+        session.flush()
+        assert session.scalar(query) is None
+        session.rollback()
+
+
+def test_postgres_combined_building_and_parking_precision_counts_once(engine):
+    from test_geo_precision_integration import assert_composed_precision
+
+    for confidence, parking in (("high", True), ("building", True), ("building", False)):
+        with Session(engine) as session:
+            from sqlalchemy import update
+            session.execute(update(ProcessedLot).values(is_archived=True))
+            session.execute(update(MapDataset).values(is_current=False))
+            assert_composed_precision(session, confidence, parking=parking)
+            session.rollback()

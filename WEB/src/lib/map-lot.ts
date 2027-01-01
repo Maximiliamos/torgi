@@ -37,6 +37,7 @@ export type MapLot = {
   lon: number | null;
   geometry: GeoJSON.GeoJsonObject | null;
   confidence: string;
+  geo_precision?: "building";
   source: string;
   source_name: string;
   source_url: string | null;

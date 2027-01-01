@@ -102,6 +102,7 @@ export function yandexFeaturePreview(feature: YandexMapFeature): MapTileFeature 
     lat,
     lon,
     title: feature.properties.title,
+    ...(feature.properties.geo_precision === 'building' ? { geo_precision: 'building' as const } : {}),
     current_price: feature.properties.current_price,
     start_price: feature.properties.start_price,
     status: feature.properties.status ?? undefined,

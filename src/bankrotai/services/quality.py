@@ -337,6 +337,7 @@ def map_delivery_reconciliation_report(
     from bankrotai.core import get_settings
     from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
     from bankrotai.regions import normalize_region_code as normalize_canonical_region_code
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
     from bankrotai.services.map_builder import MAX_WEB_MERCATOR_LAT, POINT_ZOOM
     from bankrotai.services.map_bundle_store import normalize_map_region_code
     from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION
@@ -386,6 +387,7 @@ def map_delivery_reconciliation_report(
             ProcessedLot.cadastral_number,
             ProcessedLot.current_geo_lat,
             ProcessedLot.current_geo_lon,
+            public_geo_projection_condition().label("public_geo_projection_available"),
             ProcessedLot.current_geo_observed_at,
             ProcessedLot.last_update,
         ).select_from(ProcessedLot).outerjoin(SourceLot, map_source_join_condition()).where(
@@ -400,10 +402,19 @@ def map_delivery_reconciliation_report(
     eligible_change_times: dict[int, tuple[datetime | None, datetime | None]] = {}
     spatial_rejections: dict[str, int] = {}
     spatial_rejected_ids: list[int] = []
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
     property_rejections = 0
     for row in candidates:
         if not map_property_eligible(row._mapping):
             property_rejections += 1
+            continue
+        precision_reason = ("building_precision_unverified"
+                            if row._mapping.get("public_geo_projection_available") is False
+                            else parking_map_point_rejection(row._mapping))
+        if precision_reason:
+            spatial_rejections[precision_reason] = spatial_rejections.get(precision_reason, 0) + 1
+            if len(spatial_rejected_ids) < max(1, problem_limit):
+                spatial_rejected_ids.append(int(row.id))
             continue
         lat = float(row.current_geo_lat)
         lon = float(row.current_geo_lon)
