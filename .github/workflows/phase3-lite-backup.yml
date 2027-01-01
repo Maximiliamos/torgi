@@ -153,7 +153,18 @@ jobs:
               $backupSchema = [string]$latestVerified.Metadata.source_schema_revision
               $schemaMatches = ($currentSchema -and $backupSchema -and $currentSchema -eq $backupSchema)
               Write-Output "Backup schema=$backupSchema current schema=$currentSchema schema_matches=$schemaMatches"
+              $intact = $false
               if ($ageHours -lt 46 -and $schemaMatches) {
+                $expected = [string]$latestVerified.Metadata.sha256
+                $path = [IO.Path]::ChangeExtension($latestVerified.File.FullName, '.dump')
+                if ($expected -match '^[0-9a-fA-F]{64}$' -and $path -eq [string]$latestVerified.Metadata.backup_file) {
+                  try {
+                    $intact = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -eq $expected
+                  } catch { Write-Warning 'Cannot hash last backup' }
+                }
+                if (-not $intact) { Write-Warning 'Backup integrity not confirmed. Creating a new verified generation.' }
+              }
+              if ($intact) {
                 $due = $false
                 Copy-Item $latestVerified.File.FullName "$env:RUNNER_TEMP\phase3-backup-result.json" -Force
                 Write-Output 'Reusing fresh restore-verified schema-matching backup'
