@@ -282,3 +282,22 @@ def test_scheduled_retry_does_not_block_consistent_map():
     result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
                                                expected_source_fingerprint=fingerprint)
     assert result["status"] == "published"
+
+
+def test_page_write_waits_for_exclusive_map_lock_and_times_out(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock, AsyncMock
+    import pytest
+    from bankrotai.services.ingestion import _wait_for_map_promotion
+
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.scalar.side_effect = [False, True, False]
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    asyncio.run(_wait_for_map_promotion(session))
+    sleep.assert_awaited_once()
+    assert "pg_try_advisory_xact_lock_shared" in str(session.scalar.call_args.args[0])
+    assert session.scalar.call_args.args[1]["key"] == map_builder._PROMOTION_ADVISORY_LOCK_KEY
+    with pytest.raises(TimeoutError):
+        asyncio.run(_wait_for_map_promotion(session, deadline_seconds=0))

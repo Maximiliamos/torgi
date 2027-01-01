@@ -91,6 +91,23 @@ class SyncAlreadyRunningError(RuntimeError):
         self.run_id = run_id
 
 
+async def _wait_for_map_promotion(session: Session, *, deadline_seconds: float = 150) -> None:
+    """Reserve a page write before any row locks, without extending DB statement timeouts."""
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+    from bankrotai.services.map_builder import _PROMOTION_ADVISORY_LOCK_KEY
+
+    deadline = time.monotonic() + deadline_seconds
+    while not session.scalar(
+        text("SELECT pg_try_advisory_xact_lock_shared(:key)"),
+        {"key": _PROMOTION_ADVISORY_LOCK_KEY},
+    ):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Map promotion did not release the page write window")
+        await asyncio.sleep(0.5)
+
+
 class NationwideIngestionService:
     def __init__(
         self,
@@ -779,6 +796,7 @@ class NationwideIngestionService:
             result.items_rejected += len(accepted) - len(proven)
             accepted = proven
         with self.session_factory() as session:
+            await _wait_for_map_promotion(session)
             bind = session.get_bind()
 
             def count_statement(*_args: Any, **_kwargs: Any) -> None:
