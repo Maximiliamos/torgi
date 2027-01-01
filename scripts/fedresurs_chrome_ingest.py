@@ -30,7 +30,19 @@ async def ingest(payload):
             if reason == "candidate":
                 assert item.source_system == SOURCE
                 candidates[item.external_id] = item
-    with tasks.SessionLocal() as db:
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy import text
+    from bankrotai.db import LotSyncRun
+    from uuid import uuid4
+
+    # No global active run. All service commits are savepoints under one
+    # transaction. Readers see either the entire partial batch or nothing.
+    with tasks.SessionLocal() as outer, outer.begin():
+        connection = outer.connection()
+        if not outer.scalar(text("select pg_try_advisory_xact_lock(71844590321)")):
+            raise SyncAlreadyRunningError("fedresurs_chrome")
+        factory = sessionmaker(bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint")
+        db = outer
         flags = dict(db.execute(select(AppSetting.key, AppSetting.value)).all())
         if (
             automatic_access_error(db)
@@ -46,28 +58,35 @@ async def ingest(payload):
                 LotSyncSourceRun.source_system == SOURCE, LotSyncSourceRun.status.in_(["queued", "running"])
             )
         ):
-            raise RuntimeError("Busy")
+            raise SyncAlreadyRunningError("fedresurs.ru")
         for model in (SourceLot, ProcessedLot):
             for key in db.scalars(
                 select(model.external_id).where(model.source_system == SOURCE, model.external_id.in_(list(candidates)))
             ):
                 candidates.pop(key, None)
-    print("pages", len(payload["pages"]), reasons, "new", len(candidates), flush=True)
-    if not candidates or not payload["apply"]:
-        return
-    service = NationwideIngestionService(tasks.SessionLocal)
-    run = service.create_run(triggered_by="fedresurs_chrome", trigger_type="manual_chrome", total_sources=1)
-    result = SourceSyncResult(source_system=SOURCE, pages_scanned=len(payload["pages"]))
-    started = utc_now()
-    try:
-        service._mark_run_running(run)
-        service._upsert_source_run(run, result, started_at=started)
+        print("pages", len(payload["pages"]), reasons, "new", len(candidates), flush=True)
+        if not candidates or not payload["apply"]:
+            return
+        service = NationwideIngestionService(factory)
+        run = str(uuid4())
+        started = utc_now()
+        outer.add(
+            LotSyncRun(
+                id=run,
+                triggered_by="fedresurs_chrome",
+                trigger_type="manual_chrome",
+                status="partial",
+                total_sources=1,
+                started_at=started,
+                created_at=started,
+            )
+        )
+        outer.flush()
+        result = SourceSyncResult(source_system=SOURCE, pages_scanned=len(payload["pages"]))
         await service._persist_page(run, result, list(candidates.values()))
+        if result.items_failed or result.items_inserted != len(candidates):
+            raise RuntimeError("Incomplete batch, rolling back before advancing checkpoint")
         result.status = "partial"
-    except Exception:
-        result.status = "failed"
-        raise
-    finally:
         service._finalize_run(run, {"status": result.status, "sources": [service._result_payload(result)]})
         service._upsert_source_run(run, result, started_at=started, finished_at=utc_now())
     print(

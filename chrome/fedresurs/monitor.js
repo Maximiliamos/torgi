@@ -29,7 +29,7 @@ function snapshot(kind, action, previous) {
   if (/подтвердите,? что вы не робот|доступ (ограничен|запрещ[её]н)|access denied|too many requests/i.test(text.slice(0,800)) ||
       document.querySelector("iframe[src*='captcha']")) return {error:"challenge"};
   const exact=n=>n && /^Загрузить ещ[её]$/i.test(clean(n));
-  const buttons=all(document,"*").filter(n=>n.childElementCount===0&&exact(n)&&n.getClientRects().length);
+  const buttons=all(document,".more_btn,button,[role=button]").filter(n=>n.childElementCount===0&&exact(n)&&n.getClientRects().length);
   const more=buttons.find(n=>getComputedStyle(n).visibility==="visible") ||
     all(document,"button,a,span,div,[role=button]").reverse().find(n=>n.childElementCount<4&&exact(n)&&n.getClientRects().length);
   const chain=[];
@@ -52,7 +52,7 @@ function snapshot(kind, action, previous) {
     }));
     return {title, url:location.href,total,checks,chain,more:!!more,observed:entries.length,
       labels:text.split(/\n/).map(x=>x.trim()).filter(x=>/найдено|всего|участие|загрузить|показать еще/i.test(x)).slice(0,8),
-      controls:all(document,"button,a,[role=button]").map(clean).filter(x=>/загрузить|ещ[её]|далее/i.test(x)).slice(-4),
+      controls:buttons.map(clean).slice(-4),
       links:entries.slice(previous).map(a=>[a.getAttribute("href"),clean(a)])};
   }
   const cards=all(document,"bidding-lot-card");

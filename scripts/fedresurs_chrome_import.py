@@ -60,7 +60,7 @@ while True:
         if "stop" in event or "error" in event:
             raise SystemExit("Collection stopped, review before import")
     age = time.monotonic() - last_change
-    if not records or (args.watch and cursor and len(records) < 120 and age < 600):
+    if not records or (args.watch and cursor != args.after_row and len(records) < 120 and age < 600):
         if not args.watch or age > 1800:
             break
         time.sleep(30)

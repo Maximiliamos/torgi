@@ -102,10 +102,9 @@ def enforce_source_quarantine_limit(result: SourceSyncResult) -> None:
     if (sparse_prices or sparse_rus_on) and result.quarantine_reasons:
         limit = max(limit, min(100, result.items_seen // 200))
     if result.source_system == "roseltorg.ru":
-        # Explicit business data is never proof of schema drift. Keep it
-        # quarantined and non-archivable, with a separate bounded allowance.
-        explicit = result.quarantine_reasons.get("roseltorg_explicit_no_price", 0)
-        limit += min(explicit, 100, result.items_seen // 100)
+        # Exact, provider-declared no-price cards remain quarantined and
+        # prevent archival. They are not malformed records at any density.
+        limit += result.quarantine_reasons.get("roseltorg_explicit_no_price", 0)
     if result.quarantined_records > limit:
         raise RuntimeError(
             f"{result.source_system} has systemic malformed normalized records; "
