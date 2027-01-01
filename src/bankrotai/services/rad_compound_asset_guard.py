@@ -147,3 +147,24 @@ def verified_rad_compound_geo_reason(lot: Any, source: Any, result: Any) -> str 
     ):
         return None
     return RAD_COMPOUND_POINT_MISMATCH
+
+
+def final_rad_compound_rejection(value: Any) -> bool:
+    """A proven final save rejection, not an earlier provider outage."""
+    from bankrotai.geo import CadastralObjectResult
+
+    if (
+        not isinstance(value, CadastralObjectResult)
+        or value.lat is None or value.lon is None
+        or value.error != "validation:" + RAD_COMPOUND_POINT_MISMATCH
+    ):
+        return False
+    attempts = value.attempts or []
+    final = attempts[-1] if attempts else None
+    return (
+        isinstance(final, dict)
+        and final.get("source") == "source_input_identity"
+        and final.get("valid") is False
+        and final.get("reason") == RAD_COMPOUND_POINT_MISMATCH
+        and not final.get("operational")
+    )

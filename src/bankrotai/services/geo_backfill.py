@@ -39,6 +39,7 @@ from bankrotai.services.geo_circuit_wait import (
 )
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
+from bankrotai.services.rad_compound_asset_guard import final_rad_compound_rejection as _final_rad_compound_rejection
 from bankrotai.services.geo_save_guard import (
     save_geo_chunk as _save_geo_chunk,
     save_geo_item_isolated as _save_geo_item_isolated,
@@ -1164,27 +1165,6 @@ def _failure_payload(value: Any) -> dict[str, Any]:
         "error": getattr(value, "error", None) or "No validated coordinates",
         "attempts": getattr(value, "attempts", None) or [],
     }
-
-
-def _final_rad_compound_rejection(value: Any) -> bool:
-    """A proven final save rejection, not an earlier provider outage."""
-    from bankrotai.services.rad_compound_asset_guard import RAD_COMPOUND_POINT_MISMATCH
-
-    if (
-        not isinstance(value, CadastralObjectResult)
-        or value.lat is None or value.lon is None
-        or value.error != "validation:" + RAD_COMPOUND_POINT_MISMATCH
-    ):
-        return False
-    attempts = value.attempts or []
-    final = attempts[-1] if attempts else None
-    return (
-        isinstance(final, dict)
-        and final.get("source") == "source_input_identity"
-        and final.get("valid") is False
-        and final.get("reason") == RAD_COMPOUND_POINT_MISMATCH
-        and not final.get("operational")
-    )
 
 
 def _classify_geo_failure(value: Any) -> str:
