@@ -13,7 +13,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
@@ -345,6 +345,11 @@ class FedresursBiddingsConnector(AuctionConnector):
             raw["date_conflicts"] = ["application_start_at", "application_deadline"]
         if public_offer:
             raw["auction_at_applicable"] = False
+            if (state in {"active", "scheduled"} and application_deadline
+                    and application_deadline <= to_moscow_datetime(datetime.now(timezone.utc))):
+                raw["source_status_conflict"] = "public_offer_application_period_elapsed"
+                raw["reported_auction_status"] = state
+                state = "unknown"
         category = classify_category(title, description)
         if category == "other" and category_titles:
             category = classify_category(" ".join(category_titles), "")

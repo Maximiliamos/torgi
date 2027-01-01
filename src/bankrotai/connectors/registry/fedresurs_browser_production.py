@@ -1,6 +1,6 @@
-"""Offline candidate for native production browser DOM observed 2026-12-31.
+"""Production DOM parsing and isolated, single-procedure Chrome diagnostics.
 
-No network access. One actual public catalogue page and one exact individual
+Only inspect_chrome_card uses the network. A public catalogue page and an individual
 card corroborate the selectors, not authorization, selected filter or full pass.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from bankrotai.connectors.registry.fedresurs_browser_demo import (
 from bankrotai.connectors.registry.fedresurs_public import FedresursPublicError
 
 HOST = "fedresurs.ru"
+_NUMBER = re.compile(r"(?:[0-9]+(?:-[0-9]+)?|ПП-[0-9]+)")
 
 
 def _production_url(url: str):
@@ -44,7 +45,7 @@ def parse_production_listing(url: str, html: str) -> dict:
         guide = str(links[0]["href"]).removeprefix("/biddings/")
         guid = _guid(guide)
         number = _text(links[0])
-        if guid in procedures or not re.fullmatch(r"[0-9]+-[0-9]+", number):
+        if guid in procedures or not _NUMBER.fullmatch(number):
             raise FedresursPublicError("Repeated identity or unverified production procedure number")
         procedures[guid] = number
     if not procedures:
@@ -62,6 +63,15 @@ def parse_production_card(*, listing_url: str, listing_html: str, card_url: str,
         raise FedresursPublicError("Expected exact public production procedure URL")
     guid = _guid(parsed.path.removeprefix("/biddings/"))
     number = listing["procedures"].get(guid)
+    return parse_known_card(card_url, card_html, guid, number)
+
+
+def parse_known_card(card_url: str, card_html: str, expected_guid: str, number: str | None) -> ConnectorPage:
+    """Verify a rendered procedure against an independent catalogue or DB identity."""
+    parsed = _production_url(card_url)
+    guid = _guid(expected_guid)
+    if parsed.path != f"/biddings/{guid}" or parsed.query or not _NUMBER.fullmatch(number or ""):
+        raise FedresursPublicError("Unverified stored procedure identity")
     soup = _dom(card_html)
     if not number or _text(soup.title) not in {f"{number} – Федресурс", f"{number} — Федресурс"}:
         raise FedresursPublicError("Production card title does not corroborate listing number and GUID")
@@ -76,3 +86,37 @@ def parse_production_card(*, listing_url: str, listing_html: str, card_url: str,
     for item in page.items:
         item.raw_data["native_production_dom_candidate"] = True
     return page
+
+
+def inspect_chrome_card(guid: str, number: str) -> ConnectorPage:
+    """Single read-only diagnostic on installed Chrome, no profile reuse or retries."""
+    from playwright.sync_api import sync_playwright
+
+    url = f"https://{HOST}/biddings/{_guid(guid)}"
+    if not _NUMBER.fullmatch(number):
+        raise FedresursPublicError("Unverified stored procedure number")
+    refused = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome")
+        try:
+            page = browser.new_page()
+
+            def observe(response):
+                if urlsplit(response.url).hostname == HOST and response.status in {401, 403, 429, 451}:
+                    refused.append((response.status, response.request.resource_type))
+
+
+            page.on("response", observe)
+            page.goto(url, wait_until="domcontentloaded", timeout=25000)
+            for _ in range(60):
+                if refused:
+                    code, kind = refused[0]
+                    raise FedresursPublicError(f"Fedresurs HTTP {code} during Chrome inspection ({kind})")
+                if page.locator("bidding-lot-card .lot-item-header-name").count():
+                    html = page.content()
+                    if not refused:
+                        return parse_known_card(page.url, html, guid, number)
+                page.wait_for_timeout(250)
+            raise FedresursPublicError("Chrome did not render individual lots")
+        finally:
+            browser.close()

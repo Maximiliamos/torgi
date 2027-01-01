@@ -130,7 +130,7 @@ def _parse_individual_cards(url: str, guid: str, html: str, soup, *, demo: bool,
     for node in procedure.select("bidding-lot-card"):
         node.decompose()
     fields = _labels(procedure)
-    card = {"applicationPeriod": _period(fields.get("Прием заявок", "")), "type": {"code": {
+    card = {"biddingPeriod": _period(fields.get("Период торгов", "")), "applicationPeriod": _period(fields.get("Прием заявок", "")), "type": {"code": {
         "Открытый аукцион": "OpenAuction", "Закрытый аукцион": "CloseAuction",
         "Публичное предложение": "PublicOffer", "Открытый конкурс": "OpenConcours",
         "Закрытый конкурс": "CloseConcours",
@@ -147,7 +147,8 @@ def _parse_individual_cards(url: str, guid: str, html: str, soup, *, demo: bool,
         description = _text(node.select_one(".lot-item-tradeobject"))
         if not description:
             _error("property description missing")
-        status = {"Объявлены торги": "BiddingDeclared"}.get(_text(node.select_one(".lot-item-status-name")), "")
+        status = {"Объявлены торги": "BiddingDeclared", "Открыт прием заявок": "ApplicationSessionStarted",
+                  "Открыт приём заявок": "ApplicationSessionStarted"}.get(_text(node.select_one(".lot-item-status-name")), "")
         lot = {"number": number, "tradeObject": description, "status": {"code": status},
                "classifiers": [_text(n) for n in node.select(".lot-item-classifiers-element")],
                "startPrice": _price(values.get("Начальная цена", ""))}

@@ -328,3 +328,27 @@ def test_explicit_browser_candidate_also_stops_direct_legacy_json_call(monkeypat
     connector = FedresursBiddingsConnector(session=NeverNetwork())
     with pytest.raises(FedresursPublicError, match="JSON request stopped"):
         connector._request("biddings")
+
+@pytest.mark.parametrize("number,label,expected", [
+    ("960000227737", "Открыт прием заявок", "active"),
+    ("ПП-41432", "Объявлены торги", "scheduled"),
+])
+def test_old_public_offers_keep_conflicting_status_for_review(number, label, expected):
+    from bankrotai.connectors.registry.fedresurs_browser_production import parse_production_card
+    html = production_card().replace(PROD_NUMBER, number).replace("Объявлены торги", label).replace("2027", "2022")
+    page = parse_production_card(listing_url=SITE, listing_html=production_listing().replace(PROD_NUMBER, number),
+                                 card_url=SITE + "/" + PROD_GUID, card_html=html)
+    lot = page.items[0]
+    assert lot.auction_status == "unknown"
+    assert lot.raw_data["reported_auction_status"] == expected
+    assert lot.auction_at is None and lot.procedure_number == number
+
+
+def test_known_procedure_checks_identity_and_price():
+    from bankrotai.connectors.registry.fedresurs_browser_production import parse_known_card
+    url = SITE + "/" + PROD_GUID
+    html = production_card().replace(PROD_NUMBER, "ПП-41432").replace("254160.00 ₽", "360 000,00 ₽")
+    assert parse_known_card(url, html, PROD_GUID, "ПП-41432").items[0].start_price == 360000
+    for guid, number in [(GUID, "ПП-41432"), (PROD_GUID, "960000227737"), (PROD_GUID, "")]:
+        with pytest.raises(FedresursPublicError):
+            parse_known_card(url, html, guid, number)
