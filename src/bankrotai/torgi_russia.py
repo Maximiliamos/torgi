@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from bankrotai.services.torgi_russia_fields import (CADASTRAL_RE, canonical_lot_id, checked_page_metadata, structured_cadastres, primary_cadastral_number, normalize_cadastral_number)
 from bankrotai.domain import NormalizedLot
 from bankrotai.services.asset_category import explicit_nonproperty_category
+from bankrotai.services.exact_asset_subject import medical_equipment_subject
 from bankrotai.regions import normalize_region_code
 from bankrotai.scraper_contracts import TorgiRussiaSearchFilters, parse_money
 from bankrotai.torgi_russia_detail_fields import (
@@ -651,7 +652,8 @@ class TorgiRussiaClient:
                     source_system="torgi-russia.ru",
                     title=title[:500],
                     description=title[:5000],
-                    category=explicit_nonproperty_category(title) or "real_estate",
+                    category=("equipment" if medical_equipment_subject(title, cadastral_numbers=cadastres)
+                              else explicit_nonproperty_category(title) or "real_estate"),
                     region_slug=normalize_region_code(region_name),
                     region_name=region_name,
                     address=address,
@@ -782,7 +784,8 @@ class TorgiRussiaClient:
                     source_system="torgi-russia.ru",
                     title=title[:500],
                     description=description[:5000],
-                    category="real_estate",
+                    category=("equipment" if medical_equipment_subject(title, description, cadastral_numbers=cadastres)
+                              else "real_estate"),
                     region_slug=region_code,
                     region_name=region_name,
                     address=address,
