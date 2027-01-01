@@ -177,7 +177,7 @@ describe("tile map startup", () => {
         }],
       },
       geocoding: {
-        total: 1000, geocoded: 640, remaining: 360, terminal_failures: 7, percent: 64,
+        total: 1000, geocoded: 641, remaining: 359, terminal_failures: 7, percent: 64.1, all_sales_total: 1000, all_sales_with_coordinates: 640, all_sales_percent: 64, all_sales_raw_db_points: 641, all_sales_parking_unverified: 1,
         eligible_now: 360, waiting_for_retry: 0,
         eta_seconds: 7200, elapsed_seconds: 28800, estimated_total_seconds: 36000, rate_per_second: 0.05,
         expected_completion_at: "2026-09-17T18:30:00+03:00",
@@ -189,9 +189,9 @@ describe("tile map startup", () => {
     });
 
     render(<MapView refreshToken={0} />);
-
     expect(await screen.findByText("Координаты найдены — 64.0%")).toBeInTheDocument();
     expect(screen.getByText(/640 из 1000 с координатами · без координат 360/)).toBeInTheDocument();
+    expect(screen.getByText(/Машино-места требуют перепроверки: 1/)).toBeVisible();
     expect(screen.getByText(/Доступно сейчас: 360 · ждут обычного retry: 0 · P7 очередь: 0/)).toBeInTheDocument();
     expect(screen.getByText(/Отложено: no-match 0 · validation 0 · без GEO-входа 0 · terminal 7/)).toBeInTheDocument();
     expect(screen.getByText(/Текущий пакет: 125 из 250/)).toBeInTheDocument();

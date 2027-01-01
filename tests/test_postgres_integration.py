@@ -702,5 +702,8 @@ def test_postgres_combined_building_and_parking_precision_counts_once(engine):
 
     for confidence, parking in (("high", True), ("building", True), ("building", False)):
         with Session(engine) as session:
+            from sqlalchemy import update
+            session.execute(update(ProcessedLot).values(is_archived=True))
+            session.execute(update(MapDataset).values(is_current=False))
             assert_composed_precision(session, confidence, parking=parking)
             session.rollback()

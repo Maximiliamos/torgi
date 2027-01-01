@@ -668,8 +668,8 @@ export type OperationsProgress = {
   };
   geocoding: {
     all_sales_total?: number; all_sales_with_coordinates?: number; all_sales_percent?: number | null;
-    all_sales_building_only?: number; all_sales_building_unverified?: number;
-    total: number; geocoded: number; remaining: number; actionable_remaining?: number;
+    all_sales_building_only?: number; all_sales_building_unverified?: number; all_sales_parking_unverified?: number; all_sales_raw_db_points?: number;
+    total: number; geocoded: number; remaining: number; actionable_remaining?: number; input_validated_coordinates?: number; input_validated_percent?: number | null; input_raw_db_points?: number; input_precision_review?: number;
     terminal_failures: number; resolved?: number; resolved_percent?: number;
     eligible_now?: number; waiting_for_retry?: number; next_retry_at?: string | null;
     network_wait?: number; p7_held?: number; deferred_no_match?: number;

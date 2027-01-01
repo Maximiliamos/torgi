@@ -43,6 +43,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 describe("Reliability acceptance gaps", () => {
+  it("uses validated precision coverage instead of operational raw-point totals", async () => {
+    const value = summary(2);
+    value.geo = { ...value.geo, geocoded: 2, percent: 100, input_validated_coordinates: 1,
+      input_validated_percent: 50, input_raw_db_points: 2, input_precision_review: 1 };
+    vi.mocked(fetchReliabilitySummary).mockResolvedValue(value);
+    render(<ReliabilityView refreshToken={0} role="reader" />);
+    expect(await screen.findByText(/Точек в БД: 2/)).toBeVisible();
+    expect(screen.getByRole("progressbar", {name: "Покрытие GEO"})).toHaveAttribute("aria-valuenow", "50");
+  });
+
   it("keeps dashboard sections available while primary checks are still pending", () => {
     vi.mocked(fetchReliabilitySummary).mockImplementationOnce(() => new Promise(() => {}));
     vi.mocked(fetchReliabilitySources).mockImplementationOnce(() => new Promise(() => {}));
