@@ -1,0 +1,99 @@
+import hashlib
+import json
+
+import pytest
+
+from bankrotai.services.geo_coordinate_conflict_audit import audit
+
+CUT = "2027-01-01T12:00:00+00:00"
+CHECKED = "2026-12-30T12:00:00+00:00"
+KN = "76:23:010101:1"
+SHA = "a"*64
+
+
+def row(pid, point, **changes):
+    return {
+        "processed_id":pid,"source_lot_id":pid+1000,"source_system":"torgi.gov.ru",
+        "external_id_sha256":f"{pid:064x}","cadastral_number":KN,"source_cadastral_number":KN,
+        "cadastral_numbers":[KN],"region_code":"76","source_region_code":"76","address_region_code":"76",
+        "source_identity_proven":True,"source_identity_evidence_sha256":SHA,
+        "role":"parcel","role_proven":True,"role_evidence_sha256":SHA,
+        "active":True,"source_active":True,"source_archived":False,
+        "point":point,"crs":"EPSG:4326","snapshot_id":pid+500,"current_snapshot_bound":True,
+        "observed_at":CHECKED,"source_checked_at":CHECKED,"provider":"nspd","method":"cadastral",
+        "geo_cadastral_number":KN,"geo_precision":"parcel","needs_geo_check":False,
+        "input_sha256":SHA,"stored_geo_input_sha256":SHA,**changes,
+    }
+
+
+def run(rows):
+    return audit(rows,cutoff=CUT,group_counts={KN:len(rows)})
+
+
+def point_pair(a,b):
+    report=run([a,b])
+    assert report["unique_cadastral_groups"]==1 and report["unique_publications"]==2
+    assert report["replacement_points_selected"]==report["deleted_publications"]==0
+    return report["groups"][0]["pairs"][0]
+
+
+def test_same_cadastre_is_not_same_publication_and_distance_not_truth():
+    a=row(1,[57.6,39.8]); b=row(2,[57.601,39.8])
+    pair=point_pair(a,b)
+    assert pair["status"]=="different_points_same_identity"
+    assert pair["same_publication_identity"] is False and 100<pair["distance_m"]<120
+    assert point_pair(a,row(2,[57.6,39.8]))["status"]=="same_point_consistent_not_truth"
+
+
+def test_same_publication_binding_counted_once_not_deleted():
+    a=row(1,[57.6,39.8]); b=row(2,[57.6,39.8],external_id_sha256=a["external_id_sha256"])
+    result=run([a,b])
+    assert result["projection_count"]==2 and result["unique_publications"]==1
+    assert result["groups"][0]["pairs"][0]["same_publication_identity"]
+
+
+def test_two_retained_points_inside_same_boundary_are_compatible_not_replacement():
+    poly={"type":"Polygon","crs":"EPSG:4326","coordinates":[[[39.7,57.5],[39.9,57.5],[39.9,57.7],[39.7,57.7],[39.7,57.5]]]}
+    geo={"geometry":poly,"geometry_bound":True,
+         "geometry_sha256":hashlib.sha256(json.dumps(poly,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()}
+    a=row(1,[57.6,39.8],**geo); b=row(2,[57.61,39.81],**geo)
+    assert point_pair(a,b)["status"]=="different_points_compatible_retained_contours"
+    bad=row(2,[57.8,39.81],**geo)
+    report=run([a,bad])
+    assert report["groups"][0]["pairs"][0]["status"]=="different_points_contour_disagreement"
+    assert report["review_hold_candidates"]==1
+    assert report["groups"][0]["publications"][1]["raw_proof_verified"] is False
+
+
+@pytest.mark.parametrize("change,expected",[
+    ({"source_region_code":"77"},"region_conflict"),
+    ({"role":"building","geo_precision":"building"},"distinct_or_unproven_asset_scope"),
+    ({"cadastral_numbers":[KN,"76:23:010101:2"]},"distinct_or_unproven_asset_scope"),
+    ({"native_identity_verified":True,"source_identity_evidence_sha256":None},"identity_or_geo_provenance_unproven"),
+    ({"needs_geo_check":True},"identity_or_geo_provenance_unproven"),
+    ({"crs":"EPSG:3857"},"identity_or_geo_provenance_unproven"),
+    ({"geo_precision":"building"},"identity_or_geo_provenance_unproven"),
+    ({"observed_at":"2027-01-02T00:00:00+00:00"},"identity_or_geo_provenance_unproven"),
+    ({"source_checked_at":None},"identity_or_geo_provenance_unproven"),
+])
+def test_unproven_identity_not_a_point_conflict(change,expected):
+    assert point_pair(row(1,[57.6,39.8]),row(2,[57.61,39.81],**change))["status"]==expected
+
+
+def test_count_incomplete_or_excluded_fails_closed():
+    a=row(1,[57.6,39.8]); b=row(2,[57.61,39.8])
+    with pytest.raises(ValueError,match="Incomplete"):
+        audit([a,b],cutoff=CUT,group_counts={KN:3})
+    with pytest.raises(ValueError,match="publication"):
+        run([a,{**b,"source_system":"fedresurs.ru"}])
+    with pytest.raises(ValueError,match="publication"):
+        run([a,a])
+
+
+def test_multi_group_membership_not_double_counted():
+    a=row(1,[57.6,39.8]); b=row(2,[57.61,39.8])
+    kn2="76:23:010101:2"
+    another={**a,"cadastral_number":kn2,"cadastral_numbers":[KN,kn2]}
+    c=row(3,[57.61,39.8],cadastral_number=kn2,source_cadastral_number=kn2,cadastral_numbers=[kn2])
+    report=audit([a,b,another,c],cutoff=CUT,group_counts={KN:2,kn2:2})
+    assert report["projection_count"]==3 and report["unique_publications"]==3 and report["group_memberships"]==4

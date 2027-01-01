@@ -1,0 +1,92 @@
+# Independent retained coordinate conflict audit
+
+This standalone offline audit is a review aid, not an accuracy test or
+automatic coordinate repair. It neither reads a provider nor modifies DB,
+map, P11, queue, source settings or archives. No production entry point uses
+the module. Excluded TBankrot/EFРСБ publications are rejected. Keep real
+snapshots and reports private and outside Git.
+
+## Input contract and denominator
+
+Use one bounded read-only snapshot of the full selected same-KN conflict
+groups. Do not sample arbitrary individual donors from a group. Manifest
+JSON has schema_version=1, complete_group_scope=true, snapshot_at (timezone
+aware ISO UTC), snapshot_sha256 (exact JSONL bytes), and group_counts
+{normalized four-part cadastral number: number of included projection
+memberships}. The collector must establish complete membership in the
+selected bounded groups and preserve an explicit selection/reconciliation
+description. No global coverage claim from a selected group cohort.
+
+One JSONL row is a current projection membership in an exact KN group:
+
+- cadastral_number is the group's exact normalized KN. source_cadastral_number
+  is the exact native asset field; cadastral_numbers lists ALL property KNs
+  in the publication. Do not take the first number from a multi-asset lot.
+- processed_id, source_lot_id, source_system, external_id_sha256: exact
+  isolated publication binding. The same projection can be a member of two
+  groups but a repeated (KN, processed ID) fails. Unique publications are
+  counted by source + external ID digest, not by the KN, canonical ID or
+  coordinate. Distinct sales of the same property remain distinct.
+- region_code, source_region_code, address_region_code (only explicit source
+  region), active, source_active, source_archived. Region mapping uses stock
+  cadastral district translation rather than assuming the first two digits
+  are always the canonical region. A bounding envelope is only a sanity check.
+- source_identity_proven and source_identity_evidence_sha256,
+  role (parcel/building/premise), role_proven and role_evidence_sha256: retain
+  exact source/role proof pointers only after separate examiner review.
+  Absence or an unverified inferred title/category does not establish role.
+- point [lat, lon], explicit crs EPSG:4326, provider/method, geo_precision,
+  geo_cadastral_number, current_snapshot_bound, snapshot_id, observed_at,
+  source_checked_at, needs_geo_check, input_sha256 (recomputed actual current
+  input), stored_geo_input_sha256. Exact current snapshot/identity/precision
+  and timing must agree; an accepted confidence score is not proof.
+- Optional geometry: normalized WGS84 Polygon/MultiPolygon GeoJSON with
+  explicit crs, geometry_bound true only for the exact matching retained
+  snapshot, geometry_sha256 is SHA256 of its canonical compact sorted-key
+  UTF-8 JSON, and optional raw_response_verified/raw_response_sha256 if an
+  examiner actually verified the retained original bytes. A hash pointer
+  does not establish availability of raw bytes. Geometry without matching
+  hash, identity and CRS cannot establish containment.
+
+Unknown or absent evidence is never filled from neighbor publications or
+majority-points. Geometry containment is descriptive (inside/outside/boundary),
+not a claim that a cadastral boundary itself is correct or current. Distances
+are haversine metres, not a threshold for a correct point or deduplication.
+The auditor records observation age rather than preferring a newer point
+without evidence. It makes no automatic choice from any disagreements.
+
+Run:
+
+    python -m bankrotai.services.geo_coordinate_conflict_audit cohort.jsonl manifest.json > report.json
+
+Limits: 1000 memberships, 50 per exact KN, 512 KiB per line, 64 MiB total.
+Malformed or nonfinite JSON, repeated membership, mismatched hash/count,
+unsupported/excluded source, absent complete scope all fail closed.
+
+## Interpretation and triage
+
+The output separates unique cadastral groups, unique projections and
+publications, group memberships, pairwise comparisons and identical/different/
+unavailable point relations. Pairs distinguish contradictory region claims,
+different or unproven asset scope, stale/unknown identity/precision, equal
+coordinates, different coordinates compatible with both retained contours,
+different coordinates with containment disagreement, and different points
+with identical independently established asset binding. Point agreement
+never proves correctness. A newer point or a majority is never chosen.
+
+An exact invalid coordinate, explicit region conflict, coarse region-envelope
+mismatch or point outside its own hash-bound retained contour creates a
+**review-hold candidate only**. It is not proof of the correct replacement
+and not permission to modify/remove production points, reviews, lots or
+snapshots. Unknown precision/identity and incompatible points also require
+manual review but are not converted to definitive erroneous coordinates.
+To act later, re-read exact current lot/primary source/status/input/receipt
+and compare independent primary evidence, preserve old point and immutable
+history, and use ordinary approved GEO persistence/validation. Default
+operational state remains unchanged.
+
+Synthetic tests cover equal/different points, duplicate exact publication
+identity, separate sales, multi-group membership, shared retained contours,
+outside points, incorrect region and unit/parcel scope, stale inputs,
+missing proof, malformed CRS and incomplete group scope. No actual parcel
+coordinates are committed.
