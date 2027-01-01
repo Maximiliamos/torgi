@@ -39,10 +39,49 @@ def _property_conflict(current: ProcessedLot, detail: NormalizedLot) -> str | No
     return None
 
 
+def _exact_apartment_conflict(session, current, detail, source=None):
+    """Recheck primary source identity for this narrow title repair."""
+    from bankrotai.services.exact_asset_subject import primary_apartment_cadastre, primary_apartment_claim_agrees
+    number = detail.raw_data.get("primary_apartment_cadastre_verified")
+    if not number:
+        return ("primary_apartment_detail_identity_unverified"
+                if primary_apartment_cadastre(detail) else None)
+    if source is None:
+        source = session.scalar(select(SourceLot).where(
+            SourceLot.processed_lot_id == current.id,
+            SourceLot.source_system == detail.source_system,
+            SourceLot.external_id == detail.external_id,
+        ).limit(1))
+    if (source is None or source.source_system != detail.source_system
+            or source.external_id != detail.external_id or source.is_archived or not source.is_active
+            or not primary_apartment_claim_agrees(source, number)
+            or not primary_apartment_claim_agrees(current, number)):
+        return "primary_apartment_source_identity_unverified"
+    region = _cadastral_region(number)
+    source_raw = source.raw_data or {}
+    evidence = set(extract_cadastral_numbers(f"{source.title} {source.description}"))
+    if (not region or evidence != {number}
+            or source_raw.get("individual_lot_identity_verified") is not True
+            or source_raw.get("per_lot_detail_verified") is not True
+            or any(value and value != number for value in (
+                source.cadastral_number, *(source_raw.get("cadastral_numbers") or [])))
+            or any(value and value != region for value in (source.region_code, current.region_code))):
+        return "primary_apartment_source_identity_conflict"
+    canonical = session.get(CanonicalLot, source.canonical_lot_id)
+    if canonical is not None and (
+        (canonical.cadastral_number and canonical.cadastral_number != number)
+        or (canonical.region_code and canonical.region_code != region)
+    ):
+        return "primary_apartment_canonical_identity_conflict"
+    return None
+
+
 def _bounded_pairs(
     details: Iterable[tuple[int, NormalizedLot]],
 ) -> list[tuple[int, NormalizedLot]]:
-    pairs = [(int(lot_id), detail) for lot_id, detail in details]
+    from bankrotai.services.exact_asset_subject import normalize_exact_apartment_detail
+
+    pairs = [(int(lot_id), normalize_exact_apartment_detail(detail)) for lot_id, detail in details]
     if not pairs:
         raise ValueError("At least one exact detail repair is required")
     if len(pairs) > _MAX_DETAIL_REPAIRS:
@@ -90,6 +129,8 @@ def source_detail_geo_repair_plan(
             reason = "detail_has_no_geo_input"
         elif conflict := _property_conflict(current, detail):
             reason = conflict
+        elif exact_conflict := _exact_apartment_conflict(session, current, detail):
+            reason = exact_conflict
         else:
             current_region = normalize_region_code(str(current.region_code or ""))
             detail_cad_region = _cadastral_region(detail.cadastral_number)
@@ -170,6 +211,7 @@ def repair_source_details_for_geo(
             or current.source_system != detail.source_system
             or current.external_id != detail.external_id
             or _property_conflict(current, detail) is not None
+            or _exact_apartment_conflict(session, current, detail, source_rows.get(lot_id)) is not None
         ):
             continue
 
@@ -194,6 +236,10 @@ def repair_source_details_for_geo(
                 ]
             result["cadastres_filled"] += 1
             changed = True
+            if (detail.raw_data.get("primary_apartment_cadastre_verified") == detail.cadastral_number
+                    and not current.region_code):
+                from bankrotai.regions import region_code_from_cadastral_number
+                current.region_code = region_code_from_cadastral_number(detail.cadastral_number)
         if not changed:
             continue
 
@@ -232,12 +278,21 @@ def repair_source_details_for_geo(
                 "detail_identity_verified": bool(detail_raw.get("detail_identity_verified")
                     or detail_raw.get("individual_lot_identity_verified")),
             }}
+            if (detail.cadastral_number and
+                    detail.raw_data.get("primary_apartment_cadastre_verified") == detail.cadastral_number):
+                if item["fill_cadastral"] and not previous_raw.get("cadastral_numbers"):
+                    source.raw_data = {**source.raw_data, "cadastral_numbers": [detail.cadastral_number]}
+                if not source.region_code and current.region_code:
+                    source.region_code = current.region_code
             canonical = session.get(CanonicalLot, source.canonical_lot_id)
             if canonical is not None:
                 if not (canonical.address or "").strip() and detail.address:
                     canonical.address = detail.address
                 if not (canonical.cadastral_number or "").strip() and detail.cadastral_number:
                     canonical.cadastral_number = detail.cadastral_number
+                if (detail.cadastral_number and not canonical.region_code and current.region_code
+                        and detail.raw_data.get("primary_apartment_cadastre_verified") == detail.cadastral_number):
+                    canonical.region_code = current.region_code
                 canonical.updated_at = now
 
         failure = failures.get(lot_id)

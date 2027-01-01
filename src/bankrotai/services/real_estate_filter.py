@@ -65,7 +65,9 @@ def is_real_estate_lot(lot: NormalizedLot) -> bool:
 
     if unscoped_procedure_identity(getattr(lot, "source_system", None), getattr(lot, "external_id", None)):
         return False
-    if explicit_nonproperty_category(lot.title or ""):
+    from bankrotai.services.exact_asset_subject import torgi_russia_medical_equipment
+
+    if torgi_russia_medical_equipment(lot) or explicit_nonproperty_category(lot.title or ""):
         return False
     category = (lot.category or "").lower()
     if category in {"receivable", "receivables", "debt", "claim", "equipment", "commodity"}:
