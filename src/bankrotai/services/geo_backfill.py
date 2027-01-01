@@ -732,6 +732,8 @@ def geocoding_diagnostic_report(session: Any) -> dict[str, Any]:
     ik12_recovered = 0
     ik12_failed = 0
     ik12_duration = 0.0
+    ik12_deferred_batches = ik12_deferred_candidates = ik12_cooldown_skipped = 0
+    ik12_deferred_reasons: Counter[str] = Counter()
     ik12_failure_reasons: Counter[str] = Counter()
     for batch in ik12_recovery_rows:
         value = batch.result_json or {}
@@ -739,6 +741,14 @@ def geocoding_diagnostic_report(session: Any) -> dict[str, Any]:
         ik12_recovered += int(value.get("recovered") or 0)
         ik12_failed += int(value.get("failed") or 0)
         ik12_duration += float(value.get("duration_seconds") or 0.0)
+        ik12_deferred_candidates += int(value.get("deferred") or 0)
+        ik12_cooldown_skipped += int(value.get("cooldown_skipped") or 0)
+        if value.get("status") == "deferred":
+            ik12_deferred_batches += 1
+            reason = value.get("deferred_reason")
+            if reason in {"circuit_open", "recovery_cooldown", "recovery_ledger_invalid",
+                          "recovery_ledger_capacity", "provider_unavailable", "geocoding_paused"}:
+                ik12_deferred_reasons[reason] += 1
         for key, count in (value.get("failure_reasons") or {}).items():
             ik12_failure_reasons[str(key)] += int(count or 0)
 
@@ -760,6 +770,10 @@ def geocoding_diagnostic_report(session: Any) -> dict[str, Any]:
         },
         "ik12_recovery": {
             "batch_count": len(ik12_recovery_rows),
+            "deferred_batches": ik12_deferred_batches,
+            "deferred_candidates": ik12_deferred_candidates,
+            "cooldown_skipped": ik12_cooldown_skipped,
+            "deferred_reasons": dict(ik12_deferred_reasons.most_common()),
             "processed": ik12_processed,
             "recovered": ik12_recovered,
             "failed": ik12_failed,
@@ -1654,131 +1668,11 @@ def _has_nspd_no_coordinate_attempt(message: str | None) -> bool:
 
 
 def recover_nspd_failures_with_ik12(
-    session_factory: Callable[[], Any],
-    *,
-    limit: int = 5,
+    session_factory: Callable[[], Any], *, limit: int = 5,
 ) -> dict[str, Any]:
-    """Sequential, bounded IK12 recovery for repeated NSPD cadastral misses.
+    from bankrotai.services.ik12_recovery import recover_nspd_failures_with_ik12 as recover
 
-    This deliberately does not increment normal GeoFailure attempt counters on
-    a recovery miss. Successful results use the normal validation and
-    persistence path and resolve the existing failure.
-    """
-    started_at = time.monotonic()
-    batch_limit = max(1, min(int(limit), 25))
-
-    with session_factory() as session:
-        if is_geocoding_paused(session):
-            return {
-                "status": "paused",
-                "queued": 0,
-                "processed": 0,
-                "recovered": 0,
-                "failed": 0,
-            }
-        candidates = session.execute(
-            select(
-                ProcessedLot.id,
-                ProcessedLot.cadastral_number,
-                ProcessedLot.address,
-                ProcessedLot.region_name,
-                ProcessedLot.region_code,
-                GeoFailure.error_message,
-                GeoFailure.attempt_count,
-            )
-            .join(GeoFailure, GeoFailure.lot_id == ProcessedLot.id)
-            .where(
-                ProcessedLot.duplicate_of_id.is_(None),
-                active_map_condition(),
-                ProcessedLot.cadastral_number.is_not(None),
-                GeoFailure.status.in_(("queued", "terminal", "deferred_no_match")),
-                GeoFailure.attempt_count >= 2,
-            )
-            .order_by(GeoFailure.attempt_count.desc(), GeoFailure.last_failed_at.desc())
-            .limit(max(batch_limit * 20, 100))
-        ).all()
-
-    selected = [
-        row for row in candidates
-        if _has_nspd_no_coordinate_attempt(row.error_message)
-    ][:batch_limit]
-
-    result: dict[str, Any] = {
-        "status": "completed",
-        "queued": len(selected),
-        "processed": 0,
-        "recovered": 0,
-        "failed": 0,
-        "failure_reasons": {},
-        "duration_seconds": 0.0,
-        "average_seconds": 0.0,
-    }
-    reasons: Counter[str] = Counter()
-
-    for row in selected:
-        cadastral_number = re.sub(r"\s+", "", str(row.cadastral_number or ""))
-        if not cadastral_number:
-            reasons["missing_cadastral_number"] += 1
-            result["failed"] += 1
-            result["processed"] += 1
-            continue
-
-        try:
-            candidate = IK12_GEOCODER.search_by_cadastral_number(cadastral_number)
-            valid, reason = validate_geocoding_result(
-                candidate,
-                cadastral_number=cadastral_number,
-                address=row.address,
-                region_name=row.region_name,
-                region_code=row.region_code,
-            )
-        except Exception as exc:
-            candidate = None
-            valid = False
-            reason = f"exception:{exc.__class__.__name__}"
-
-        if not valid or candidate is None:
-            reasons[str(reason)] += 1
-            result["failed"] += 1
-            result["processed"] += 1
-            continue
-
-        with session_factory() as session:
-            lot = session.get(ProcessedLot, int(row.id))
-            if lot is None:
-                reasons["lot_disappeared"] += 1
-                result["failed"] += 1
-                result["processed"] += 1
-                continue
-            # Revalidate against the current lot values in case ingestion changed
-            # while the external request was in flight.
-            valid_now, reason_now = validate_geocoding_result(
-                candidate,
-                cadastral_number=lot.cadastral_number,
-                address=lot.address,
-                region_name=lot.region_name,
-                region_code=lot.region_code,
-            )
-            if not valid_now or not apply_lot_geo_result(session, lot, candidate):
-                failure_reason = (_geocoding_failure_reason(candidate)
-                                  if valid_now and _final_rad_compound_rejection(candidate) else reason_now)
-                reasons[str(failure_reason)] += 1
-                result["failed"] += 1
-                result["processed"] += 1
-                session.rollback()
-                continue
-            lot.geo_input_hash = geo_input_hash(lot)
-            resolve_geo_failure(session, lot.id)
-            session.commit()
-
-        result["recovered"] += 1
-        result["processed"] += 1
-
-    duration = time.monotonic() - started_at
-    result["failure_reasons"] = dict(reasons.most_common())
-    result["duration_seconds"] = round(duration, 2)
-    result["average_seconds"] = round(duration / result["processed"], 3) if result["processed"] else 0.0
-    return result
+    return recover(session_factory, limit=limit)
 
 
 def run_ik12_recovery_batch(

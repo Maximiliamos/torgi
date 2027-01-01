@@ -108,6 +108,10 @@ def test_geocoding_diagnostic_report_aggregates_quality_without_raw_addresses() 
     assert report["failures"]["top_reasons"] == {"photon:locality_mismatch": 1}
     assert report["ik12_recovery"] == {
         "batch_count": 0,
+        "deferred_batches": 0,
+        "deferred_candidates": 0,
+        "cooldown_skipped": 0,
+        "deferred_reasons": {},
         "processed": 0,
         "recovered": 0,
         "failed": 0,

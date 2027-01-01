@@ -707,3 +707,49 @@ def test_postgres_combined_building_and_parking_precision_counts_once(engine):
             session.execute(update(MapDataset).values(is_current=False))
             assert_composed_precision(session, confidence, parking=parking)
             session.rollback()
+
+
+def test_ik12_final_recheck_locks_projection_and_failure_against_concurrent_writer(engine):
+    from sqlalchemy import update
+    from sqlalchemy.exc import DBAPIError
+    from bankrotai.db import GeoFailure
+    from bankrotai.services.ik12_recovery import _locked_current
+
+    # Runs only in CI's disposable PostgreSQL fixture. No GEO provider calls.
+    with Session(engine) as s:
+        lot = _lot("synthetic-ik12-final-lock", cadastral_number="76:23:010101:1")
+        s.add(lot)
+        s.flush()
+        lot_id = lot.id
+        failure = GeoFailure(lot_id=lot_id, status="deferred_no_match", attempt_count=7,
+            error_message='{"attempts":[{"source":"nspd_cadastral","reason":"no_coordinates"}]}')
+        s.add(failure)
+        s.flush()
+        failure_id = failure.id
+        s.commit()
+    try:
+        with Session(engine) as locked:
+            assert locked.execute(_locked_current(lot_id)).first() is not None
+            for statement in (
+                update(ProcessedLot).where(ProcessedLot.id == lot_id).values(cadastral_number="76:23:010101:999"),
+                update(GeoFailure).where(GeoFailure.id == failure_id).values(status="resolved"),
+            ):
+                with Session(engine) as writer:
+                    writer.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                    with pytest.raises(DBAPIError) as raised:
+                        writer.execute(statement)
+                    assert getattr(raised.value.orig, "sqlstate", None) == "55P03"
+                    writer.rollback()
+            locked.rollback()
+        # After the final transaction releases the locks, the ordinary writer
+        # proceeds. The next eligibility read observes the changed failure.
+        with Session(engine) as writer:
+            writer.execute(update(GeoFailure).where(GeoFailure.id == failure_id).values(status="resolved"))
+            writer.commit()
+        with Session(engine) as fresh:
+            assert fresh.execute(_locked_current(lot_id)).first() is None
+    finally:
+        with Session(engine) as cleanup:
+            cleanup.delete(cleanup.get(GeoFailure, failure_id))
+            cleanup.delete(cleanup.get(ProcessedLot, lot_id))
+            cleanup.commit()
