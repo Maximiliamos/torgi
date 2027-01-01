@@ -37,8 +37,11 @@ from bankrotai.services.geo_wait_release import encode_operational_failure
 from bankrotai.services.geo_circuit_wait import (
     circuit_failure_policy, defer_due_circuit_waits, defer_selected_circuit_waits,
 )
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
+from bankrotai.services.geo_precision_reporting import geocoding_statistics, reporting_coverage_fields
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
+from bankrotai.services.rad_compound_asset_guard import final_rad_compound_rejection as _final_rad_compound_rejection
 from bankrotai.services.geo_save_guard import (
     save_geo_chunk as _save_geo_chunk,
     save_geo_item_isolated as _save_geo_item_isolated,
@@ -480,71 +483,6 @@ def _distributed_geo_lock():
         client.close()
 
 
-def geocoding_statistics(session: Any) -> dict[str, int]:
-    """Count the coordinates currently used by the map, not historical snapshots."""
-    rows = session.execute(
-        select(
-            ProcessedLot.current_geo_source,
-            ProcessedLot.current_geo_confidence,
-            func.count(),
-        ).where(
-            ProcessedLot.duplicate_of_id.is_(None),
-            active_map_condition(),
-            ProcessedLot.current_geo_lat.is_not(None),
-            ProcessedLot.current_geo_lon.is_not(None),
-        ).group_by(
-            ProcessedLot.current_geo_source,
-            ProcessedLot.current_geo_confidence,
-        )
-    ).all()
-    active = int(
-        session.scalar(
-            select(func.count()).where(
-                ProcessedLot.duplicate_of_id.is_(None),
-                active_map_condition(),
-            )
-        )
-        or 0
-    )
-    with_coordinates = sum(int(count) for _source, _confidence, count in rows)
-    result = {
-        "active_lots": active,
-        "with_coordinates": with_coordinates,
-        "without_coordinates": max(0, active - with_coordinates),
-        "ik12": 0,
-        "nspd": 0,
-        "nspdmps": 0,
-        "reestr54": 0,
-        "yandex": 0,
-        "address": 0,
-        "low_confidence": 0,
-        "geocoding_failed": int(
-            session.scalar(select(func.count()).where(GeoFailure.status.not_in(("resolved",)))) or 0
-        ),
-    }
-    for source, confidence, count in rows:
-        key = (
-            "ik12"
-            if source == "ik12_cadastral"
-            else "nspd"
-            if source == "nspd"
-            else "nspdmps"
-            if source == "nspdmps"
-            else "reestr54"
-            if source == "reestr54"
-            else "yandex"
-            if source == "yandex"
-            else "address"
-            if source in {"nominatim", "photon"}
-            else None
-        )
-        if key:
-            result[key] += int(count)
-        if confidence in {"low", "none", "unknown"}:
-            result["low_confidence"] += int(count)
-    return result
-
-
 def geocoding_quality_audit(session: Any, *, hotspot_min_lots: int = 5) -> dict[str, Any]:
     """Read-only diagnostics for suspicious latest coordinates and address matches."""
     from collections import defaultdict
@@ -961,9 +899,10 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         active_map_condition(),
         or_(ProcessedLot.cadastral_number.isnot(None), ProcessedLot.address.isnot(None)),
     )
-    has_geo = ProcessedLot.current_geo_lat.is_not(None) & ProcessedLot.current_geo_lon.is_not(None)
+    raw_geo = ProcessedLot.current_geo_lat.is_not(None) & ProcessedLot.current_geo_lon.is_not(None)
+    has_geo = raw_geo & public_geo_projection_condition()
     pending = or_(
-        ~has_geo,
+        ~raw_geo,
         (ProcessedLot.needs_geo_check.is_(True) & ProcessedLot.geo_input_hash.is_(None)),
     )
     now = utc_now()
@@ -1066,10 +1005,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
         )
         or 0
     )
-    all_total, all_mapped = session.execute(
-        select(func.count(), func.count().filter(has_geo)).select_from(ProcessedLot)
-        .where(*population[:2])
-    ).one()
+    coverage = reporting_coverage_fields(session, population[:2], has_geo, total, geocoded)
     fast_drain_row = session.scalar(
         select(BackgroundTaskState)
         .where(BackgroundTaskState.task_type == "geocoding_fast_drain")
@@ -1081,9 +1017,7 @@ def geocoding_progress(session: Any) -> dict[str, Any]:
     deferred = deferred_no_match + deferred_validation
     classified = min(total, geocoded + terminal + deferred)
     return {
-        "all_sales_total": all_total,
-        "all_sales_with_coordinates": all_mapped,
-        "all_sales_percent": (100.0 if all_mapped == all_total else min(99.9, round(100 * all_mapped / all_total, 1))) if all_total else None,
+        **coverage,
         "total": total,
         "geocoded": geocoded,
         "remaining": max(0, total - geocoded),
@@ -1181,6 +1115,8 @@ def _failure_payload(value: Any) -> dict[str, Any]:
 
 
 def _classify_geo_failure(value: Any) -> str:
+    if _final_rad_compound_rejection(value):
+        return "validation"
     payload = _failure_payload(value)
     attempts = [item for item in payload.get("attempts", []) if isinstance(item, dict)]
     reasons = [str(item.get("reason") or "") for item in attempts]
@@ -1191,8 +1127,9 @@ def _classify_geo_failure(value: Any) -> str:
     if isinstance(value, Exception):
         return "internal"
     if any(
-        reason.endswith("_mismatch")
-        or reason in {"low_confidence", "coordinates_out_of_range"}
+        reason.endswith("_mismatch") or reason.startswith("building_")
+        or reason in {"low_confidence", "coordinates_out_of_range",
+                      "parking_exact_unit_unverified", "source_primary_subject_unverified"}
         for reason in reasons
     ):
         return "validation"
@@ -1323,7 +1260,7 @@ def _save_geo_item(session: Any, lot: ProcessedLot, value: Any) -> tuple[bool, s
     if not isinstance(value, Exception) and apply_lot_geo_result(session, lot, value):
         lot.geo_input_hash = current_input_hash
         resolve_geo_failure(session, lot_id)
-        return True, (value.source or "unknown")
+        return True, ("photon_building" if value.confidence == "building" else value.source or "unknown")
 
     lot.geo_input_hash = current_input_hash
     _record_classified_failure(session, lot_id, value, input_hash=current_input_hash)
@@ -1514,6 +1451,7 @@ def _geocode_pending_lots_unlocked(
         "network_retry_selected": len(network_items),
         "network_circuit_deferred": circuit_deferred,
         "network_retry_geocoded": 0,
+        "building_geocoded": 0,
         "processed": 0,
         "geocoded": 0,
         "failed": 0,
@@ -1629,6 +1567,7 @@ def _geocode_pending_lots_unlocked(
         for lot_id, (success, label) in outcomes:
             if success:
                 geocoded += 1
+                result["building_geocoded"] += int(label == "photon_building")
                 if lot_id in network_lot_ids:
                     result["network_retry_geocoded"] += 1
                 success_ids.setdefault(label, []).append(lot_id)

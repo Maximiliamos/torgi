@@ -671,10 +671,11 @@ def _reliability_summary_uncached(session: Session) -> dict[str, Any]:
         "network_wait", "p7_held", "deferred_bad_input",
         "drain_remaining", "actionable_remaining", "eligible_now",
         "waiting_for_retry", "percent", "paused", "classified_percent",
+        "input_validated_coordinates", "input_raw_db_points", "input_precision_review", "input_validated_percent",
     }
     geo = {key: value for key, value in geo_raw.items() if key in safe_geo_fields}
     geo["population"] = geo.get("total")
-    geo["current_geocoded"] = geo.get("geocoded")
+    geo["current_geocoded"] = geo.get("input_validated_coordinates", geo.get("geocoded"))
     geo["actionable"] = geo.get("actionable_remaining")
     geo["bad_input"] = geo.get("deferred_bad_input")
     geo["scope_description_ru"] = (

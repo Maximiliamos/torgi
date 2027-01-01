@@ -139,6 +139,8 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
   }, [load, refreshToken]);
 
   const geo = summary?.geo;
+  const validatedGeo = geo?.input_validated_coordinates ?? geo?.geocoded;
+  const validatedPercent = geo?.input_validated_percent ?? geo?.percent;
   const map = summary?.map;
   const integrity = summary?.integrity;
   const host = summary?.host;
@@ -220,7 +222,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
       last_complete_success_at: s.last_complete_success_at, retry_overdue: s.retry_overdue,
       current_error: s.current_error?.slice(0, 300) || null,
     })),
-    geo: geo ? { total: geo.total, geocoded: geo.geocoded, percent: geo.percent, actionable: geo.actionable_remaining, deferred_no_match: geo.deferred_no_match, deferred_validation: geo.deferred_validation, network_wait: geo.network_wait } : null,
+    geo: geo ? { total: geo.total, geocoded: validatedGeo, percent: validatedPercent, raw_db_points: geo.input_raw_db_points, precision_review: geo.input_precision_review, actionable: geo.actionable_remaining, deferred_no_match: geo.deferred_no_match, deferred_validation: geo.deferred_validation, network_wait: geo.network_wait } : null,
     map: map ? { dataset_version: map.dataset_version, point_count: map.point_count, ok: map.ok, published_at: map.published_at, checked_at: map.checked_at, delivery_status: map.delivery_status, delivery_mode: map.delivery_mode, db_ok: map.db_ok, dataset_ok: map.dataset_ok, s3_manifest_ok: map.s3_manifest_ok, public_ok: map.public_ok, point_count_matches: map.point_count_matches, tile_count_matches: map.tile_count_matches, mismatch: { missing: map.missing_from_dataset_count, extra: map.extra_in_dataset_count } } : null,
     quality, integrity,
     infrastructure: host ? { disk_free_gb: host.disk?.free_gb, backup_age_hours: host.backup_age_hours, backup_healthy: host.backup_healthy, runner_age_seconds: host.runner_age_seconds, runner_diagnostic_healthy: host.runner_healthy } : null,
@@ -248,7 +250,7 @@ function useReliabilityModel({ refreshToken, role }: { refreshToken: number; rol
     finally { setAction(""); }
   };
 
-  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, sourceTime, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle };
+  return { action, backgroundJobs, configured, copy, count, degraded, download, expanded, failed, failure, filterTabs, filteredSources, geo, history, historyChecked, host, integrity, journal, journalFilter, load, loading, map, notChecked, paused, probe, problems, quality, qualityCounts, refreshing, role, sales, setExpanded, setJournalFilter, setShowAllProblems, setSortBy, setSourceFilter, setSourceQuery, showAllProblems, sortBy, sourceDonut, sourceFilter, sourceQuery, sources, sourceTime, stable, stableRatio, staleBlocks, statusTone, summary, systemTitle, validatedGeo, validatedPercent };
 }
 
 type ReliabilityModel = ReturnType<typeof useReliabilityModel>;
@@ -318,10 +320,10 @@ function ReliabilityHero({ model }: { model: ReliabilityModel }) {
 }
 
 function ReliabilityKpis({ model }: { model: ReliabilityModel }) {
-  const { configured, geo, map, quality, stable } = model;
+  const { configured, map, quality, stable, validatedGeo, validatedPercent } = model;
   return <div className="rel-heroStats">
           <StatCard icon={<Layers3 />} label="Источники" value={n(stable) + " / " + n(configured)} sub="в штатном режиме · настроенные" onClick={() => moveTo("rel-sources")} />
-          <StatCard icon={<MapPin />} label="GEO" value={pct(geo?.percent)} sub={n(geo?.geocoded) + " с координатами"} onClick={() => moveTo("rel-geo")} />
+          <StatCard icon={<MapPin />} label="GEO" value={pct(validatedPercent)} sub={n(validatedGeo) + " с координатами"} onClick={() => moveTo("rel-geo")} />
           <StatCard icon={<MapIcon />} label="Карта" value={n(map?.point_count)} sub={map?.ok ? "публичная карта проверена" : "доставка требует проверки"} onClick={() => moveTo("rel-map")} />
           <StatCard icon={<Database />} label="Актуальные лоты" value={n(quality?.population)} sub="текущая рабочая выборка" onClick={() => moveTo("rel-quality")} />
         </div>;
@@ -412,11 +414,12 @@ function SourcesTable({ model }: { model: ReliabilityModel }) {
 }
 
 function GeoPanel({ model }: { model: ReliabilityModel }) {
-  const { geo } = model;
+  const { geo, validatedGeo, validatedPercent } = model;
   return <section className="rel-card" id="rel-geo">
           <h2><MapPin size={19} />GEO · координаты</h2>
-          <div className="rel-geoNumbers"><div><strong>{n(geo?.geocoded)}</strong><small>с текущими координатами</small></div><div><strong>{pct(geo?.percent)}</strong><small>покрытие выборки</small></div></div>
-          <div className="rel-progress" role="progressbar" aria-label="Покрытие GEO" aria-valuenow={geo?.percent ?? 0} aria-valuemin={0} aria-valuemax={100}><span style={{ width: String(Math.min(100, Math.max(0, geo?.percent || 0))) + "%" }} /></div>
+          <div className="rel-geoNumbers"><div><strong>{n(validatedGeo)}</strong><small>с текущими координатами</small></div><div><strong>{pct(validatedPercent)}</strong><small>покрытие выборки</small></div></div>
+          <div className="rel-progress" role="progressbar" aria-label="Покрытие GEO" aria-valuenow={validatedPercent ?? 0} aria-valuemin={0} aria-valuemax={100}><span style={{ width: String(Math.min(100, Math.max(0, validatedPercent || 0))) + "%" }} /></div>
+          {geo?.input_raw_db_points !== undefined && !!geo.input_precision_review && <p className="rel-footnote">Точек в БД: {n(geo.input_raw_db_points)}. Требуют проверки точности: {n(geo.input_precision_review)}.</p>}
           <p className="rel-footnote" title={geo?.scope_description_ru}>Объектов в текущей GEO-выборке: {n(geo?.total)}. {geo?.scope_description_ru}</p>
           <div className="rel-kv"><div><Dot tone="warn" />Требуют обработки <b>{n(geo?.actionable_remaining)}</b></div><div><Dot tone="warn" />Соответствие не найдено <b>{n(geo?.deferred_no_match)}</b></div><div><Dot tone="bad" />Не прошло проверку <b>{n(geo?.deferred_validation)}</b></div><div><Dot tone="neutral" />Ожидание сети <b>{n(geo?.network_wait)}</b></div><div><Dot tone="neutral" />Отложено очередью <b>{n(geo?.p7_held)}</b></div><div><Dot tone="neutral" />Недостаточно данных <b>{n(geo?.deferred_bad_input)}</b></div></div>
         </section>;

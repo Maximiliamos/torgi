@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, or_, select, text
 from bankrotai.db import GeoFailure as F, LotGeoSnapshot as H, MapDataset, ProcessedLot as P, SessionLocal, SourceLot as S
 from bankrotai.services.geographic_source_identity import geographic_source_identity_condition
 from bankrotai.services.geo_backfill import _DEFERRED_STATUSES
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.map_dataset_audit import dataset_membership, current_exclusion_reason
 from bankrotai.services.map_lifecycle import active_map_condition, terminal_status_condition
 from bankrotai.services.map_property_eligibility import map_property_evidence_columns, map_source_join_condition
@@ -23,6 +24,7 @@ EXCLUDED = ("tbankrot.ru", "fedresurs.ru", "tbankrot", "fedresurs")
 CAD = re.compile(r"\d{2}:\d{2}:\d{1,9}:\d{1,12}")
 TOKEN = re.compile(r"[a-zA-Z0-9_.-]{1,80}")
 KNOWN_REASONS = {
+    "parking_exact_unit_unverified", "building_precision_unverified",
     "provider_protocol", "circuit_open", "dns", "dns_error", "read_timeout", "connect_timeout",
     "network_error", "rate_limited", "http_429", "access_limited", "no_coordinates",
     "no_validated_coordinates", "no_results", "not_found", "empty_response", "no_match",
@@ -95,6 +97,8 @@ def classify(row):
     if row["processed_inactive"]:
         return "inactive_projection"
     if row["has_geo"]:
+        if row.get("map_exclusion") in {"parking_exact_unit_unverified", "building_precision_unverified"}:
+            return row["map_exclusion"]
         return "mapped" if row["in_map"] else "db_point_not_in_map"
     if row["historical_snapshot_id"] is not None:
         return "historical_accepted_point_missing"
@@ -156,6 +160,7 @@ def snapshot(session, sha):
         P.external_id.label("processed_external_id"), P.region_code, P.cadastral_number, P.cadastral_numbers,
         P.is_archived, P.current_geo_lat.label("centroid_lat"), P.current_geo_lon.label("centroid_lon"),
         P.current_geo_source, P.current_geo_confidence, P.needs_geo_check, P.geo_input_hash,
+        public_geo_projection_condition(P).label("public_geo_projection_available"),
         terminal_status_condition(P.auction_status).label("processed_terminal"),
         terminal_status_condition(S.source_status).label("source_terminal"),
         pending.is_(True).label("p11_pending"), eligible.is_(True).label("eligible_due"),
@@ -193,6 +198,9 @@ def snapshot(session, sha):
             source_numbers = cad_set(r["source_cad"])
             has_geo = r["centroid_lat"] is not None and r["centroid_lon"] is not None
             region = r["region_code"]
+            from bankrotai.services.geo_parking_precision import parking_map_point_rejection
+            precision_rejection = ("building_precision_unverified" if has_geo and r["public_geo_projection_available"] is False
+                                   else parking_map_point_rejection(r) if has_geo else None)
             out = {
                 "type": "row", "source": safe_token(r["publication_source"] or r["processed_source"]),
                 "external_id": safe_id(r["publication_external_id"] or r["processed_external_id"]),
@@ -211,7 +219,8 @@ def snapshot(session, sha):
                 "cad_region_conflict": bool(region and any(n.split(":")[0] != region for n in numbers)),
                 "category": safe_token(r["category"]), "has_geo": has_geo, "in_map": p_id in ids,
                 "geo_provider": safe_token(r["current_geo_source"]), "geo_confidence": safe_token(r["current_geo_confidence"]),
-                "map_exclusion": current_exclusion_reason(dict(r, id=p_id)) if has_geo and p_id not in ids else None,
+                "map_exclusion": precision_rejection or (
+                    current_exclusion_reason(dict(r, id=p_id)) if has_geo and p_id not in ids else None),
                 "historical_snapshot_id": r["historical_snapshot_id"],
                 "historical_provider": safe_token(r["historical_provider"]),
                 "historical_confidence": safe_token(r["historical_confidence"]),

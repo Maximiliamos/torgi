@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from time import perf_counter
+from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy import func, or_, select
@@ -15,9 +16,15 @@ from bankrotai.services.linked_timing import evidence
 from bankrotai.services.roseltorg_dates import confirmed_day
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.stale_status_review import status_review_indicator
 from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 from bankrotai.services.map_sale_evidence import sale_evidence
+from bankrotai.services.geo_parking_precision import (
+    ADDRESS_PROVIDERS, REASON as PARKING_PRECISION_REASON, exact_source_parking,
+    parking_map_evidence_columns, parking_map_point_rejection, parking_source_exact_condition,
+)
+from bankrotai.services.map_property_eligibility import map_source_join_condition
 
 
 def extract_map_image_urls(raw_data: object) -> list[str]:
@@ -89,6 +96,9 @@ def _map_lot_payload(
         (item for item in sources if item.source_system == lot.source_system and item.external_id == lot.external_id),
         None,
     )
+    parking_rejection = lot.current_geo_source in ADDRESS_PROVIDERS and exact_source_parking(lot, primary)
+    if parking_rejection:
+        geo = None
     source_url = primary.source_url if primary and primary.source_url else lot.source_url or lot.lot_url
     source_system = (lot.source_system or lot.source or "").casefold()
     images: list[str] = []
@@ -174,7 +184,9 @@ def _map_lot_payload(
         "lon": geo.centroid_lon if geo is not None else None,
         "geometry": geo.geometry_json if geo is not None else None,
         "confidence": geo.geo_confidence if geo is not None else "unknown",
+        **({"geo_precision": "building"} if geo is not None and geo.geo_confidence == "building" else {}),
         "geo_source": geo.geo_source if geo is not None else None,
+        **({"geo_precision_reason": PARKING_PRECISION_REASON} if parking_rejection else {}),
         "source": lot.source_system or lot.source,
         "source_name": " / ".join(dict.fromkeys(item.platform_name or item.source_system for item in sources))
         if sources
@@ -251,11 +263,23 @@ def build_map_lot_statistics(
             select(func.count(ProcessedLot.id)).where(
                 *filters,
                 ProcessedLot.current_geo_lat.is_not(None),
-                ProcessedLot.current_geo_lon.is_not(None),
+                ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
             )
         )
         or 0
     )
+    # Conservative parking-only correction to the physical count. A sale
+    # with an unresolved unit is still included in total, not mapped_total.
+    candidate_rows = session.execute(select(
+        ProcessedLot.title, ProcessedLot.description, ProcessedLot.category, *parking_map_evidence_columns(),
+    ).select_from(ProcessedLot).join(SourceLot, map_source_join_condition()).where(
+        *filters, ProcessedLot.current_geo_lat.is_not(None), ProcessedLot.current_geo_lon.is_not(None),
+        parking_source_exact_condition(), public_geo_projection_condition(),
+    ).execution_options(yield_per=500))
+    try:
+        mapped_total -= sum(parking_map_point_rejection(row._mapping) is not None for row in candidate_rows)
+    finally:
+        candidate_rows.close()
     updated_at = session.scalar(select(func.max(ProcessedLot.last_update)).where(*filters))
     return {"total": total, "mapped_total": mapped_total, "updated_at": updated_at}
 
@@ -324,18 +348,32 @@ def build_map_lots_response(
             ProcessedLot.is_archived,
             ProcessedLot.review_status,
             ProcessedLot.current_geo_confidence,
+            ProcessedLot.category, ProcessedLot.description,
+            *parking_map_evidence_columns(),
             ProcessedLot.current_geo_lat.label("centroid_lat"),
             ProcessedLot.current_geo_lon.label("centroid_lon"),
         )
+        .select_from(ProcessedLot)
+        .outerjoin(SourceLot, map_source_join_condition())
         .where(
             *map_filters,
             ProcessedLot.current_geo_lat.is_not(None),
-            ProcessedLot.current_geo_lon.is_not(None),
+            ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
         )
-        .order_by(ProcessedLot.last_update.desc())
-        .limit(limit + 1)
+        .order_by(ProcessedLot.last_update.desc(), ProcessedLot.id.desc())
     )
-    rows = session.execute(statement).all()
+    # Retain the bounded SQL LIMIT, but do not let a rejected address-only
+    # parking observation consume a viewport item or the truncation sentinel.
+    # Advance through a stable order until enough visible rows are found.
+    rows: list[Any] = []
+    offset = 0
+    page_size = max(1, limit + 1)
+    while len(rows) < limit + 1:
+        batch = session.execute(statement.limit(page_size).offset(offset)).all()
+        rows.extend(row for row in batch if not parking_map_point_rejection(row._mapping))
+        if len(batch) < page_size:
+            break
+        offset += len(batch)
     truncated = len(rows) > limit
     rows = rows[:limit]
 
@@ -377,6 +415,7 @@ def build_map_lots_response(
             "is_archived": row.is_archived,
             "review_status": row.review_status,
             **({"confidence": "locality"} if row.current_geo_confidence == "locality" else {}),
+            **({"geo_precision": "building"} if row.current_geo_confidence == "building" else {}),
             "lat": row.centroid_lat,
             "lon": row.centroid_lon,
         }

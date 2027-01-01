@@ -26,6 +26,9 @@ def exclusion_reason(lot):
     from bankrotai.services.exact_asset_subject import torgi_russia_medical_equipment
     if torgi_russia_medical_equipment(lot):
         return "explicit_torgi_russia_primary_medical_equipment"
+    from bankrotai.services.exact_primary_nonproperty import verified_primary_nonproperty
+    if kind := verified_primary_nonproperty(lot):
+        return "explicit_exact_native_primary_" + kind
     category = explicit_nonproperty_category(lot.title or "")
     if category:
         return "explicit_primary_" + category

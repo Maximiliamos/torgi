@@ -15,9 +15,11 @@ def coincident_bidexpert_rows(session) -> set[int]:
     from sqlalchemy import select
     from bankrotai.db import ProcessedLot, SourceLot
 
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
+
     p = ProcessedLot
     positions = select(p.current_geo_lat, p.current_geo_lon).where(
-        p.current_geo_lat.is_not(None), p.current_geo_lon.is_not(None),
+        p.current_geo_lat.is_not(None), p.current_geo_lon.is_not(None), public_geo_projection_condition(p),
         p.is_archived.is_(False), p.duplicate_of_id.is_(None))
     official = {(round(x, 6), round(y, 6)) for x, y in session.execute(
         positions.where(p.source_system == "torgi.gov.ru"))}

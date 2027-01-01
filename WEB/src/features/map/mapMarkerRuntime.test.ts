@@ -96,6 +96,35 @@ describe("map marker state and coincident publications", () => {
     expect(e.image(2)).toContain('#d99712');
   });
 
+  it("preserves building-only precision through direct single/coincident markers and click previews", () => {
+    const e = engine();
+    const house = lot(11);
+    const building = { ...house, properties: { ...house.properties, geo_precision: "building" } };
+    e.install("a", [building]); e.flush();
+    expect(e.objects.get(11)?.properties.geo_precision).toBe("building");
+    expect(e.objects.get(11)?.properties.hintContent).toContain("Дом подтверждён");
+    e.selectMapObject(11);
+    expect(e.send).toHaveBeenLastCalledWith("bankrotai-select", expect.objectContaining({
+      lotId: 11, preview: expect.objectContaining({ geo_precision: "building" }),
+    }));
+    e.install("b", [lot(12)]); e.flush();
+    const group = [...e.objects.values()][0];
+    expect(group.properties.count).toBe(2);
+    const members = group.properties.members as Array<{id: number; geo_precision?: string}>;
+    expect(members.find(member => member.id === 11)?.geo_precision).toBe("building");
+    expect(members.find(member => member.id === 12)?.geo_precision).toBeUndefined();
+    e.selectMapObject(group.id);
+    expect(e.send).toHaveBeenLastCalledWith("bankrotai-cluster-select", expect.objectContaining({
+      lots: expect.arrayContaining([expect.objectContaining({ id: 11, geo_precision: "building" })]),
+    }));
+    e.legacy([{ id: 11, lat: 57.65, lon: 39.87, geo_precision: "building" }]); e.flush();
+    expect(e.objects.get(11)?.properties.geo_precision).toBe("building");
+    e.selectMapObject(11);
+    expect(e.send).toHaveBeenLastCalledWith("bankrotai-select", expect.objectContaining({
+      preview: expect.objectContaining({ geo_precision: "building" }),
+    }));
+  });
+
   it("groups exactly coincident lots across tiles, deduplicates IDs and opens all member previews", () => {
     const e = engine();
     e.install("a", [lot(2), lot(1)]); e.install("b", [lot(2), lot(3)]); e.flush();

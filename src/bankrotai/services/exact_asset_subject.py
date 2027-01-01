@@ -121,6 +121,15 @@ def unsafe_asset_geo_reason(lot: object, result: object = None) -> str | None:
     """Preclude automatic location saves when the object itself is not proven."""
     if torgi_russia_medical_equipment(lot):
         return "source_property_mismatch"
+    from bankrotai.services.exact_primary_nonproperty import (
+        candidate_primary_nonproperty, verified_primary_nonproperty,
+    )
+    if verified_primary_nonproperty(lot):
+        return "source_property_mismatch"
+    if candidate_primary_nonproperty(lot):
+        # A projection has no native receipt: hold GEO for review, never
+        # remove the lot or claim verified exclusion from the text alone.
+        return "source_primary_subject_unverified"
     number = primary_apartment_cadastre(lot)
     if number:
         numbers = set(extract_cadastral_numbers(
