@@ -47,20 +47,52 @@ def rows_by_number(doc):
     return values
 
 
+def repeated_asset_address(primary):
+    """Two independent asset labels must end at the same complete house number."""
+    if len(re.findall(r"\bадрес\w*", primary, re.I)) != 2 or re.search(
+        r"организатор|офис|контакт|вблизи|примерно|квартира|документ|заявок|почтовый адрес(?! ориентира)", primary, re.I
+    ):
+        return None
+    pattern = (
+        r"\b(?:по адресу|адрес(?: ориентира| \(местонахождение\))?)\s*[:–-]?\s*"
+        r"([^:;\n]{15,180}?[,.]\s*(?:д\.|дом)\s*\d+(?:/\d+)?[а-яё]?)"
+        r"(?=\s*(?:$|[.,;]\s*(?:\d+(?:,\d+)?\s*кв\.|с кадастр|кадастр|площад|вид собств|кад\.|$)))"
+    )
+    matches = re.findall(pattern, primary, re.I)
+    if len(matches) != 2 or not all(a.count(",") >= 2 for a in matches):
+        return None
+
+    def key(a):
+        return re.sub(r"[\s.,]+", "", re.sub(r"\bобл\b", "область", a.casefold().replace("ё", "е")))
+
+    if key(matches[0]) != key(matches[1]):
+        return None
+    if not re.search(r"\b(?:область|обл|край|республика)\b", matches[0], re.I):
+        return None
+    return matches[0]
+
+
 def shared_home_address(description):
     """Only a house and its land explicitly located together, never a first parcel guess."""
     from bankrotai.extractors import extract_cadastral_numbers
 
     primary = re.split(
-        r"\b(?:ознакомиться|осмотр имущества|порядок ознакомления|для ознакомления)\b", description, 1, flags=re.I
+        r"\b(?:ознакомиться|осмотр имущества|осмотр предмета торгов|порядок ознакомления|для ознакомления)\b",
+        description,
+        1,
+        flags=re.I,
     )[0]
     numbers = set(extract_cadastral_numbers(primary))
     if len(numbers) != 2 or len({n.split(":")[0] for n in numbers}) != 1:
         return None
     if not (
-        re.search(r"\bземельный участок\b", primary, re.I) and re.search(r"\bжил(?:ой дом|ое здание)\b", primary, re.I)
+        re.search(r"\bземельный участок\b", primary, re.I)
+        and re.search(r"(?:\bжил(?:ой дом|ое здание)\b|\bзданием жилым\b|^дом, расположенный)", primary, re.I)
     ):
         return None
+    repeated = repeated_asset_address(primary)
+    if repeated:
+        return repeated
     if len(re.findall(r"\bадрес\w*", primary, re.I)) != 1 or re.search(
         r"организатор|офис|контакт|ориентир|вблизи|примерно|квартира", primary, re.I
     ):

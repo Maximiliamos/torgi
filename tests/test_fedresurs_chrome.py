@@ -65,3 +65,14 @@ def test_shared_home_address():
     assert not shared_home_address(text.replace("02:15:150101:12", "52:15:150101:12"))
     assert not shared_home_address(text + " Другой адрес: ул Иная, д. 2")
     assert not shared_home_address(text.replace("жилой дом", "гараж"))
+
+
+def test_repeated_home():
+    from bankrotai.connectors.registry.fedresurs_chrome import shared_home_address
+
+    a = "Самарская область, г. Отрадный, ул. Зеленая, д.10"
+    text = f"Жилой дом по адресу: {a}. Кадастровый номер 63:06:0202027:264. Земельный участок по адресу: {a}. Кадастровый номер 63:06:0202027:269."
+    assert shared_home_address(text) == a
+    assert shared_home_address(text.replace("д.10", "д.11", 1)) is None
+    assert shared_home_address(text.replace("д.10", "д.10 корпус 2", 1)) is None
+    assert shared_home_address(text.replace("область", "обл.", 1)) == a.replace("область", "обл.")
