@@ -24,6 +24,52 @@ def map_needs_geo_pause(redis_url: str) -> bool:
 
 
 
+def current_map_pipeline_state(session_factory: Callable[[], Session], *, settings: Any) -> dict[str, Any]:
+    """Inspect exact installed pipeline vs ready dataset, independent of delivery mode."""
+    from sqlalchemy import select
+    from bankrotai.db import MapDataset
+    from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION, dataset_matches_current_pipeline
+
+    with session_factory() as session:
+        rows = list(session.scalars(select(MapDataset).where(MapDataset.is_current.is_(True))))
+        current = rows[0] if len(rows) == 1 else None
+        version = current.version if current is not None else None
+        ready = current is not None and current.status == "ready" and current.published_at is not None
+    matches = bool(ready and version and dataset_matches_current_pipeline(
+        version, object_store_enabled=settings.map_object_store_enabled,
+        object_store_layout=settings.map_object_store_layout,
+    ))
+    return {
+        "current_version": version, "current_dataset_count": len(rows), "matches": matches,
+        "expected_revision": MAP_DATASET_REVISION, "object_store_enabled": settings.map_object_store_enabled,
+        "layout": settings.map_object_store_layout,
+    }
+
+
+def request_current_pipeline_publication(
+    session_factory: Callable[[], Session], *, settings: Any,
+    mark_dirty: Callable[[Any], None], dirty_key: str,
+) -> dict[str, Any]:
+    """Notify the stock watchdog once; do not bypass its quiet window or gates."""
+    state = current_map_pipeline_state(session_factory, settings=settings)
+    if state["matches"]:
+        return {**state, "notification": "not_needed"}
+    from redis import Redis
+
+    client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        if client.get(dirty_key):
+            notification = "already_pending"
+        elif client.get(MAP_BUILD_LOCK):
+            notification = "build_in_progress"
+        else:
+            mark_dirty(client)
+            notification = "marked_dirty"
+        return {**state, "notification": notification}
+    finally:
+        client.close()
+
+
 def publish_current_map_dataset(
     session_factory: Callable[[], Session], *, settings: Any,
     mark_dirty: Callable[[Any], None], cleanup: Callable[[], Any], fingerprint_key: str,

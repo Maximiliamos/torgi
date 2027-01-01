@@ -905,43 +905,47 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Could not start $($spec.Name)" }
           }
 
-      - name: Ensure REG.RU S3 map dataset is published
-        if: ${{ vars.MAP_OBJECT_STORE_ENABLED == 'true' }}
+      - name: Ensure current map pipeline revision is published
         shell: powershell
         run: |
-          function Get-CurrentMapVersion {
-            $output = docker exec $env:MAP_WORKER_CONTAINER python -c "from sqlalchemy import select; from bankrotai.db import SessionLocal,MapDataset; s=SessionLocal(); d=s.scalar(select(MapDataset).where(MapDataset.is_current.is_(True),MapDataset.status=='ready')); print(d.version if d else ''); s.close()"
-            if ($LASTEXITCODE -ne 0) { throw "Could not inspect current map dataset" }
-            return (($output | Select-Object -Last 1) -as [string]).Trim()
-          }
-
-          $desiredLayout = (docker exec $env:MAP_WORKER_CONTAINER python -c "from bankrotai.core import get_settings; print(get_settings().map_object_store_layout)" | Select-Object -Last 1).Trim()
-          if ($LASTEXITCODE -ne 0) { throw "Could not inspect desired map object-store layout" }
-          $desiredRevision = (docker exec $env:MAP_WORKER_CONTAINER python -c "from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION; print(MAP_DATASET_REVISION)" | Select-Object -Last 1).Trim()
-          if ($LASTEXITCODE -ne 0 -or -not $desiredRevision) { throw "Could not inspect desired map pipeline revision" }
-
-          function Test-CurrentDataset([string]$version, [string]$layout, [string]$revision) {
-            if (-not $version) { return $false }
-            if ($layout -eq 'regional-bundles-v1') {
-              return $version -like "*-$revision-bundle-s3"
+          function Assert-ConfiguredMapDelivery($state) {
+            # Match the installed protected environment against the configured
+            # workflow values. The service defaults to DB mode and tiles layout.
+            $expectedStore = @('true', '1', 'yes') -contains ([string]$env:MAP_S3_ENABLED).ToLowerInvariant()
+            $expectedLayout = ([string]$env:MAP_S3_LAYOUT).Trim().ToLowerInvariant()
+            if (-not $expectedLayout) { $expectedLayout = 'tiles' }
+            if ($state.object_store_enabled -isnot [bool] -or $state.object_store_enabled -ne $expectedStore) {
+              throw "Installed map delivery mode does not match configured mode"
             }
-            return ($version -like "*-$revision-s3") -and ($version -notlike '*-bundle-s3')
-          }
-
-          $current = Get-CurrentMapVersion
-          if (-not (Test-CurrentDataset $current $desiredLayout $desiredRevision)) {
-            Write-Output "Building REG.RU S3 map dataset for layout=$desiredLayout revision=$desiredRevision current=$current"
-            docker exec $env:MAP_WORKER_CONTAINER python -c "import json; from bankrotai.tasks import build_map_dataset_task; print(json.dumps(build_map_dataset_task.run(), default=str))"
-            if ($LASTEXITCODE -ne 0) {
-              docker logs --tail 200 $env:MAP_WORKER_CONTAINER
-              throw "REG.RU S3 map dataset build failed for requested layout"
+            if ($expectedStore -and $state.layout -ne $expectedLayout) {
+              throw "Installed map object-store layout does not match configured layout"
             }
           }
 
+          function Get-CurrentMapPipelineState {
+            $output = docker exec $env:MAP_WORKER_CONTAINER python -c "import json; from bankrotai.core import get_settings; from bankrotai.db import SessionLocal; from bankrotai.services.map_publication_job import current_map_pipeline_state; print(json.dumps(current_map_pipeline_state(SessionLocal, settings=get_settings())))"
+            if ($LASTEXITCODE -ne 0 -or -not $output) { throw "Could not inspect current map pipeline" }
+            $state = (($output | Select-Object -Last 1) | ConvertFrom-Json)
+            Assert-ConfiguredMapDelivery $state
+            return $state
+          }
+
+          $state = Get-CurrentMapPipelineState
+          if (-not $state.matches) {
+            Write-Output "Installed map revision=$($state.expected_revision), current dataset=$($state.current_version); requesting normal map publication"
+            # Exactly one notification; the minute watchdog owns cadence, quiet windows,
+            # upstream locks, coverage checks and retries. Never run a forced build here.
+            $output = docker exec $env:MAP_WORKER_CONTAINER python -c "import json; from bankrotai.db import SessionLocal; from bankrotai.tasks import settings, _mark_map_dirty, _MAP_DIRTY_KEY; from bankrotai.services.map_publication_job import request_current_pipeline_publication; print(json.dumps(request_current_pipeline_publication(SessionLocal, settings=settings, mark_dirty=_mark_map_dirty, dirty_key=_MAP_DIRTY_KEY)))"
+            if ($LASTEXITCODE -ne 0 -or -not $output) { throw "Could not request normal map publication; installed code is distinct from the current map" }
+            $output | Select-Object -Last 1 | Write-Output
+          }
+
+          # Poll only. A busy or rejected publication retains the existing working
+          # dataset; do not declare the new pipeline current until stock promotion.
           $published = $false
           foreach ($attempt in 1..180) {
-            $current = Get-CurrentMapVersion
-            if (Test-CurrentDataset $current $desiredLayout $desiredRevision) {
+            $state = Get-CurrentMapPipelineState
+            if ($state.matches) {
               $published = $true
               break
             }
@@ -949,14 +953,16 @@ jobs:
           }
           if (-not $published) {
             docker logs --tail 200 $env:MAP_WORKER_CONTAINER
-            throw "REG.RU S3 map dataset for layout=$desiredLayout revision=$desiredRevision was not promoted within 15 minutes"
+            throw "Code installed, map publication pending: required=$($state.expected_revision), current=$($state.current_version). Stock map was not promoted within 15 minutes; current map is retained."
           }
 
-          docker exec $env:MAP_WORKER_CONTAINER python -c "import json,sys; from bankrotai.core import get_settings; from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION; from bankrotai.services.map_object_store import _verify_public_manifest; m=_verify_public_manifest(get_settings(), sys.argv[1]); assert m.get('pipeline_revision') == MAP_DATASET_REVISION, (m.get('pipeline_revision'), MAP_DATASET_REVISION); print(json.dumps(m, default=str))" $current
-          if ($LASTEXITCODE -ne 0) {
-            throw "Current REG.RU S3 map manifest is not publicly readable or has the wrong pipeline revision"
+          if ($state.object_store_enabled) {
+            docker exec $env:MAP_WORKER_CONTAINER python -c "import json,sys; from bankrotai.core import get_settings; from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION; from bankrotai.services.map_object_store import _verify_public_manifest; m=_verify_public_manifest(get_settings(), sys.argv[1]); assert m.get('pipeline_revision') == MAP_DATASET_REVISION, (m.get('pipeline_revision'), MAP_DATASET_REVISION); print(json.dumps(m, default=str))" $state.current_version
+            if ($LASTEXITCODE -ne 0) {
+              throw "Current REG.RU S3 map manifest is not publicly readable or has the wrong pipeline revision"
+            }
           }
-          Write-Output "REG.RU S3 current map dataset: $current revision=$desiredRevision"
+          Write-Output "Current map dataset: $($state.current_version) revision=$($state.expected_revision) object_store=$($state.object_store_enabled)"
 
       - name: Verify local API stability
         shell: powershell
