@@ -1,4 +1,5 @@
 """Use the current GEO projection; snapshots are historical evidence."""
+from bankrotai.services.geo_cache_contract import utc_datetime
 from bankrotai.db import LotGeoSnapshot
 
 
@@ -8,8 +9,10 @@ def current_map_geo(lot, snapshot: LotGeoSnapshot | None) -> LotGeoSnapshot | No
     if (snapshot is not None
             and snapshot.centroid_lat == lot.current_geo_lat
             and snapshot.centroid_lon == lot.current_geo_lon
-            and (lot.current_geo_observed_at is None or snapshot.observed_at == lot.current_geo_observed_at)):
+            and (lot.current_geo_observed_at is None or utc_datetime(snapshot.observed_at) == utc_datetime(lot.current_geo_observed_at))):
         return snapshot
+    if lot.current_geo_confidence == 'building':
+        return None  # No explicit building marker without its matching evidence snapshot.
     # A current point may exist without a matching historical geometry. Never
     # attach an old shape or old metadata to that point. This object is a view,
     # is not attached to a session and is never inserted into the database.

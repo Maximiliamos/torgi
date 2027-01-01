@@ -650,6 +650,7 @@ class CadastralGeocoder:
                 "Найденный адрес": result.get("matched_address") or "",
                 "Источник": "Local Photon / OpenStreetMap" if source == "photon" else "Nominatim / OpenStreetMap",
                 "Примечание": result.get("trace_reason", ""),
+                **({"photon_native_feature": result["photon_native_feature"]} if source == "photon" and result.get("photon_native_feature") else {}),
             },
         )
 
@@ -2133,7 +2134,7 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
     lot.current_geo_confidence = final_result.confidence
     lot.current_geo_observed_at = observed_at
 
-    lot.needs_geo_check = final_result.confidence not in {"high", "medium"}
+    lot.needs_geo_check = final_result.confidence not in {"high", "medium", "building"}
 
     return True
 

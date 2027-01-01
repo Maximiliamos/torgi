@@ -196,7 +196,10 @@ def photon_result(feature, score, expected_house):
         )
         if value
     )
+    from bankrotai.services.geo_building_precision import photon_native_feature
+
     return {
+        **({"photon_native_feature": photon_native_feature(feature)} if expected_house and props.get("osm_key") == "building" else {}),
         "centroid_lat": float(coordinates[1]),
         "centroid_lon": float(coordinates[0]),
         "geo_confidence": ("high" if score >= 3 else "medium") if expected_house else "low",

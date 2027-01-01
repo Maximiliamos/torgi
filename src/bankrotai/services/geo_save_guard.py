@@ -10,6 +10,8 @@ from bankrotai.db import ProcessedLot
 
 def final_geo_result_allowed(lot, result):
     """Cached and fallback results must satisfy the current lot before saving."""
+    if result is not None and getattr(result, "confidence", None) == "building" and result.source != "photon":
+        return False
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
@@ -47,6 +49,11 @@ def final_geo_result_allowed(lot, result):
     else:
         valid, reason = validate_geocoding_result(result, cadastral_number=cadastre,
             address=lot.address, region_name=lot.region_name, region_code=lot.region_code)
+    if valid:
+        from bankrotai.services.geo_building_precision import building_precision_rejection
+
+        if building_reason := building_precision_rejection(lot, result):
+            valid, reason = False, building_reason
     if not valid:
         lot.needs_geo_check = True
         result.attempts = list(result.attempts or []) + [

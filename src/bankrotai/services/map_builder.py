@@ -671,6 +671,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     ProcessedLot.auction_status,
                     ProcessedLot.is_archived,
                     ProcessedLot.review_status,
+                    ProcessedLot.current_geo_confidence,
                     ProcessedLot.current_geo_lat.label("centroid_lat"),
                     ProcessedLot.current_geo_lon.label("centroid_lon"),
                 )
@@ -746,6 +747,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     "start_price": float(row.start_price) if row.start_price is not None else None,
                     "region_code": region_code,
                     "bundle_region_code": bundle_region_code,
+                    **({"geo_precision": "building"} if row.current_geo_confidence == "building" else {}),
                     "status": row.auction_status,
                     "is_archived": row.is_archived,
                     "review_status": row.review_status,
@@ -811,6 +813,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                                 "lat": item["lat"],
                                 "lon": item["lon"],
                                 "title": item["title"],
+                                **({"geo_precision": "building"} if item.get("geo_precision") == "building" else {}),
                                 "current_price": item["current_price"],
                                 "start_price": item["start_price"],
                                 "status": item["status"],

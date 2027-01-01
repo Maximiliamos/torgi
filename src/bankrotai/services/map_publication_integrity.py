@@ -38,6 +38,7 @@ def exact_map_input_fingerprint(session: Session, *, revision: str, layout: str,
             ProcessedLot.auction_status,
             ProcessedLot.review_status,
             ProcessedLot.is_archived,
+            ProcessedLot.current_geo_confidence,
             ProcessedLot.current_geo_lat,
             ProcessedLot.current_geo_lon,
         )

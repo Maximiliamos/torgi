@@ -174,6 +174,7 @@ def _map_lot_payload(
         "lon": geo.centroid_lon if geo is not None else None,
         "geometry": geo.geometry_json if geo is not None else None,
         "confidence": geo.geo_confidence if geo is not None else "unknown",
+        **({"geo_precision": "building"} if geo is not None and geo.geo_confidence == "building" else {}),
         "geo_source": geo.geo_source if geo is not None else None,
         "source": lot.source_system or lot.source,
         "source_name": " / ".join(dict.fromkeys(item.platform_name or item.source_system for item in sources))
@@ -377,6 +378,7 @@ def build_map_lots_response(
             "is_archived": row.is_archived,
             "review_status": row.review_status,
             **({"confidence": "locality"} if row.current_geo_confidence == "locality" else {}),
+            **({"geo_precision": "building"} if row.current_geo_confidence == "building" else {}),
             "lat": row.centroid_lat,
             "lon": row.centroid_lon,
         }
