@@ -12,6 +12,7 @@ parser.add_argument("--approved-at", required=True)
 parser.add_argument("--apply", action="store_true")
 parser.add_argument("--watch", action="store_true")
 parser.add_argument("--geo-only", action="store_true")
+parser.add_argument("--after-row", type=int, default=0)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 code = "\n".join(
@@ -43,7 +44,7 @@ geo = None
 if args.geo_only:
     raise SystemExit(start_geo(root).wait())
 
-cursor = 0
+cursor = args.after_row
 last_change = time.monotonic()
 while True:
     with sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True) as db:
@@ -84,11 +85,11 @@ while True:
         input=json.dumps(dict(pages=pages, apply=args.apply)).encode(),
         timeout=300,
     )
-    if result.returncode == 75 and args.watch and age < 7200:
-        time.sleep(60)
+    if result.returncode == 75 and args.watch:
+        time.sleep(30 if age < 1200 else 90)
         continue
     if result.returncode:
-        raise SystemExit(result.returncode)
+        raise SystemExit(f"Worker exited with status {result.returncode} after row {cursor}")
     if args.apply and (geo is None or geo.poll() is not None):
         geo = start_geo(root)
     cursor = records[-1][0]
