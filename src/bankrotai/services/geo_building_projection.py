@@ -1,9 +1,36 @@
 """Fail-closed current publication predicate for explicit building points."""
 from sqlalchemy import BigInteger, String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.orm import aliased
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
-from bankrotai.services.geo_building_precision import ANCILLARY_BUILDINGS
+from bankrotai.services.geo_building_precision import ANCILLARY_BUILDINGS, CADASTRAL_PATTERN, MAX_RAW_PROOF_TEXT
+
+
+class _JsonBooleanToken(FunctionElement):
+    """Exact JSON boolean token; never cast arbitrary strings to SQL BOOLEAN."""
+    type = String()
+    inherit_cache = True
+
+
+@compiles(_JsonBooleanToken)
+@compiles(_JsonBooleanToken, "sqlite")
+def _sqlite_json_boolean(element, compiler, **kwargs):
+    root, path, *_ = list(element.clauses)
+    return "json_type(%s, %s)" % (compiler.process(root, **kwargs), compiler.process(path, **kwargs))
+
+
+@compiles(_JsonBooleanToken, "postgresql")
+def _postgres_json_boolean(element, compiler, **kwargs):
+    root, _, *keys = list(element.clauses)
+    return "CAST(jsonb_extract_path(CAST(%s AS JSONB), %s) AS TEXT)" % (
+        compiler.process(root, **kwargs), ", ".join(compiler.process(key, **kwargs) for key in keys),
+    )
+
+
+def _json_boolean(root, *keys):
+    return _JsonBooleanToken(root, literal("$." + ".".join(keys)), *(literal(key) for key in keys))
 
 
 def _empty_json(value):
@@ -36,15 +63,18 @@ def building_projection_condition(lot=ProcessedLot, *, snapshot_id=None):
     native = info["photon_native_feature"]
     props = native["properties"]
     coords = native["geometry"]["coordinates"]
+    checked_native = info["building_validated_native"]
+    checked_props = checked_native["properties"]
+    checked_coords = checked_native["geometry"]["coordinates"]
     source_input = metadata["source_input"]
     raw = owner.raw_data
     receipt = or_(
-        and_(raw["detail_identity_verified"].as_boolean().is_(True),
+        and_(_json_boolean(raw, "detail_identity_verified") == "true",
              raw["detail_external_id"].as_string() == owner.external_id),
         and_(owner.source_system == "sistematorg.com",
-             raw["individual_lot_identity_verified"].as_boolean().is_(True),
-             raw["per_lot_detail_verified"].as_boolean().is_(True),
-             raw["is_property_lot"].as_boolean().is_(True),
+             _json_boolean(raw, "individual_lot_identity_verified") == "true",
+             _json_boolean(raw, "per_lot_detail_verified") == "true",
+             _json_boolean(raw, "is_property_lot") == "true",
              owner.external_id == literal("sistematorg.com:") + raw["trade_id"].as_string()
              + literal(":") + raw["lot_id"].as_string()),
     )
@@ -75,12 +105,12 @@ def building_projection_condition(lot=ProcessedLot, *, snapshot_id=None):
             func.length(metadata["source_input_sha256"].as_string()) == 64,
             func.length(metadata["source_field_sha256"]["title"].as_string()) == 64,
             func.length(metadata["source_field_sha256"]["address"].as_string()) == 64,
-            metadata["has_boundary"].as_boolean().is_(False),
+            _json_boolean(metadata, "has_boundary") == "false",
             metadata["cadastral_number"].as_string().is_(None),
             *current_input,
             info["precision"].as_string() == "building",
             info["provider_confidence"].as_string().in_(("high", "medium")),
-            info["photon_building_unique"].as_boolean().is_(True),
+            _json_boolean(metadata, "info", "photon_building_unique") == "true",
             info["building_geo_input_hash"].as_string() == lot.geo_input_hash,
             info["building_source_external_id"].as_string() == lot.external_id,
             _safe_id(info["building_source_lot_id"]) == owner.id,
@@ -88,9 +118,17 @@ def building_projection_condition(lot=ProcessedLot, *, snapshot_id=None):
             _safe_numeric(coords[0]) == lot.current_geo_lon, _safe_numeric(coords[1]) == lot.current_geo_lat,
             _safe_id(props["osm_id"]) > 0, props["osm_type"].as_string().in_(("N", "W", "R")),
             props["osm_key"].as_string() == "building", props["type"].as_string() == "house",
-            props["osm_value"].as_string().is_not(None),
-            func.lower(props["osm_value"].as_string()).not_in(ANCILLARY_BUILDINGS),
+            props["osm_value"].as_string().is_not(None), func.length(func.trim(props["osm_value"].as_string())) > 0,
+            func.lower(func.trim(props["osm_value"].as_string())).not_in(ANCILLARY_BUILDINGS),
             func.upper(props["countrycode"].as_string()) == "RU",
+            checked_native["geometry"]["type"].as_string() == "Point",
+            _safe_numeric(checked_coords[0]) == lot.current_geo_lon,
+            _safe_numeric(checked_coords[1]) == lot.current_geo_lat,
+            _safe_id(checked_props["osm_id"]) == _safe_id(props["osm_id"]),
+            *(checked_props[key].as_string().is_not_distinct_from(props[key].as_string()) for key in (
+                "osm_type", "osm_key", "osm_value", "type", "countrycode", "state", "city", "town",
+                "village", "hamlet", "locality", "district", "county", "municipality", "street", "housenumber")),
+
             owner.processed_lot_id == lot.id, owner.source_system == lot.source_system,
             owner.external_id == lot.external_id, owner.is_active.is_(True), owner.is_archived.is_(False),
             owner.source_status.in_(("active", "scheduled")), lot.auction_status.in_(("active", "scheduled")),
@@ -104,7 +142,10 @@ def building_projection_condition(lot=ProcessedLot, *, snapshot_id=None):
             info["building_source_transaction"].as_string().is_not_distinct_from(raw["typeTransaction"].as_string()),
             info["building_official_transaction"].as_string().is_not_distinct_from(raw["raw"]["typeTransaction"].as_string()),
             or_(owner.cadastral_number.is_(None), owner.cadastral_number == ""),
-            raw["source_sale_eligibility"].as_boolean().is_not(False),
+            or_(_json_boolean(raw, "source_sale_eligibility").is_(None),
+                _json_boolean(raw, "source_sale_eligibility").in_(("true", "null"))),
+            func.length(cast(raw, String)) <= MAX_RAW_PROOF_TEXT,
+            ~cast(raw, String).regexp_match(CADASTRAL_PATTERN.removeprefix(r"\b")),
             *(_empty_json(raw[key]) for key in ("cadastral_numbers", "cadastrals", "cadastral_number",
                                                 "cadastralNumber", "cadNumber")),
             *(_empty_json(raw["raw"][key]) for key in ("cadastral_numbers", "cadastrals", "cadastral_number",

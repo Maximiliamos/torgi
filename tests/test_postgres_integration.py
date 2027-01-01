@@ -624,6 +624,21 @@ def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
         session.flush()
         query = select(ProcessedLot.id).where(ProcessedLot.id == lot.id, public_geo_projection_condition())
         assert session.scalar(query) == lot.id
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": "garbage"}
+        session.flush()
+        assert session.scalar(query) is None
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": True}
+        session.flush()
+        assert session.scalar(query) == lot.id
+        from sqlalchemy.orm.attributes import flag_modified
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": 1}
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) is None
+        _source.raw_data = {**_source.raw_data, "detail_identity_verified": True}
+        flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) == lot.id
         snapshot = session.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot.id))
         snapshot.metadata_json = {**snapshot.metadata_json, "source_identity": {
             "source_system": lot.source_system, "external_id": "unrelated-publication"}}

@@ -63,3 +63,15 @@ The existing published map remains current if coverage preflight blocks a
 new generation. Direct/legacy/coincident marker click previews preserve each
 individual publication's explicit precision; it is not inherited by another
 publication.
+
+The exact validated native feature is also stored as an independent receipt
+inside the snapshot. Projection SQL compares its native locality, street,
+house, regional, feature identity/class and point fields with the original
+feature, so corruption of the raw semantic fields invalidates the marker.
+Nested retained source text is inspected within a fixed node/text budget;
+cadastral identifiers or explicitly mixed apartment/car/unit sales reject
+the address-only proof. A newly added cadastral text claim in the current
+source invalidates the projection too. Exact JSON Boolean token comparisons
+reject malformed, quoted and numeric identity flags without PostgreSQL
+Boolean cast exceptions. The ordinary unsupported parking-result policy is
+handled separately; no parking title alone creates this building marker.

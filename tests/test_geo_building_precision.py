@@ -3,6 +3,7 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.pool import StaticPool
 
 from bankrotai.db import Base, CanonicalLot, GeoFailure, LotGeoSnapshot, MapDataset, MapTile, ProcessedLot, SourceLot
@@ -116,6 +117,7 @@ def test_exact_two_house_points_are_explicitly_building_only(case):
     "missing_source", "wrong_identity", "mixed", "title_kn", "field_kn", "property_address",
     "missing_feature", "wrong_house", "wrong_region", "wrong_type", "wrong_coords", "old_point", "medical",
     "not_house", "ancillary", "substring_locality", "geometry", "boundary", "terminal", "mixed_units", "official_rent",
+    "mixed_car", "mixed_numeric_units", "nested_kn", "nested_kn_key", "blank_osm_value", "parking_marker",
 ])
 def test_no_building_save_on_invalid_current_proof(bad):
     factory = make_factory()
@@ -162,6 +164,20 @@ def test_no_building_save_on_invalid_current_proof(bad):
         elif bad == "mixed_units":
             lot.title += ", нежилое помещение"
             source.title = lot.title
+        elif bad == "mixed_car":
+            lot.title = source.title = lot.title + "; автомобиль"
+        elif bad == "mixed_numeric_units":
+            lot.title = source.title = lot.title + " и 2 квартиры"
+        elif bad == "nested_kn":
+            source.raw_data = {**source.raw_data, "raw": {"lotDescription": "Кадастровый номер 01:01:1234567:123"}}
+        elif bad == "nested_kn_key":
+            source.raw_data = {**source.raw_data, "raw": {"objects": {"01:01:1234567:123": "claimed object"}}}
+        elif bad == "blank_osm_value":
+            f["properties"]["osm_value"] = " "
+        elif bad == "parking_marker":
+            # An anonymized parking-in-building locator is not proof of a parking stall.
+            lot.title = source.title = "Машино-место, площадь 14.1 кв.м"
+            result.confidence = "building"
         elif bad == "official_rent":
             source.raw_data = {**source.raw_data, "raw": {"typeTransaction": {"code": "RENT"}}}
         elif bad == "wrong_coords":
@@ -255,7 +271,10 @@ def test_stale_building_snapshot_not_shown_by_detail():
 
 
 @pytest.mark.parametrize("tamper", ["deleted", "wrong_source", "wrong_input_hash", "wrong_snapshot_method",
-                                   "wrong_native_point", "malformed_native_point", "source_title", "terminal_source", "later_invalid_snapshot"])
+                                   "wrong_native_point", "malformed_native_point", "wrong_native_street", "wrong_native_state", "wrong_native_house",
+                                   "blank_native_value", "malformed_source_bool", "string_source_bool", "numeric_source_bool",
+                                   "malformed_unique_bool", "string_unique_bool", "nested_raw_kn",
+                                   "source_title", "terminal_source", "later_invalid_snapshot"])
 def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(tamper):
     factory = make_factory()
     with factory() as session:
@@ -283,6 +302,23 @@ def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(
             data = deepcopy(snap.metadata_json)
             data["info"]["photon_native_feature"]["geometry"]["coordinates"][0] = "invalid"
             snap.metadata_json = data
+        elif tamper in {"wrong_native_street", "wrong_native_state", "wrong_native_house", "blank_native_value"}:
+            data = deepcopy(snap.metadata_json)
+            field, replacement = {"wrong_native_street": ("street", "ул. Иная"),
+                "wrong_native_state": ("state", "Краснодарский край"),
+                "wrong_native_house": ("housenumber", "999"), "blank_native_value": ("osm_value", "")}[tamper]
+            data["info"]["photon_native_feature"]["properties"][field] = replacement
+            snap.metadata_json = data
+        elif tamper in {"malformed_source_bool", "string_source_bool", "numeric_source_bool"}:
+            value = {"malformed_source_bool": "garbage", "string_source_bool": "true", "numeric_source_bool": 1}[tamper]
+            owner.raw_data = {**owner.raw_data, "detail_identity_verified": value}
+            flag_modified(owner, "raw_data")  # Python True == 1; force actual JSON tamper.
+        elif tamper in {"malformed_unique_bool", "string_unique_bool"}:
+            data = deepcopy(snap.metadata_json)
+            data["info"]["photon_building_unique"] = "garbage" if tamper == "malformed_unique_bool" else "true"
+            snap.metadata_json = data
+        elif tamper == "nested_raw_kn":
+            owner.raw_data = {**owner.raw_data, "raw": {"lotDescription": "Кадастровый номер 01:01:1234567:123"}}
         elif tamper == "source_title":
             owner.title += " изменилось описание объекта"
         elif tamper == "terminal_source":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from typing import Any
 
 from sqlalchemy import select
@@ -28,10 +29,14 @@ _OTHER_ASSET = re.compile(
     r"\b(?:земельн\w*\s+участ\w*|гараж\w*|машино[- ]?мест\w*|"
     r"(?:и|вместе\s+с|также|совместно\s+с)\s+(?:здани\w*|квартир\w*|(?:не)?жил\w*\s+помещени\w*)|"
     r"в\s+состав\s+лота\s+вход\w*|имущественн\w*\s+комплекс|комплект\s+имущества)\b"
-    r"|[,;]\s*(?:\d+[.)]\s*)?(?:квартира|(?:не)?жилое\s+помещение)\b",
+    r"|(?:[,;]|\b(?:и|также|совместно\s+с)\s+)\s*(?:\d+[.)]?\s+)?"
+    r"(?:квартир\w*|(?:не)?жил\w*\s+помещени\w*|автомобил\w*|оборудовани\w*|мебел\w*)\b",
     re.I,
 )
-_CADASTRAL_MENTION = re.compile(r"\b\d{1,2}\s*:\s*\d{1,3}\s*:\s*\d{3,10}\s*:\s*\d+", re.I)
+CADASTRAL_PATTERN = r"\b\d{1,2}\s*:\s*\d{1,3}\s*:\s*\d{3,10}\s*:\s*\d+"
+_CADASTRAL_MENTION = re.compile(CADASTRAL_PATTERN, re.I)
+MAX_RAW_PROOF_TEXT = 128_000
+MAX_RAW_PROOF_NODES = 2_048
 
 
 def unit_subject(lot: object) -> bool:
@@ -58,6 +63,31 @@ def _same_building(address: str | None, other: str | None) -> bool:
                 and street == property_street(other) and house == property_number(other))
 
 
+def _raw_conflict(raw) -> bool:
+    """Bounded inspection of exact retained source data, including nested descriptions."""
+    stack = [raw]
+    nodes, chars = 0, 0
+    while stack:
+        current = stack.pop()
+        nodes += 1
+        if nodes > MAX_RAW_PROOF_NODES:
+            return True
+        if isinstance(current, dict):
+            if 2 * len(current) + nodes + len(stack) > MAX_RAW_PROOF_NODES:
+                return True
+            stack.extend(current.keys())
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple)):
+            if len(current) + nodes + len(stack) > MAX_RAW_PROOF_NODES:
+                return True
+            stack.extend(current)
+        elif isinstance(current, str):
+            chars += len(current)
+            if chars > MAX_RAW_PROOF_TEXT or _CADASTRAL_MENTION.search(current) or _OTHER_ASSET.search(current):
+                return True
+    return False
+
+
 def _has_cadastre_or_mixed(lot, raw=None):
     text = f"{lot.title or ''} {lot.description or ''} {lot.address or ''}"
     if (getattr(lot, "cadastral_number", None) or getattr(lot, "cadastral_numbers", None)
@@ -65,6 +95,8 @@ def _has_cadastre_or_mixed(lot, raw=None):
             or _OTHER_ASSET.search(text)):
         return True
     if raw:
+        if _raw_conflict(raw):
+            return True
         for card in (raw, raw.get("raw")):
             if isinstance(card, dict) and any(card.get(k) for k in (
                     "cadastral_numbers", "cadastral_number", "cadastralNumber", "cadastrals", "cadNumber")):
@@ -119,8 +151,8 @@ def _feature_matches(lot, result, feature):
     osm_value = props.get("osm_value")
     if (not isinstance(osm_id, int) or isinstance(osm_id, bool) or osm_id <= 0
             or props.get("osm_type") not in {"N", "W", "R"}
-            or props.get("osm_key") != "building" or props.get("type") != "house" or not isinstance(osm_value, str) or not osm_value
-            or osm_value.casefold() in ANCILLARY_BUILDINGS
+            or props.get("osm_key") != "building" or props.get("type") != "house" or not isinstance(osm_value, str) or not osm_value.strip()
+            or osm_value.casefold().strip() in ANCILLARY_BUILDINGS
             or str(props.get("countrycode") or "").upper() != "RU"
             or geometry.get("type") != "Point"
             or geometry.get("coordinates") != [result.lon, result.lat]):
@@ -200,6 +232,7 @@ def building_precision_rejection(lot, result) -> str | None:
 
     result.info = {**info, "precision": BUILDING, "provider_confidence": confidence,
                    "building_geo_input_hash": geo_input_hash(lot),
+                   "building_validated_native": deepcopy(feature),
                    "building_category": lot.category, "building_source_category": owner.category,
                    "building_source_region_name": owner.region_name,
                    "building_source_auction_type": owner.auction_type,
