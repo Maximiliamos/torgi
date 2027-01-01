@@ -203,7 +203,8 @@ def parse_roseltorg(profile, content, url, external_id):
     from bankrotai.services.roseltorg_dates import LINK, LOT_PDF
     docs = {a["href"] for a in scope.select(".lot__docs-list a[href]")
             if (LINK.fullmatch(a["href"]) and re.search(r"извещени|аукционная документация", _text(a), re.I))
-            or (LOT_PDF.fullmatch(a["href"]) and a["href"].rsplit("/", 1)[1] == _text(a))}
+            or (LOT_PDF.fullmatch(a["href"]) and a["href"].rsplit("/", 1)[1] in
+                {_text(a), _text(a).replace(" ", "_")})}
     return NormalizedLot(
         source="roseltorg", source_system=profile.source_id, external_id=external_id,
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),

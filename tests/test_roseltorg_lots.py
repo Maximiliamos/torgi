@@ -198,3 +198,19 @@ def test_exact_lot_document_only(monkeypatch):
     monkeypatch.setattr(dates, "read_attachment", lambda data: (text, None))
     assert dates.confirmed_day(dates.enrich(row, session, 2)) == "2026-12-11"
     assert row.application_start_at is None
+
+
+def test_178fz_display_spaces_match_provider_filename_but_not_other_asset():
+    from bankrotai.connectors.etp_sources.roseltorg import parse_roseltorg
+
+    label = "Лотовая документация - Машино-место.Лотовая документация.17010742 - .pdf"
+    url = "https://178fz.roseltorg.ru/file/get/t/LotDocuments/id/5480553/name/" + label.replace(" ", "_")
+
+    def parse(text):
+        docs = f'<div class="lot__docs-list"><a href="{url}">{text}</a></div>'
+        return parse_roseltorg(connector_registry.create("roseltorg.ru").profile,
+                               card().replace("<h1", docs + "<h1").encode(),
+                               "https://www.roseltorg.ru/procedure/SALE-12/1", "roseltorg.ru:SALE-12-1")
+
+    assert parse(label).raw_data["schedule_attachment"] == url
+    assert "schedule_attachment" not in parse(label.replace("17010742", "17010743")).raw_data
