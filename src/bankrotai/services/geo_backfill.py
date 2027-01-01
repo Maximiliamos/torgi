@@ -41,6 +41,7 @@ from bankrotai.services.geo_building_projection import public_geo_projection_con
 from bankrotai.services.geo_precision_reporting import geocoding_statistics, reporting_coverage_fields
 from bankrotai.services.geo_cache_contract import CACHE_CONTRACT, cache_observed_at, utc_datetime
 from bankrotai.services.quality import record_geo_failure, resolve_geo_failure
+from bankrotai.services.rad_compound_asset_guard import final_rad_compound_rejection as _final_rad_compound_rejection
 from bankrotai.services.geo_save_guard import (
     save_geo_chunk as _save_geo_chunk,
     save_geo_item_isolated as _save_geo_item_isolated,
@@ -1100,6 +1101,8 @@ def _failure_payload(value: Any) -> dict[str, Any]:
 
 
 def _classify_geo_failure(value: Any) -> str:
+    if _final_rad_compound_rejection(value):
+        return "validation"
     payload = _failure_payload(value)
     attempts = [item for item in payload.get("attempts", []) if isinstance(item, dict)]
     reasons = [str(item.get("reason") or "") for item in attempts]
@@ -1757,7 +1760,9 @@ def recover_nspd_failures_with_ik12(
                 region_code=lot.region_code,
             )
             if not valid_now or not apply_lot_geo_result(session, lot, candidate):
-                reasons[str(reason_now)] += 1
+                failure_reason = (_geocoding_failure_reason(candidate)
+                                  if valid_now and _final_rad_compound_rejection(candidate) else reason_now)
+                reasons[str(failure_reason)] += 1
                 result["failed"] += 1
                 result["processed"] += 1
                 session.rollback()

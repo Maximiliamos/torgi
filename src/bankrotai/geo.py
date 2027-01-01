@@ -2044,6 +2044,15 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
             SourceLot.external_id == lot.external_id,
         ).limit(1)
     )
+    # A verified RAD complex with several individually labelled buildings
+    # cannot be represented by one automatic cadastral or address point.
+    from bankrotai.services.rad_compound_asset_guard import verified_rad_compound_geo_reason
+    if reason := verified_rad_compound_geo_reason(lot, source_row, final_result):
+        lot.needs_geo_check = True
+        final_result.attempts = list(final_result.attempts or []) + [
+            {"source": "source_input_identity", "valid": False, "reason": reason}]
+        final_result.error = "validation:" + reason
+        return False
     source_field_hashes: dict[str, str] = {}
     source_field_proofs: dict[str, dict[str, Any]] = {}
     if source_row is not None:
