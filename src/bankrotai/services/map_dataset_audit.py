@@ -74,6 +74,9 @@ def current_exclusion_reason(row):
     rejection = map_property_rejection_reason(row)
     if rejection:
         return rejection
+    from bankrotai.services.geo_parking_precision import parking_map_point_rejection
+    if rejection := parking_map_point_rejection(row):
+        return rejection
     raw_region = row["region_code"]
     if coordinate_region_sanity_rejection_reason(lat, lon, raw_region) == "unsupported_region_code":
         return "unsupported_region_code"
