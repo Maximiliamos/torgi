@@ -508,6 +508,21 @@ describe("tile marker review updates", () => {
     }), "*"));
   });
 
+  it("shows explicit building precision without claiming an identified apartment", async () => {
+    vi.mocked(fetchMapLotDetail).mockResolvedValue({ ...mapLot(1), confidence: "building", geo_precision: "building" });
+    vi.mocked(fetchMapTile).mockResolvedValue({ features: [
+      { kind: "lot", id: 1, lat: 55.6, lon: 37.4, title: "Квартира", geo_precision: "building" },
+    ] });
+    render(<MapView refreshToken={0} />);
+    const frame = screen.getByTitle("Яндекс.Карта лотов") as HTMLIFrameElement;
+    act(() => sendMapMessage(frame, "bankrotai-ready"));
+    act(() => sendViewport(frame, [37.4, 55.6, 37.41, 55.61], 10));
+    await waitFor(() => expect(fetchMapTile).toHaveBeenCalled());
+    act(() => sendMapMessage(frame, "bankrotai-select", { lotId: 1 }));
+    expect(await screen.findByText(/Квартира\/помещение не идентифицировано/)).toBeVisible();
+    expect(screen.getAllByText("Дом подтверждён").length).toBeGreaterThan(0);
+  });
+
   it("warns about an unverified status without hiding the lot or changing its marker", async () => {
     vi.mocked(fetchMapLotDetail).mockResolvedValue({
       ...mapLot(1),

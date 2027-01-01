@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from bankrotai.core import get_settings
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
 from bankrotai.regions import normalize_region_code as normalize_canonical_region_code
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.db import BackgroundTaskState, LotSyncRun, MapDataset, MapTile, ProcessedLot, SourceLot
 from bankrotai.services.map_payload import (
     ENDED_STATUSES,
@@ -671,6 +672,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     ProcessedLot.auction_status,
                     ProcessedLot.is_archived,
                     ProcessedLot.review_status,
+                    ProcessedLot.current_geo_confidence,
                     ProcessedLot.current_geo_lat.label("centroid_lat"),
                     ProcessedLot.current_geo_lon.label("centroid_lon"),
                 )
@@ -680,7 +682,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     ProcessedLot.duplicate_of_id.is_(None),
                     active_map_condition(),
                     ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
-                    ProcessedLot.current_geo_lon.between(-180.0, 180.0),
+                    ProcessedLot.current_geo_lon.between(-180.0, 180.0), public_geo_projection_condition(),
                 ).execution_options(yield_per=500)
             ))
         points: list[dict] = []
@@ -750,6 +752,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     "start_price": float(row.start_price) if row.start_price is not None else None,
                     "region_code": region_code,
                     "bundle_region_code": bundle_region_code,
+                    **({"geo_precision": "building"} if row.current_geo_confidence == "building" else {}),
                     "status": row.auction_status,
                     "is_archived": row.is_archived,
                     "review_status": row.review_status,
@@ -815,6 +818,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                                 "lat": item["lat"],
                                 "lon": item["lon"],
                                 "title": item["title"],
+                                **({"geo_precision": "building"} if item.get("geo_precision") == "building" else {}),
                                 "current_price": item["current_price"],
                                 "start_price": item["start_price"],
                                 "status": item["status"],

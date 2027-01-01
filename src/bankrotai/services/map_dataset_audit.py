@@ -18,6 +18,7 @@ from bankrotai.db import MapDataset, MapTile, ProcessedLot, SessionLocal, Source
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
 from bankrotai.regions import normalize_region_code
 from bankrotai.services.map_builder import MAX_WEB_MERCATOR_LAT, POINT_ZOOM
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.map_bundle_store import normalize_map_region_code
 from bankrotai.services.map_lifecycle import terminal_status_condition
 from bankrotai.services.map_property_eligibility import (
@@ -66,6 +67,8 @@ def current_exclusion_reason(row):
         return "terminal_status_in_db"
     if row["is_archived"] or row["primary_source_archived"] or row["primary_source_active"] is False:
         return "archived_or_inactive_in_db"
+    if row.get("public_geo_projection_available") is False:
+        return "building_precision_unverified"
     lat, lon = row["centroid_lat"], row["centroid_lon"]
     if lat is None or lon is None:
         return "missing_current_coordinates"
@@ -101,6 +104,7 @@ def _details(session, ids, change):
             ProcessedLot.duplicate_of_id, ProcessedLot.is_archived,
             ProcessedLot.current_geo_lat.label("centroid_lat"),
             ProcessedLot.current_geo_lon.label("centroid_lon"),
+            public_geo_projection_condition().is_(True).label("public_geo_projection_available"),
             terminal_status_condition(ProcessedLot.auction_status).label("processed_terminal"),
             terminal_status_condition(SourceLot.source_status).label("source_terminal"),
             *map_property_evidence_columns(),

@@ -324,6 +324,8 @@ function OperationProgressCard({
         <strong>Координаты найдены — {geoLabel}</strong>
         <progress max={100} value={geoPercent ?? 0} />
         <span>{geoFound} из {geoTotal} с координатами · без координат {geoRemaining}</span>
+        {!!value.geocoding.all_sales_building_only && <small>Из них только дом: {value.geocoding.all_sales_building_only}</small>}
+        {!!value.geocoding.all_sales_building_unverified && <small>Точки дома требуют перепроверки: {value.geocoding.all_sales_building_unverified}</small>}
         <small>
           Доступно сейчас: {eligibleNow} · ждут обычного retry: {waitingForRetry} · P7 очередь: {p7Held}
         </small>
@@ -993,6 +995,7 @@ function LotPreview({
         {lot.status_verification?.state === "terminal_pending" && (
           <p role="note">Площадка сообщила о завершении торгов. Карта ещё не обновлена.</p>
         )}
+        {lot.geo_precision === "building" && <p role="note"><strong>Дом подтверждён</strong> · Квартира/помещение не идентифицировано.</p>}
         {lot.confidence === "locality" && <p role="note"><strong>Примерное расположение</strong> · На карте отмечен центр населённого пункта. Точное место объекта неизвестно.</p>}
         <p className="mapPreviewDescription">
           {lot.description || lot.address || "Описание отсутствует"}
@@ -1847,7 +1850,7 @@ export function MapView({
                 {favoriteLots.map((lot) => (
                   <button key={lot.id} onClick={() => selectLot(lot.id)}>
                     <strong>{lot.title}</strong>
-                    <span>{lot.confidence === "locality" && "≈ Центр населённого пункта · "}{lot.address || "Адрес не указан"}</span>
+                    <span>{lot.geo_precision === "building" && "Дом подтверждён · "}{lot.confidence === "locality" && "≈ Центр населённого пункта · "}{lot.address || "Адрес не указан"}</span>
                     <b>{money(lot.current_price)}</b>
                   </button>
                 ))}

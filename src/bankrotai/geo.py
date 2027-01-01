@@ -650,6 +650,7 @@ class CadastralGeocoder:
                 "Найденный адрес": result.get("matched_address") or "",
                 "Источник": "Local Photon / OpenStreetMap" if source == "photon" else "Nominatim / OpenStreetMap",
                 "Примечание": result.get("trace_reason", ""),
+                **({"photon_native_feature": result["photon_native_feature"], "photon_building_unique": result.get("photon_building_unique") is True} if source == "photon" and result.get("photon_native_feature") else {}),
             },
         )
 
@@ -1529,7 +1530,9 @@ class PhotonGeocoder:
         score, _query_rank, feature = max(scored, key=lambda item: (item[0], item[1]))
         if expected and score < min(2, len(expected)):
             return None
-        return photon_result(feature, score, expected_house)
+        from bankrotai.services.geo_building_precision import unique_native_building
+        return photon_result(feature, score, expected_house,
+                             native_building_unique=unique_native_building(scored, feature, address, expected_region))
 
 
 PHOTON_GEOCODER = PhotonGeocoder()
@@ -2132,8 +2135,10 @@ def apply_lot_geo_result(session: Session, lot: ProcessedLot, final_result: Cada
     lot.current_geo_source = final_result.source
     lot.current_geo_confidence = final_result.confidence
     lot.current_geo_observed_at = observed_at
+    if final_result.confidence == "building":
+        lot.geo_input_hash = final_result.info["building_geo_input_hash"]
 
-    lot.needs_geo_check = final_result.confidence not in {"high", "medium"}
+    lot.needs_geo_check = final_result.confidence not in {"high", "medium", "building"}
 
     return True
 

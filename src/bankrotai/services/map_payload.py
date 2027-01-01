@@ -54,7 +54,9 @@ def yandex_lot_feature(point: dict[str, Any]) -> dict[str, Any]:
             "kind": "lot",
             "lotId": lot_id,
             "title": point.get("title"),
-            "hintContent": point.get("title") or "",
+            "hintContent": ("Дом подтверждён; квартира/помещение не идентифицировано"
+                            if point.get("geo_precision") == "building" else point.get("title") or ""),
+            **({"geo_precision": "building"} if point.get("geo_precision") == "building" else {}),
             "current_price": point.get("current_price"),
             "start_price": point.get("start_price"),
             "region_code": point.get("region_code"),

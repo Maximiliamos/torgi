@@ -270,6 +270,12 @@ def _promote_active_projection(
         else latest_geo(archived_primary.id) if active_geo is None
         else None
     )
+    if previous_geo is not None and previous_geo.geo_confidence == "building":
+        # Building-only evidence is publication-bound; a sibling must prove
+        # its own asset address before inheriting even a building pin.
+        active_projection.needs_geo_check = True
+        active_projection.geo_input_hash = None
+        previous_geo = None
     if previous_geo is not None:
         inherited_at = utc_now()
         session.add(LotGeoSnapshot(

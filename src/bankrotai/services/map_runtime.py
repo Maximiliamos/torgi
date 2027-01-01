@@ -33,6 +33,7 @@ class RuntimePoint:
     status: str | None
     review_status: str | None
     source_systems: frozenset[str] = frozenset()
+    geo_precision: str | None = None
 
     def as_payload_point(self) -> dict[str, Any]:
         return {
@@ -47,6 +48,7 @@ class RuntimePoint:
             "status": self.status,
             "is_archived": False,
             "review_status": self.review_status,
+            **({"geo_precision": "building"} if self.geo_precision == "building" else {}),
         }
 
 
@@ -94,6 +96,7 @@ def _point_from_yandex_feature(feature: dict[str, Any]) -> RuntimePoint | None:
         return None
     return RuntimePoint(
         id=lot_id,
+        geo_precision="building" if properties.get("geo_precision") == "building" else None,
         lat=lat,
         lon=lon,
         title=properties.get("title") if isinstance(properties.get("title"), str) else None,
@@ -118,6 +121,7 @@ def _point_from_legacy_feature(feature: dict[str, Any]) -> RuntimePoint | None:
         return None
     return RuntimePoint(
         id=int(feature["id"]),
+        geo_precision="building" if feature.get("geo_precision") == "building" else None,
         lat=lat,
         lon=lon,
         title=feature.get("title") if isinstance(feature.get("title"), str) else None,

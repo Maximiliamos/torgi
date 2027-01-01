@@ -16,6 +16,7 @@ from bankrotai.services.linked_timing import evidence
 from bankrotai.services.roseltorg_dates import confirmed_day
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.stale_status_review import status_review_indicator
 from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 from bankrotai.services.map_sale_evidence import sale_evidence
@@ -183,6 +184,7 @@ def _map_lot_payload(
         "lon": geo.centroid_lon if geo is not None else None,
         "geometry": geo.geometry_json if geo is not None else None,
         "confidence": geo.geo_confidence if geo is not None else "unknown",
+        **({"geo_precision": "building"} if geo is not None and geo.geo_confidence == "building" else {}),
         "geo_source": geo.geo_source if geo is not None else None,
         **({"geo_precision_reason": PARKING_PRECISION_REASON} if parking_rejection else {}),
         "source": lot.source_system or lot.source,
@@ -261,7 +263,7 @@ def build_map_lot_statistics(
             select(func.count(ProcessedLot.id)).where(
                 *filters,
                 ProcessedLot.current_geo_lat.is_not(None),
-                ProcessedLot.current_geo_lon.is_not(None),
+                ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
             )
         )
         or 0
@@ -356,7 +358,7 @@ def build_map_lots_response(
         .where(
             *map_filters,
             ProcessedLot.current_geo_lat.is_not(None),
-            ProcessedLot.current_geo_lon.is_not(None),
+            ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
         )
         .order_by(ProcessedLot.last_update.desc(), ProcessedLot.id.desc())
     )
@@ -413,6 +415,7 @@ def build_map_lots_response(
             "is_archived": row.is_archived,
             "review_status": row.review_status,
             **({"confidence": "locality"} if row.current_geo_confidence == "locality" else {}),
+            **({"geo_precision": "building"} if row.current_geo_confidence == "building" else {}),
             "lat": row.centroid_lat,
             "lon": row.centroid_lon,
         }
