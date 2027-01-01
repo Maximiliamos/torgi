@@ -189,6 +189,18 @@ def _ensure_refresh():
         return _snapshot, _refreshing or (_snapshot is None and not _failed), _failed
 
 
+def _warm_reliability():
+    """Prime the process-local cache through the same read-only path as the dashboard."""
+    try:
+        from bankrotai.services.reliability import prepare_reliability_snapshot, reliability_summary
+
+        with SessionLocal() as session:
+            prepare_reliability_snapshot(session)
+            reliability_summary(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Reliability startup warmup failed")
+
+
 @asynccontextmanager
 async def sales_lifespan(app):
     stop = threading.Event()
@@ -200,6 +212,8 @@ async def sales_lifespan(app):
 
     if get_settings().database_url.startswith("postgres"):
         threading.Thread(target=warm, name="sales-warmup", daemon=True).start()
+        if get_settings().is_production:
+            threading.Thread(target=_warm_reliability, name="reliability-warmup", daemon=True).start()
     try:
         yield
     finally:
