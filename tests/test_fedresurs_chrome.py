@@ -51,3 +51,17 @@ def test_unknown_price():
     page = sample()
     page["card"]["lots"][0]["fields"] = {}
     assert next(normalize(page))[1] == "missing_price"
+
+
+def test_shared_home_address():
+    from bankrotai.connectors.registry.fedresurs_chrome import shared_home_address
+
+    text = (
+        "Земельный участок 02:15:150101:12 и жилой дом 02:15:150101:231, "
+        "расположенные по адресу: Республика Башкортостан, с Тугай, ул Садовая, д.7."
+    )
+    assert shared_home_address(text) == "Республика Башкортостан, с Тугай, ул Садовая, д.7"
+    assert not shared_home_address(text.replace("расположенные", "расположенный"))
+    assert not shared_home_address(text.replace("02:15:150101:12", "52:15:150101:12"))
+    assert not shared_home_address(text + " Другой адрес: ул Иная, д. 2")
+    assert not shared_home_address(text.replace("жилой дом", "гараж"))

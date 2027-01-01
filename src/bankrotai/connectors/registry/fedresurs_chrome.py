@@ -47,6 +47,34 @@ def rows_by_number(doc):
     return values
 
 
+def shared_home_address(description):
+    """Only a house and its land explicitly located together, never a first parcel guess."""
+    from bankrotai.extractors import extract_cadastral_numbers
+
+    primary = re.split(
+        r"\b(?:ознакомиться|осмотр имущества|порядок ознакомления|для ознакомления)\b", description, 1, flags=re.I
+    )[0]
+    numbers = set(extract_cadastral_numbers(primary))
+    if len(numbers) != 2 or len({n.split(":")[0] for n in numbers}) != 1:
+        return None
+    if not (
+        re.search(r"\bземельный участок\b", primary, re.I) and re.search(r"\bжил(?:ой дом|ое здание)\b", primary, re.I)
+    ):
+        return None
+    if len(re.findall(r"\bадрес\w*", primary, re.I)) != 1 or re.search(
+        r"организатор|офис|контакт|ориентир|вблизи|примерно|квартира", primary, re.I
+    ):
+        return None
+    match = re.search(
+        r"\b(?:расположенные|находящиеся) по адресу\s*[:–-]?\s*([^;:]{3,195}?\b(?:ул\.?|улица|пер\.?|переулок)\s+[^,;:]{2,60},\s*(?:д\.?|дом)\s*\d+(?:/\d+)?[а-яё]?)\s*(?=$|[.]\s*(?:$|кадастров)|,\s*кадастров)",
+        primary,
+        re.I,
+    )
+    if not match or len(re.findall(r"\b(?:улица|ул\.?)\s+", primary, re.I)) != 1:
+        return None
+    return match[1].strip()
+
+
 def normalize(data):
     guid = _guid(data["guid"])
     number = data["number"]
@@ -101,6 +129,8 @@ def normalize(data):
         if "Текущая цена" in values:
             lot["currentPrice"] = _price(values["Текущая цена"]) or 0
         item = FedresursBiddingsConnector._normalize(guid, {"number": number, "type": form}, procedure, lot)
+        if not item.address:
+            item.address = shared_home_address(desc)
         item.detail_level = "public_chrome_lot"
         item.raw_data["chrome_observation"] = {
             "guid": guid,

@@ -11,6 +11,7 @@ parser.add_argument("database", type=Path)
 parser.add_argument("--approved-at", required=True)
 parser.add_argument("--apply", action="store_true")
 parser.add_argument("--watch", action="store_true")
+parser.add_argument("--geo-only", action="store_true")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 code = "\n".join(
@@ -20,6 +21,27 @@ code = "\n".join(
         root / "scripts/fedresurs_chrome_ingest.py",
     )
 )
+
+
+def start_geo(root):
+    worker_code = "\n".join(
+        p.read_text(encoding="utf-8-sig")
+        for p in (
+            root / "src/bankrotai/connectors/registry/fedresurs_chrome.py",
+            root / "scripts/fedresurs_chrome_geo.py",
+        )
+    )
+    with args.database.with_name("geo.log").open("ab") as log:
+        return subprocess.Popen(
+            ["docker", "exec", "bankrotai-home-geocoding-worker", "python", "-u", "-c", worker_code],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+
+
+geo = None
+if args.geo_only:
+    raise SystemExit(start_geo(root).wait())
 
 cursor = 0
 last_change = time.monotonic()
@@ -67,5 +89,7 @@ while True:
         continue
     if result.returncode:
         raise SystemExit(result.returncode)
+    if args.apply and (geo is None or geo.poll() is not None):
+        geo = start_geo(root)
     cursor = records[-1][0]
     last_change = time.monotonic()
