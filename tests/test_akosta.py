@@ -521,6 +521,10 @@ def test_native_specialized_machine_needs_exact_classifier_and_asset():
 @pytest.mark.parametrize("description,classifier,category", [
     ("Двуспальная кровать с высоким мягким изголовьем оформлена вертикальными декоративными строчками и оснащена ортопедическим основанием с ламелями",
      "Банкротство / Прочее", "other"),
+    ("Современный напольный торшер с металлической стойкой под латунь и бежевым тканевым абажуром цилиндрической формы. ручная резная деревянная декоративная скульптура в классическом стиле",
+     "Банкротство / Прочее", "other"),
+    ("Обеденный стол с деревянной столешницей из дубовых реек и массивным черным основанием из керамики, который похож на модель Example 11 от итальянского бренда Sample Model, 4 стула",
+     "Банкротство / Прочее", "other"),
     ("Фронтальный погрузчик Example A903",
      "Банкротство / Материальные активы / СРЕДСТВА ТРАНСПОРТНЫЕ / Специализированная техника", "vehicle"),
 ])
@@ -565,3 +569,55 @@ def test_native_category_and_closed_movable_composition_reject_mixed_assets(titl
     assert not movable_receipt(**{**kwargs, "classifier": "unknown"})
     assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
     assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+
+
+@pytest.mark.parametrize("first,second,separator", [
+    ("Современный напольный торшер с деревянной стойкой из дерева и бежевым тканевым абажуром цилиндрической формы",
+     "Ручная резная деревянная декоративная скульптура в классическом стиле", ". "),
+    ("Винтажный напольный торшер с металлической стойкой под латунь и белым плиссированным абажуром прямоугольной формы",
+     "ручная резная деревянная этническая скульптура в племенном стиле (например, Asian Carved Wood Figurine или статуэтки вроде Hampatong)", ". "),
+    ("Обеденный стол с деревянной столешницей из дубовых реек и массивным черным основанием из дерева, который похож на модель Example 12 от итальянского бренда Sample Model",
+     "4 стула", ", "),
+    ("Обеденный стол с деревянной столешницей из буковых реек и массивным серым основанием из керамики, который похож на модель Other 20 от итальянского бренда Sample",
+     "8 стульев", ", "),
+])
+def test_complete_native_movable_composition_checks_both_objects_and_identity(first, second, separator):
+    from types import SimpleNamespace
+    from bankrotai.connectors.etp_sources.akosta_asset_evidence import (
+        PROOF, movable_receipt, verified_movable_exclusion,
+    )
+    description = first + separator + second
+    title = description[:120].strip()
+    kwargs = dict(external_id=f"akosta.info:{NUMBER}:1:{TOKEN}", url=URL, title=title,
+                  description=description, classifier="Банкротство / Прочее",
+                  cadastral_number=None, address=None, category="other")
+    proof = movable_receipt(**kwargs)
+    assert proof and proof["version"] == 2 and proof["description_sha256"]
+
+    # An exact 120-char title alone cannot hide a second property or unknown object.
+    for alternate in ("земельный участок", "неизвестное имущество", "здание", "иные предметы"):
+        conflicting = first + separator + alternate
+        assert not movable_receipt(**{**kwargs, "description": conflicting, "title": conflicting[:120].strip()})
+    for extra in (" и квартира", "; имущество", ", дополнительные предметы", ". третья вещь"):
+        assert not movable_receipt(**{**kwargs, "description": description + extra})
+    assert not movable_receipt(**{**kwargs, "title": title[:-1]})
+    assert not movable_receipt(**{**kwargs, "address": "г. Пример, дом 1"})
+    assert not movable_receipt(**{**kwargs, "cadastral_number": "76:01:000001:1"})
+    assert not movable_receipt(**{**kwargs, "category": "real_estate"})
+    assert not movable_receipt(**{**kwargs, "external_id": kwargs["external_id"] + "00"})
+
+    lot = SimpleNamespace(external_id=kwargs["external_id"], source_system="akosta.info",
+                          detail_level="detail", lot_url=URL, title=title, description=description,
+                          cadastral_number=None, address=None, category="other")
+    raw = {PROOF: proof, "classifier": kwargs["classifier"]}
+    assert verified_movable_exclusion(lot, raw)
+    assert not verified_movable_exclusion(lot, {**raw, PROOF: {**proof, "sha256": "0" * 64}})
+    assert not verified_movable_exclusion(lot, {**raw, PROOF: {**proof, "description_sha256": "0" * 64}})
+    lot.source_system = "utender.ru"
+    assert not verified_movable_exclusion(lot, raw)
+    lot.source_system = "akosta.info"
+    lot.detail_level = "preview"
+    assert not verified_movable_exclusion(lot, raw)
+    lot.detail_level = "detail"
+    lot.external_id = f"akosta.info:{NUMBER}:2:{TOKEN}"
+    assert not verified_movable_exclusion(lot, raw)

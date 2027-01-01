@@ -127,3 +127,128 @@ def test_mixed_hyphen_exact_identity_after_avoiding_structured_400(offered, acce
         assert (result is not None) == accepted
         assert all(call.args[0].endswith("/api") for call in get.call_args_list)
         assert all(call.kwargs["params"]["q"].endswith("1а-2") for call in get.call_args_list)
+
+
+
+@pytest.mark.parametrize(("address", "city", "street", "identity", "readable"), [
+    ("г. Москва, ул. Скотопрогонная, дом 35, стр. 2", "москва",
+     ("улица", "скотопрогонная"), "35c2", "35 строение 2"),
+    ("г. Тверь, ул. Дарвина, д. 4, корп.2, квартира № 75", "тверь",
+     ("улица", "дарвина"), "4k2", "4 корпус 2"),
+    ("г. Тюмень, ул. Республики, дом 204 к 10, кв. 99", "тюмень",
+     ("улица", "республики"), "204k10", "204 корпус 10"),
+    ("г. Краснодар, ул. Российская, д. 267, корпус № 5", "краснодар",
+     ("улица", "российская"), "267k5", "267 корпус 5"),
+    ("г. Мурино, пл. Привокзальная, д. 5-А, к.4", "мурино",
+     ("площадь", "привокзальная"), "5-ak4", "5-а корпус 4"),
+])
+def test_readable_compound_queries_preserve_entire_building_identity(address, city, street, identity, readable):
+    from bankrotai.services.geo_feature_precision import property_number, normalize_house
+    assert property_number(address) == identity
+    routes = list(queries(address, [], city, street, identity, None))
+    assert [path for path, _ in routes] == ["api", "api"]
+    assert routes[0][1]["q"].endswith(readable)
+    assert all("квартира" not in params["q"] and ", кв" not in params["q"] for _, params in routes)
+    assert normalize_house(readable) == identity
+
+
+def test_plot_and_literal_suffix_do_not_get_reinterpreted_as_compound_house():
+    from bankrotai.services.geo_feature_precision import expanded_house_locator, property_number
+    for address in (
+        "г. Тверь, ул. Дарвина, земельный участок 4, корп.2",
+        "г. Тверь, ул. Дарвина, д. 4А",
+        "г. Тверь, ул. Дарвина, д. 4/2",
+        "г. Тверь, ул. Дарвина, д. 4, квартира 2",
+    ):
+        assert expanded_house_locator(address, property_number(address)) is None
+
+
+@pytest.mark.parametrize(("address", "city", "street", "state", "offered", "accepted"), [
+    ("г. Москва, ул. Скотопрогонная, дом 35, стр. 2", "Москва", "Скотопрогонная улица", "Москва", "35с2", True),
+    ("г. Москва, ул. Скотопрогонная, дом 35, стр. 2", "Москва", "Скотопрогонная улица", "Москва", "35к2", False),
+    ("г. Москва, ул. Скотопрогонная, дом 35, стр. 2", "Москва", "Скотопрогонная улица", "Москва", "35", False),
+    ("г. Тверь, ул. Дарвина, д. 4, корп.2, квартира № 75", "Тверь", "улица Дарвина", "Тверская область", "4к2", True),
+    ("г. Тверь, ул. Дарвина, д. 4, корп.2, квартира № 75", "Тверь", "улица Дарвина", "Тверская область", "4с2", False),
+])
+def test_expanded_search_still_requires_exact_locality_street_and_compound(address, city, street, state, offered, accepted):
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [37.6, 55.7]},
+        "properties": {"osm_key": "building", "city": city, "street": street,
+                       "housenumber": offered, "state": state}}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        result = geo.PhotonGeocoder("http://photon").geocode(address)
+        assert (result is not None) == accepted
+        assert all(call.args[0].endswith("/api") for call in get.call_args_list)
+
+
+
+@pytest.mark.parametrize(("lot_id", "region_name", "region_code", "accepted"), [
+    (1215129, "г. Москва", "77", True),
+    (1215130, "г. Москва", "77", True),
+    (1215131, "г. Москва", "77", True),
+    (1215140, "г. Москва", "77", True),
+    (1215993, "г. Санкт-Петербург", "78", False),
+    (1233005, None, None, True),
+])
+def test_six_reduced_source_card_building_queries_keep_region_guard(lot_id, region_name, region_code, accepted):
+    # Real source-card building fields, unit omitted. Mock coordinate and
+    # provider response are not evidence of a real geocoded point.
+    if lot_id == 1233005:
+        address = "г. Тверь, ул. Дарвина, д. 4, корп.2"
+        matched = "г. Тверь, ул. Дарвина, дом 4, корпус 2, Тверская область"
+        lat, lon = 56.85, 35.90
+    else:
+        address = "г. Москва, ул. Скотопрогонная, дом 35, стр. 2"
+        matched = "г. Москва, ул. Скотопрогонная, дом 35, строение 2"
+        lat, lon = 55.73, 37.67
+    result = geo.CadastralObjectResult(query=address, address=matched, lat=lat, lon=lon,
+                                      source="photon", confidence="high")
+    valid, _ = geo.validate_geocoding_result(
+        result, cadastral_number=None, address=address,
+        region_name=region_name, region_code=region_code,
+    )
+    assert valid == accepted
+
+
+
+@pytest.mark.parametrize(("lot_id", "region_name", "region_code", "accepted"), [
+    (1215129, "г. Москва", "77", True),
+    (1215130, "г. Москва", "77", True),
+    (1215131, "г. Москва", "77", True),
+    (1215140, "г. Москва", "77", True),
+    (1215993, "г. Санкт-Петербург", "78", False),
+    (1233005, None, None, True),
+])
+def test_resolver_round_trip_of_observed_exact_public_building_features(
+    monkeypatch, lot_id, region_name, region_code, accepted,
+):
+    # Reduced public building feature actually observed in local Photon.
+    # No private unit or details, no network, no provider health writes.
+    if lot_id == 1233005:
+        address = "г. Тверь, ул. Дарвина, д. 4, корп.2"
+        props = {"city": "Тверь", "street": "улица Дарвина", "housenumber": "4 к2",
+                 "state": "Тверская область", "osm_key": "building", "osm_type": "W",
+                 "osm_id": 89334051}
+        lat, lon = 56.8490357, 35.9030164
+    else:
+        address = "г. Москва, ул. Скотопрогонная, дом 35, стр. 2"
+        props = {"city": "Москва", "street": "Скотопрогонная улица", "housenumber": "35 с2",
+                 "state": "Москва", "osm_key": "building", "osm_type": "W",
+                 "osm_id": 595114339}
+        lat, lon = 55.7263504, 37.7004819
+    from bankrotai.services import yandex_geocoder
+    monkeypatch.setattr(yandex_geocoder, "try_yandex", lambda **_: None)
+    monkeypatch.setenv("GEO_BULK_NSPDMPS_FALLBACK", "false")
+    monkeypatch.setattr(geo, "PHOTON_GEOCODER", geo.PhotonGeocoder("http://photon"))
+    response = Mock()
+    response.json.return_value = {"features": [{"geometry": {"coordinates": [lon, lat]},
+                                                "properties": props}]}
+    with (patch.object(geo, "require_provider"), patch.object(geo, "record_provider_success"),
+          patch.object(geo.requests, "get", return_value=response) as get):
+        result = geo.resolve_lot_geo(address=address, region_name=region_name,
+                                     region_code=region_code, bulk=True)
+        assert bool(result and result.lat is not None and result.lon is not None) == accepted
+        if accepted:
+            assert (result.lat, result.lon, result.source) == (lat, lon, "photon")
+        assert get.call_args_list[0].args[0].endswith("/api")
