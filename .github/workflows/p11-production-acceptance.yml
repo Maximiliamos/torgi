@@ -116,6 +116,7 @@ jobs:
           from bankrotai.core import get_settings
           from bankrotai.db import SessionLocal, ProcessedLot, LotGeoSnapshot
           from bankrotai.services.quality import map_delivery_reconciliation_report
+          from bankrotai.services.map_dataset_version import MAP_DATASET_REVISION, dataset_matches_current_pipeline
 
           settings = get_settings()
           session = SessionLocal()
@@ -125,6 +126,13 @@ jobs:
                   "reason": "DB ↔ MapDataset reconciliation failed",
                   "report": report,
               }
+              dataset = report.get("dataset") or {}
+              assert dataset_matches_current_pipeline(
+                  dataset.get("version") or "",
+                  object_store_enabled=settings.map_object_store_enabled,
+                  object_store_layout=settings.map_object_store_layout,
+              ), {"reason": "Current map pipeline revision does not match installed code",
+                  "required_revision": MAP_DATASET_REVISION, "current_version": dataset.get("version")}
               manifest = report.get("manifest") or {}
               if settings.map_object_store_enabled:
                   assert manifest.get("checked") is True and manifest.get("ok") is True, manifest
