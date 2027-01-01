@@ -70,6 +70,8 @@ def enrich(lot, session, timeout):
                     lot.raw_data["start_check"] = "attachment_too_large"
                     return lot
         lot.raw_data["start_check"] = "attachment_unreadable"
+        if LOT_PDF.fullmatch(url) and not buf.startswith(b"%PDF"):
+            return lot
         if not buf.startswith((b"PK", b"%PDF", b"\xd0\xcf\x11\xe0")):
             return lot
         text, _ = read_attachment(bytes(buf))
