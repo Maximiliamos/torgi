@@ -8,29 +8,57 @@ def whole_locality_match(expected: str, observed: str) -> bool:
     return bool(expected and re.search(r'(?<!\w)' + re.escape(expected) + r'(?!\w)', observed))
 
 
+_CORPUS_LABEL = r"корпус|корп\.?|[кk]\.?"
+_BUILDING_LABEL = r"строение|стр\.?|[сc]\.?"
+_NUMBER_SIGN = r"(?:№\s*)?"
+_HOUSE_BASE = r"[0-9]{1,5}(?:(?:\s*[-–‑]\s*)?[а-яёa-z])?(?:\s*[/\-]\s*[0-9]{1,5}[а-яa-z]?)?"
+_HOUSE_SUBUNIT = rf"(?:\s*,?\s*(?:{_CORPUS_LABEL}|{_BUILDING_LABEL})\s*{_NUMBER_SIGN}[0-9]{{1,4}}[а-яa-z]?)*"
+_HOUSE_TOKEN = _HOUSE_BASE + _HOUSE_SUBUNIT
+
+
 def normalize_house(value: str) -> str:
     table = str.maketrans('авсехкмнорт', 'abcexkmhopt')
-    value=re.sub(r'(?:корпус|корп\.?|к\.)\s*', 'к', value.casefold())
-    value=re.sub(r'(?:строение|стр\.?|с\.)\s*', 'с', value)
+    value = re.sub(rf'(?:{_CORPUS_LABEL})\s*{_NUMBER_SIGN}(?=\d)', 'к', value.casefold())
+    value = re.sub(rf'(?:{_BUILDING_LABEL})\s*{_NUMBER_SIGN}(?=\d)', 'с', value)
     value = re.sub(r'(?<=\d)\s*[-–‑]\s*(?=[а-яёa-z]$)', '', value)
     return re.sub(r'[\s,;]+', '', value).translate(table)
 
 
-def property_number(address: str | None) -> str:
+def _property_locator(address: str | None) -> tuple[str, str] | None:
     value = address or ''
     # A separated uppercase suffix at a field boundary belongs to the house.
     value = re.sub(r'(?<=\d)\s+([А-ЯЁA-Z])(?=\s*(?:[,;]|$))', r'\1', value)
-    number = r'[0-9]{1,5}(?:(?:\s*[-–‑]\s*)?[а-яёa-z])?(?:\s*[/\-]\s*[0-9]{1,5}[а-яa-z]?)?'
-    unit = r'(?:\s*,?\s*(?:корпус|корп\.?|[кk]\.?|строение|стр\.?|[сc]\.?)\s*[0-9]{1,4}[а-яa-z]?)*'
-    token = number+unit
     # A number following д. is a house, while д. followed by a name is a village.
-    explicit = re.search(r'(?<!\w)(?:д\.?|дом|вл\.?|владение|уч\.?|участок|з/у)\s*(?:№\s*)?('
-                         + token + r')(?![\w:])', value, re.IGNORECASE)
+    explicit = re.search(r'(?<!\w)(д\.?|дом|вл\.?|владение|уч\.?|участок|з/у)\s*(?:№\s*)?('
+                         + _HOUSE_TOKEN + r')(?![\w:])', value, re.IGNORECASE)
     if explicit:
-        return normalize_house(explicit.group(1))
+        return explicit.group(1).casefold().strip('.'), explicit.group(2)
     # Standalone comma fields cover "улица ..., 12" and garage/plot numbers.
-    bare = re.search(r'(?:^|[,;])\s*(' + token + r')\s*(?=[,;]|$)', value, re.IGNORECASE)
-    return normalize_house(bare.group(1)) if bare else ''
+    bare = re.search(r'(?:^|[,;])\s*(' + _HOUSE_TOKEN + r')\s*(?=[,;]|$)', value, re.IGNORECASE)
+    return ('', bare.group(1)) if bare else None
+
+
+def property_number(address: str | None) -> str:
+    locator = _property_locator(address)
+    return normalize_house(locator[1]) if locator else ''
+
+
+def expanded_house_locator(address: str, identity: str) -> str | None:
+    """Render explicit compound house identifiers for textual provider lookup.
+
+    Preserve the strict normalized building identity. Never reinterpret a plot,
+    holding, unlabeled quantity, unknown suffix, or apartment as a house.
+    """
+    locator = _property_locator(address)
+    if not locator or locator[0] not in {'д', 'дом'} or normalize_house(locator[1]) != identity:
+        return None
+    value = locator[1].casefold()
+    result, corpora = re.subn(rf"\s*,?\s*(?<![а-яёa-z])(?:{_CORPUS_LABEL})\s*{_NUMBER_SIGN}(?=\d)", " корпус ", value)
+    result, buildings = re.subn(rf"\s*,?\s*(?<![а-яёa-z])(?:{_BUILDING_LABEL})\s*{_NUMBER_SIGN}(?=\d)", " строение ", result)
+    if not corpora and not buildings:
+        return None
+    result = " ".join(result.split())
+    return result if normalize_house(result) == identity else None
 
 
 def property_street(address: str | None) -> tuple[str,str] | None:
