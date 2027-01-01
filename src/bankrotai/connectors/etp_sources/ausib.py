@@ -306,30 +306,35 @@ class AusibConnector(HtmlEtpConnector):
 
     async def search(self, filters, cursor=None):
         procedures = await super().search(filters, cursor)
-        from bankrotai.services.ingestion_quarantine import quarantine_sample
+        from bankrotai.services.ingestion_quarantine import MAX_QUARANTINED_RECORDS_PER_PAGE, quarantine_sample
 
         items = []
         rejected: list[dict[str, str | None]] = []
+        reasons: dict[str, int] = {}
         missing = "ausib.ru: numbered lot tables are absent"
         for procedure in procedures.items:
             trade = procedure.external_id.removeprefix("ausib.ru:")
             try:
                 items.extend(await self._trade(trade))
             except SourceSchemaError as exc:
-                # Only one identified malformed procedure may be isolated.
-                # Never turn missing schedule rows into an inferred offer.
+                # Only independently bound schedule gaps can recur on one page.
                 schedule_error = re.fullmatch(
                     r"ausib\.ru: exact public-offer schedule is absent or ambiguous; "
                     rf"exact_lot=ausib\.ru:{re.escape(trade)}:\d+; loader_page=\d+; evidence_sha256=[a-f0-9]{{64}}",
                     str(exc),
                 )
-                if rejected or (not schedule_error and str(exc) not in {missing, "ausib.ru: inverted application interval"}):
+                if not schedule_error and (rejected or str(exc) not in {missing, "ausib.ru: inverted application interval"}):
                     raise
-                missing = str(exc)
-                rejected.append(quarantine_sample(procedure, reason=missing))
+                if len(rejected) >= MAX_QUARANTINED_RECORDS_PER_PAGE or any(
+                    sample["external_id"] == procedure.external_id for sample in rejected
+                ):
+                    raise
+                reason = str(exc)
+                reasons[reason] = reasons.get(reason, 0) + 1
+                rejected.append(quarantine_sample(procedure, reason=reason))
         if rejected and not items:
-            raise SourceSchemaError(missing)
-        quarantine = ({"quarantined_records": 1, "quarantine_reasons": {missing: 1},
+            raise SourceSchemaError(next(iter(reasons)))
+        quarantine = ({"quarantined_records": len(rejected), "quarantine_reasons": reasons,
                        "quarantine_samples": rejected} if rejected else {})
         return ConnectorPage(items=items, next_cursor=procedures.next_cursor,
             metadata={**procedures.metadata, **quarantine, "items_on_page": len(items),

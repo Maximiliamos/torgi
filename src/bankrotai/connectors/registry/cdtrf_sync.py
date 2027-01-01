@@ -51,8 +51,11 @@ def _verified_detail_with_retry(trade_id: str, lot_id: str, session: requests.Se
             if limiter is not None:
                 limiter.acquire(f"https://torgi.cdtrf.ru/trades/{trade_id}")
             return fetch_verified_cdtrf_lot(trade_id, lot_id, session=session)
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-            if attempt == 2:
+        except (requests.exceptions.SSLError, requests.exceptions.ProxyError):
+            raise
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError) as exc:
+            if attempt == 2 or exc.response is not None:
                 raise
         except CdtrfCanaryError as exc:
             if not re.fullmatch(r"CDTRF HTTP (?:502|503|504)", str(exc)) or attempt == 2:
@@ -395,7 +398,9 @@ class CdtrfSourceCrawler:
                 return None, code
             except requests.RequestException as exc:
                 raise CdtrfCatalogueScanError(
-                    "CDTRF detail network failure; no source reconciliation"
+                    f"CDTRF detail network failure; page={page_no}; lot={hit['trade_lot_id']}; "
+                    f"error={type(exc).__name__}; http={getattr(exc.response, 'status_code', None)}; "
+                    "no source reconciliation"
                 ) from exc
             except ValueError as exc:
                 raise CdtrfCatalogueScanError(

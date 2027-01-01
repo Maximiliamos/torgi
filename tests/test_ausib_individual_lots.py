@@ -236,3 +236,33 @@ def test_failed_public_offer_schedule_identifies_exact_number_without_leaking_co
     assert f"evidence_sha256={evidence}" in message
     assert "PRIVATE FIXTURE TEXT" not in message
     assert f"exact_lot=ausib.ru:{TRADE}:1" not in message
+
+
+@pytest.mark.parametrize("failures", [2, 4])
+def test_separate_proven_schedule_gaps_respect_page_budget(monkeypatch, failures):
+    from types import SimpleNamespace
+    from bankrotai.connectors.base import ConnectorPage
+    from bankrotai.connectors.etp_sources.common import HtmlEtpConnector
+
+    async def search(self, filters, cursor):
+        items = [SimpleNamespace(external_id=f"ausib.ru:{104700001+i}") for i in range(failures+1)]
+        return ConnectorPage(items=items, next_cursor="22", metadata={})
+
+    class Connector(AusibConnector):
+        async def _trade(self, trade):
+            if trade == TRADE:
+                return [trade]
+            raise SourceSchemaError(
+                f"ausib.ru: exact public-offer schedule is absent or ambiguous; exact_lot=ausib.ru:{trade}:1; "
+                "loader_page=1; evidence_sha256=" + "a" * 64)
+
+    monkeypatch.setattr(HtmlEtpConnector, "search", search)
+    connector = Connector.__new__(Connector)
+    if failures > 3:
+        with pytest.raises(SourceSchemaError):
+            asyncio.run(connector.search({}))
+        return
+    page = asyncio.run(connector.search({}))
+    assert page.items == [TRADE] and page.next_cursor == "22"
+    assert page.metadata["quarantined_records"] == len(page.metadata["quarantine_reasons"]) == 2
+    assert len(page.metadata["quarantine_samples"]) == 2
