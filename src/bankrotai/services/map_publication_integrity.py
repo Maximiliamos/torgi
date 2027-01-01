@@ -23,6 +23,8 @@ MAX_WEB_MERCATOR_LAT = 85.05112878
 
 def exact_map_input_fingerprint(session: Session, *, revision: str, layout: str,
                                 object_store_enabled: bool) -> str:
+    from bankrotai.services.map_lifecycle import stale_publication_condition
+
     digest = hashlib.sha256()
     digest.update(json.dumps(
         [revision, layout, bool(object_store_enabled)],
@@ -32,6 +34,7 @@ def exact_map_input_fingerprint(session: Session, *, revision: str, layout: str,
         select(
             ProcessedLot.id,
             *map_property_evidence_columns(),
+            stale_publication_condition().is_(True).label("review_hold"),
             ProcessedLot.current_price,
             ProcessedLot.start_price,
             ProcessedLot.region_code,

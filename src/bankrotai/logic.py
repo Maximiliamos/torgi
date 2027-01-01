@@ -31,6 +31,7 @@ from bankrotai.db import (
 )
 from bankrotai.geo import enrich_lot_geo
 from bankrotai.services.map_payload import ENDED_STATUSES
+from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.core import get_region_query_values, utc_now # Assuming utc_now exists or I should use datetime.now(timezone.utc)
 from bankrotai.services.dedupe_scan import iter_primary_processed_lots
 
@@ -942,7 +943,7 @@ def build_lots_response(
     region_values = get_region_query_values(city_slug)
     query = select(ProcessedLot).where(
         ProcessedLot.region_slug.in_(region_values),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
         or_(
             ProcessedLot.auction_status.is_(None),
             func.lower(ProcessedLot.auction_status).notin_(ENDED_STATUSES),
@@ -1110,7 +1111,7 @@ def build_stats_response(session: Session, city_slug: str) -> dict:
     region_values = get_region_query_values(city_slug)
     base = select(ProcessedLot).where(
         ProcessedLot.region_slug.in_(region_values),
-        ProcessedLot.is_archived.is_(False),
+        active_map_condition(),
     )
     total = session.scalar(select(func.count()).select_from(base.subquery())) 
     active = session.scalar(select(func.count()).select_from(base.where(ProcessedLot.auction_status == "active").subquery())) 
@@ -1118,7 +1119,7 @@ def build_stats_response(session: Session, city_slug: str) -> dict:
 
     avg_discount = session.scalar(select(func.avg(ProcessedLot.discount_percent)) 
                                   .where(ProcessedLot.region_slug.in_(region_values)) 
-                                  .where(ProcessedLot.is_archived.is_(False))
+                                  .where(active_map_condition())
                                   .where(ProcessedLot.discount_percent.isnot(None))) 
 
     return { 
