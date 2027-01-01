@@ -1166,7 +1166,30 @@ def _failure_payload(value: Any) -> dict[str, Any]:
     }
 
 
+def _final_rad_compound_rejection(value: Any) -> bool:
+    """A proven final save rejection, not an earlier provider outage."""
+    from bankrotai.services.rad_compound_asset_guard import RAD_COMPOUND_POINT_MISMATCH
+
+    if (
+        not isinstance(value, CadastralObjectResult)
+        or value.lat is None or value.lon is None
+        or value.error != "validation:" + RAD_COMPOUND_POINT_MISMATCH
+    ):
+        return False
+    attempts = value.attempts or []
+    final = attempts[-1] if attempts else None
+    return (
+        isinstance(final, dict)
+        and final.get("source") == "source_input_identity"
+        and final.get("valid") is False
+        and final.get("reason") == RAD_COMPOUND_POINT_MISMATCH
+        and not final.get("operational")
+    )
+
+
 def _classify_geo_failure(value: Any) -> str:
+    if _final_rad_compound_rejection(value):
+        return "validation"
     payload = _failure_payload(value)
     attempts = [item for item in payload.get("attempts", []) if isinstance(item, dict)]
     reasons = [str(item.get("reason") or "") for item in attempts]
@@ -1821,7 +1844,9 @@ def recover_nspd_failures_with_ik12(
                 region_code=lot.region_code,
             )
             if not valid_now or not apply_lot_geo_result(session, lot, candidate):
-                reasons[str(reason_now)] += 1
+                failure_reason = (_geocoding_failure_reason(candidate)
+                                  if valid_now and _final_rad_compound_rejection(candidate) else reason_now)
+                reasons[str(failure_reason)] += 1
                 result["failed"] += 1
                 result["processed"] += 1
                 session.rollback()

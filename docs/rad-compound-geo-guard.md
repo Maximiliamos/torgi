@@ -19,14 +19,14 @@ projection title/description, matching stored cadastral fields and region,
 explicit complex subject prefix, and at least two distinct independently
 labelled building clauses. It uses the established native clause parser.
 Neighbor/encumbrance/share roles, explicit exclusions even after the KN, ambiguous multi-number clauses and repeats
-cannot prove several primary buildings. No category or number-count-only
+cannot prove several primary buildings. A detached explicit singular exclusion after a semicolon or newline excludes the immediately preceding uniquely identified object only; ambiguous detached scope cannot prove a compound publication. No category or number-count-only
 heuristic is used. A mismatching or unavailable native detail does not establish
 this particular proof.
 
 The guard rejects only automatic singular coordinate persistence, before a
 new GEO snapshot. It keeps native cadastral fields, history, source data,
 previous current points and manual review unchanged. It marks the attempted
-result as a validation mismatch and requests the normal GEO check. No queue,
+result as a validation mismatch and requests the normal GEO check. A successful fallback rejected by this exact final guard is a semantic validation failure even if an earlier provider was unavailable; genuine terminal network failures remain operational. The IK12 recovery report records the actual guard reason, not the earlier preliminary validation success. No queue,
 provider, source scraping, map publication or migration setting is changed.
 
 It does not recover coordinates. A real composite publication requires separate

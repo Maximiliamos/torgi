@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from bankrotai.extractors import extract_cadastral_numbers
 from bankrotai.regions import normalize_region_code
 from bankrotai.services.cadastral_bundle_audit import extract_mentions
 from bankrotai.services.geo_bundle_review import numbers
@@ -29,7 +30,37 @@ _EXPLICIT_NOT_OFFERED = re.compile(
     r"|привед[её]н\w*\s+справочно|в\s+справочных\s+целях)\b",
     re.I,
 )
-_REASON = "rad_compound_publication_point_mismatch"
+RAD_COMPOUND_POINT_MISMATCH = "rad_compound_publication_point_mismatch"
+_DETACHED_SINGULAR = re.compile(
+    r"^\s*(?:[-–—]\s*)?(?:(?:не\s+входит\s+в\s+состав|исключ[её]н[ао]?\s+из\s+состава)"
+    r"(?:\s+(?:лота|комплекса|имущественного\s+комплекса|продаваемого\s+имущества))?"
+    r"|не\s+является\s+предметом\s+(?:торг\w*|продаж\w*|лота|аукцион\w*)"
+    r"|не\s+(?:подлежит\s+продаж\w*|прода[её]тся|переда[её]тся)"
+    r"|привед[её]н[ао]?\s+справочно)[.!?]?\s*$",
+    re.I,
+)
+
+
+def _detached_exclusions(description: str) -> set[str] | None:
+    """Associate only an unambiguous singular exclusion with its past clause.
+
+    A semicolon/newline can separate an object's KN from its explicit
+    exclusion. If the detached scope cannot be tied to one immediate prior
+    KN, there is insufficient proof to call the publication a building bundle.
+    """
+    excluded: set[str] = set()
+    previous: list[str] = []
+    for match in re.finditer(r"[^;\r\n]+", description):
+        fragment = match.group().strip()
+        if not fragment:
+            continue
+        current = extract_cadastral_numbers(fragment)
+        if not current and _EXPLICIT_NOT_OFFERED.search(fragment):
+            if not _DETACHED_SINGULAR.search(fragment) or len(previous) != 1:
+                return None
+            excluded.add(previous[0])
+        previous = current
+    return excluded
 
 
 def explicit_complex_buildings(title: str | None, description: str | None) -> frozenset[str]:
@@ -45,13 +76,16 @@ def explicit_complex_buildings(title: str | None, description: str | None) -> fr
         or not _COMPLEX.search(title) or not _COMPLEX.search(description)
     ):
         return frozenset()
+    detached = _detached_exclusions(description)
+    if detached is None:
+        return frozenset()
     groups: dict[str, list] = {}
     for mention in extract_mentions(description):
         if mention.cadastral_number:
             groups.setdefault(mention.cadastral_number, []).append(mention)
     return frozenset(
         number for number, mentions in groups.items()
-        if all(
+        if number not in detached and all(
             mention.role == "asset" and mention.kind == "building" and not mention.reason
             and _PRIMARY_OBJECT_LABEL.search(mention.fragment)
             and not _EXPLICIT_NOT_OFFERED.search(mention.fragment)
@@ -112,4 +146,4 @@ def verified_rad_compound_geo_reason(lot: Any, source: Any, result: Any) -> str 
         or numbers(getattr(lot, "cadastral_numbers", None)) != numbers(raw.get("cadastral_numbers"))
     ):
         return None
-    return _REASON
+    return RAD_COMPOUND_POINT_MISMATCH

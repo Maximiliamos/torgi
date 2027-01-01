@@ -1,11 +1,12 @@
 """Synthetic exact native RAD cards; no real source text or provider request."""
 from datetime import datetime
+import json
 
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
-from bankrotai.db import Base, CanonicalLot, LotGeoSnapshot, ProcessedLot, SourceLot
+from bankrotai.db import Base, CanonicalLot, GeoFailure, LotGeoSnapshot, ProcessedLot, SourceLot, utc_now
 from bankrotai.geo import CadastralObjectResult, apply_lot_geo_result
 from bankrotai.services.geo_save_guard import final_geo_result_allowed
 from bankrotai.services.rad_compound_asset_guard import (
@@ -129,3 +130,89 @@ def test_manual_review_and_existing_history_are_not_destroyed(session):
     assert verified_rad_compound_geo_reason(p, source, point("manual")) is None
     assert apply_lot_geo_result(session, p, point("manual"))
     assert session.scalar(select(func.count()).select_from(LotGeoSnapshot)) == 1
+
+@pytest.mark.parametrize("separator", ["; ", "\n"])
+def test_detached_explicit_exclusion_does_not_prove_second_building(session, separator):
+    description = COMPOUND + separator + "не входит в состав лота"
+    p, source = card(session, description)
+    assert explicit_complex_buildings(p.title, p.description) == frozenset({A})
+    assert verified_rad_compound_geo_reason(p, source, point()) is None
+    assert apply_lot_geo_result(session, p, point())
+
+
+def test_detached_singular_exclusion_preserves_two_other_proven_buildings(session):
+    third = "76:23:010101:1004"
+    description = COMPOUND + "; не входит в состав лота; Здание, кадастровый номер " + third
+    p, source = card(session, description)
+    assert explicit_complex_buildings(p.title, p.description) == frozenset({A, third})
+    assert verified_rad_compound_geo_reason(p, source, point()) == "rad_compound_publication_point_mismatch"
+    assert not apply_lot_geo_result(session, p, point())
+
+
+@pytest.mark.parametrize("detached", ["не входят в состав лота", "не входит в состав лота и другое имущество"])
+def test_ambiguous_detached_exclusion_cannot_prove_bundle(session, detached):
+    description = COMPOUND + "; " + detached
+    p, source = card(session, description)
+    assert not explicit_complex_buildings(p.title, p.description)
+    assert verified_rad_compound_geo_reason(p, source, point()) is None
+
+
+def test_successful_fallback_then_final_native_rejection_is_not_network_wait(session):
+    from bankrotai.services.geo_backfill import _save_geo_item
+
+    p, _ = card(session)
+    value = point("photon")
+    value.attempts = [
+        {"source": "nspd", "valid": False, "reason": "connection_error", "operational": True},
+        {"source": "photon", "valid": True, "reason": "validated"},
+    ]
+    saved, reason = _save_geo_item(session, p, value)
+    session.flush()
+    assert not saved and reason == "source_input_identity:rad_compound_publication_point_mismatch"
+    failure = session.scalar(select(GeoFailure).where(GeoFailure.lot_id == p.id))
+    assert failure is not None and failure.status != "network_wait"
+    assert failure.attempt_count == 1
+    assert json.loads(failure.error_message)["classification"] == "validation"
+    assert p.current_geo_lat is None
+    assert session.scalar(select(func.count()).select_from(LotGeoSnapshot)) == 0
+
+
+def test_real_final_network_failure_is_not_masked_by_earlier_native_rejection():
+    from bankrotai.services.geo_backfill import _classify_geo_failure
+
+    value = point("photon")
+    value.attempts = [{"source": "nspd", "valid": False, "reason": "connection_error", "operational": True}]
+    assert _classify_geo_failure(value) == "operational"
+    value.error = "validation:rad_compound_publication_point_mismatch"
+    value.attempts = [
+        {"source": "source_input_identity", "valid": False,
+         "reason": "rad_compound_publication_point_mismatch"},
+        {"source": "nspd", "valid": False, "reason": "connection_error", "operational": True},
+    ]
+    assert _classify_geo_failure(value) == "operational"
+
+
+def test_ik12_reports_actual_final_native_rejection_not_validated(session, monkeypatch):
+    from bankrotai.services import geo_backfill
+
+    p, _ = card(session)
+    lot_id = p.id
+    session.add(GeoFailure(
+        lot_id=lot_id, status="queued", attempt_count=6,
+        error_message=json.dumps({"error": "No validated coordinates", "attempts": [
+            {"source": "nspd_cadastral", "valid": False, "reason": "no_coordinates"}]}),
+        last_failed_at=utc_now(), next_retry_at=utc_now(),
+    ))
+    session.commit()
+    engine = session.get_bind()
+    candidate = point("ik12_cadastral")
+    candidate.query = candidate.cadastral_number = LAND
+    monkeypatch.setattr(geo_backfill.IK12_GEOCODER, "search_by_cadastral_number", lambda _kn: candidate)
+    result = geo_backfill.recover_nspd_failures_with_ik12(lambda: Session(engine), limit=1)
+    assert result["processed"] == result["failed"] == 1
+    assert result["recovered"] == 0
+    assert result["failure_reasons"] == {"source_input_identity:rad_compound_publication_point_mismatch": 1}
+    session.expire_all()
+    existing = session.scalar(select(GeoFailure).where(GeoFailure.lot_id == lot_id))
+    assert existing is not None and existing.attempt_count == 6 and existing.status == "queued"
+    assert session.get(ProcessedLot, lot_id).current_geo_lat is None
