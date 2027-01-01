@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from bankrotai.db import Base, CanonicalLot, GeoFailure, LotGeoSnapshot, MapTile, ProcessedLot, SourceLot
+from bankrotai.db import Base, CanonicalLot, GeoFailure, LotGeoSnapshot, MapDataset, MapTile, ProcessedLot, SourceLot
 from bankrotai.geo import CadastralObjectResult
 from bankrotai.services.geo_backfill import GeoWorkItem, _save_geo_item, _work_key, geocoding_progress
 from bankrotai.services.geo_save_guard import save_geo_item_isolated
@@ -29,7 +29,7 @@ def make_factory():
     return sessionmaker(engine, expire_on_commit=False)
 
 
-def seed(session, case):
+def seed(session, case, *, commit=True):
     ident, region, name, locality, street, native_street, house, native_house, city, state, typ, osm_id, lat, lon = case
     address = f"{name}, {locality}, {street}, д. {house}"
     subject = "Недвижимое имущество (однокомнатная квартира)" if ident == "7323359" else "Квартира"
@@ -52,7 +52,10 @@ def seed(session, case):
     )
     failure = GeoFailure(lot_id=lot.id, status="queued", error_message="await exact building evidence")
     session.add_all([source, failure])
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     # OSM building class value is synthetic; the two public native identities
     # and locators were observed, but the retained sanitized response omitted the value.
     feature = {"properties": {"countrycode": "RU", "osm_key": "building", "osm_value": "residential",
@@ -61,7 +64,7 @@ def seed(session, case):
                "geometry": {"type": "Point", "coordinates": [lon, lat]}}
     result = CadastralObjectResult(query=address, source="photon", confidence="high",
         address=f"{city}, {native_street}, {native_house}, {state}", lat=lat, lon=lon,
-        info={"photon_native_feature": feature})
+        info={"photon_native_feature": feature, "photon_building_unique": True})
     return lot, source, result
 
 
@@ -112,6 +115,7 @@ def test_exact_two_house_points_are_explicitly_building_only(case):
 @pytest.mark.parametrize("bad", [
     "missing_source", "wrong_identity", "mixed", "title_kn", "field_kn", "property_address",
     "missing_feature", "wrong_house", "wrong_region", "wrong_type", "wrong_coords", "old_point", "medical",
+    "not_house", "ancillary", "substring_locality", "geometry", "boundary", "terminal", "mixed_units", "official_rent",
 ])
 def test_no_building_save_on_invalid_current_proof(bad):
     factory = make_factory()
@@ -143,6 +147,23 @@ def test_no_building_save_on_invalid_current_proof(bad):
             f["properties"]["state"] = "Краснодарский край"
         elif bad == "wrong_type":
             f["properties"]["osm_key"] = "amenity"
+        elif bad == "not_house":
+            f["properties"]["type"] = "street"
+        elif bad == "ancillary":
+            f["properties"]["osm_value"] = "garage"
+        elif bad == "substring_locality":
+            f["properties"]["city"] += " район"
+        elif bad == "geometry":
+            result.geometry_json = {"type": "Polygon", "coordinates": []}
+        elif bad == "boundary":
+            result.has_boundary = True
+        elif bad == "terminal":
+            source.source_status = "closed"
+        elif bad == "mixed_units":
+            lot.title += ", нежилое помещение"
+            source.title = lot.title
+        elif bad == "official_rent":
+            source.raw_data = {**source.raw_data, "raw": {"typeTransaction": {"code": "RENT"}}}
         elif bad == "wrong_coords":
             f["geometry"]["coordinates"][0] += 0.1
         elif bad == "old_point":
@@ -195,7 +216,7 @@ def test_local_photon_wrapper_carries_native_proof_without_external_fallback(mon
     with factory() as session:
         lot, _source, result = seed(session, CASES[1])
         feature = result.info["photon_native_feature"]
-        monkeypatch.setattr(PHOTON_GEOCODER, "geocode", lambda address: photon_result(feature, 10, "20к1"))
+        monkeypatch.setattr(PHOTON_GEOCODER, "geocode", lambda address: photon_result(feature, 10, "20к1", native_building_unique=True))
         monkeypatch.setattr(NOMINATIM_GEOCODER, "geocode", lambda _: pytest.fail("external fallback"))
         native = CADASTRAL_GEOCODER.search_by_address(lot.address, allow_nominatim=False)
         assert native.source == "photon"
@@ -231,3 +252,107 @@ def test_stale_building_snapshot_not_shown_by_detail():
         session.flush()
         detail = build_map_lot_detail(session, lot.id)
         assert "geo_precision" not in detail and detail["lat"] is None
+
+
+@pytest.mark.parametrize("tamper", ["deleted", "wrong_source", "wrong_input_hash", "wrong_snapshot_method",
+                                   "wrong_native_point", "malformed_native_point", "source_title", "terminal_source", "later_invalid_snapshot"])
+def test_invalid_building_projection_excluded_from_api_fingerprint_and_coverage(tamper):
+    factory = make_factory()
+    with factory() as session:
+        lot, owner, result = seed(session, CASES[0])
+        assert _save_geo_item(session, lot, result)[0]
+        session.commit()
+        id_ = lot.id
+        before = map_source_fingerprint(session) if tamper in {"deleted", "wrong_input_hash"} else None
+        snap = session.scalar(select(LotGeoSnapshot))
+        assert snap is not None
+        if tamper == "deleted":
+            session.delete(snap)
+        elif tamper == "wrong_source":
+            snap.metadata_json = {**snap.metadata_json, "source_identity": {
+                "source_system": lot.source_system, "external_id": "other publication"}}
+        elif tamper == "wrong_input_hash":
+            lot.geo_input_hash = "0" * 64
+        elif tamper == "wrong_snapshot_method":
+            snap.geo_method = "cadastral"
+        elif tamper == "wrong_native_point":
+            data = deepcopy(snap.metadata_json)
+            data["info"]["photon_native_feature"]["geometry"]["coordinates"][0] += 0.01
+            snap.metadata_json = data
+        elif tamper == "malformed_native_point":
+            data = deepcopy(snap.metadata_json)
+            data["info"]["photon_native_feature"]["geometry"]["coordinates"][0] = "invalid"
+            snap.metadata_json = data
+        elif tamper == "source_title":
+            owner.title += " изменилось описание объекта"
+        elif tamper == "terminal_source":
+            owner.source_status = "closed"
+        elif tamper == "later_invalid_snapshot":
+            session.add(LotGeoSnapshot(lot_id=lot.id, geo_source="photon", geo_method="address",
+                geo_confidence="building", observed_at=snap.observed_at, centroid_lat=snap.centroid_lat,
+                centroid_lon=snap.centroid_lon, metadata_json={}))
+        session.commit()
+        detail = build_map_lot_detail(session, id_)
+        assert "geo_precision" not in detail and detail["lat"] is None
+        from bankrotai.services.geo_building_projection import public_geo_projection_condition
+        assert session.scalar(select(ProcessedLot.id).where(
+            ProcessedLot.id == id_, public_geo_projection_condition())) is None
+        if before is not None:
+            viewport = build_map_lots_response(session, city_slug=None, west=result.lon - 0.1, east=result.lon + 0.1,
+                south=result.lat - 0.1, north=result.lat + 0.1, limit=10, defer_statistics=True)
+            assert viewport["returned"] == 0
+            progress = geocoding_progress(session)
+            assert progress["all_sales_building_only"] == 0
+            assert progress["all_sales_with_coordinates"] == 0
+            assert progress["eligible_now"] == 0
+            assert progress["all_sales_building_unverified"] == 1
+            assert map_source_fingerprint(session) != before
+
+
+def test_invalid_building_proof_cannot_replace_working_published_dataset():
+    factory = make_factory()
+    with factory() as session:
+        lot, _owner, result = seed(session, CASES[0])
+        assert _save_geo_item(session, lot, result)[0]
+        session.commit()
+    built = build_map_dataset(factory)
+    assert built["promotion_status"] == "published"
+    with factory() as session:
+        snap = session.scalar(select(LotGeoSnapshot))
+        session.delete(snap)
+        session.commit()
+    rejected = build_map_dataset(factory)
+    assert rejected["promotion_status"] == "rejected" and rejected["point_count"] == 0
+    with factory() as session:
+        current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)))
+        assert current.id == built["current_dataset_id"]
+
+
+def test_stock_photon_ambiguity_never_supplies_building_native_proof(monkeypatch):
+    from unittest.mock import Mock
+    from bankrotai import geo
+    factory = make_factory()
+    with factory() as session:
+        lot, _source, result = seed(session, CASES[0])
+        one = result.info["photon_native_feature"]
+        two = deepcopy(one)
+        two["properties"]["osm_id"] += 1
+        two["geometry"]["coordinates"][0] += 0.0001
+        response = Mock()
+        response.json.return_value = {"features": [one, two]}
+        monkeypatch.setattr(geo, "require_provider", lambda *args, **kwargs: None)
+        monkeypatch.setattr(geo, "record_provider_success", lambda *args, **kwargs: None)
+        monkeypatch.setattr(geo.requests, "get", Mock(return_value=response))
+        geocoder = geo.PhotonGeocoder("http://photon.test")
+        legacy = geocoder.geocode(lot.address)
+        assert legacy is not None
+        assert "photon_native_feature" not in legacy
+        # Existing non-unit semantics remain intact; building precision cannot
+        # be certified/saved from a tie, not even with high confidence.
+        monkeypatch.setattr(geo.PHOTON_GEOCODER, "geocode", lambda _: legacy)
+        candidate = geo.CADASTRAL_GEOCODER.search_by_address(lot.address, allow_nominatim=False)
+        assert _save_geo_item(session, lot, candidate)[0] is False
+        assert session.scalar(select(LotGeoSnapshot)) is None
+        response.json.return_value = {"features": [one, deepcopy(one)]}
+        unique = geocoder.geocode(lot.address)
+        assert unique is not None and unique["photon_native_feature"] == one

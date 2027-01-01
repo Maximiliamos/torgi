@@ -44,3 +44,22 @@ writes or live source requests occurred in this patch.
 No generic parking locator is inferred: an indoor parking property needs
 explicit source-specific building-role proof; outdoor parking or parcel
 identity is out of scope.
+
+Independent review hardening: the local Photon wrapper certifies a building
+feature only when the returned exact house feature has a unique native OSM
+identity and coordinate pair among scored replies. A different exact feature,
+nested locality mismatch, POI/street/ancillary structure, mixed property,
+boundary result, terminal source status or nested rental transaction cannot
+certify an apartment's building point. This is a local Photon building
+acceptance path, not a universal change to legacy non-Photon geocoding.
+
+The shared map projection SQL verifies the latest matching snapshot, current
+coordinates/observation time, current stock input hash, exact retained source
+identity and current source/asset fields before displaying, fingerprinting or
+counting a building-only point. Invalid/stale proof has a separate unverified
+coverage counter; no coordinates are silently recovered/saved and no futile
+automatic retry is introduced for a physically populated but invalid marker.
+The existing published map remains current if coverage preflight blocks a
+new generation. Direct/legacy/coincident marker click previews preserve each
+individual publication's explicit precision; it is not inherited by another
+publication.

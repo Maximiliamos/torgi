@@ -201,7 +201,7 @@ def nominatim_address_matches(
     return True
 
 
-def photon_result(feature, score, expected_house):
+def photon_result(feature, score, expected_house, *, native_building_unique=False):
     coordinates = (feature.get("geometry") or {}).get("coordinates") or []
     if len(coordinates) < 2:
         return None
@@ -227,7 +227,7 @@ def photon_result(feature, score, expected_house):
     from bankrotai.services.geo_building_precision import photon_native_feature
 
     return {
-        **({"photon_native_feature": photon_native_feature(feature)} if expected_house and props.get("osm_key") == "building" else {}),
+        **({"photon_native_feature": photon_native_feature(feature), "photon_building_unique": True} if native_building_unique and expected_house and props.get("osm_key") == "building" else {}),
         "centroid_lat": float(coordinates[1]),
         "centroid_lon": float(coordinates[0]),
         "geo_confidence": ("high" if score >= 3 else "medium") if expected_house else "low",

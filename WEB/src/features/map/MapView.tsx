@@ -325,6 +325,7 @@ function OperationProgressCard({
         <progress max={100} value={geoPercent ?? 0} />
         <span>{geoFound} из {geoTotal} с координатами · без координат {geoRemaining}</span>
         {!!value.geocoding.all_sales_building_only && <small>Из них только дом: {value.geocoding.all_sales_building_only}</small>}
+        {!!value.geocoding.all_sales_building_unverified && <small>Точки дома требуют перепроверки: {value.geocoding.all_sales_building_unverified}</small>}
         <small>
           Доступно сейчас: {eligibleNow} · ждут обычного retry: {waitingForRetry} · P7 очередь: {p7Held}
         </small>

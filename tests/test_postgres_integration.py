@@ -611,3 +611,22 @@ def test_geo_network_release_uses_exact_failure_generation_on_postgres(engine, m
             for row in session.scalars(select(GeoFailure).where(GeoFailure.lot_id.in_([unchanged, updated])))
         }
         assert observed == {unchanged: now, updated: next_retry}
+
+
+def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
+    from test_geo_building_precision import CASES, seed
+    from bankrotai.services.geo_backfill import _save_geo_item
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
+
+    with Session(engine) as session:
+        lot, _source, result = seed(session, CASES[0], commit=False)
+        assert _save_geo_item(session, lot, result) == (True, "photon_building")
+        session.flush()
+        query = select(ProcessedLot.id).where(ProcessedLot.id == lot.id, public_geo_projection_condition())
+        assert session.scalar(query) == lot.id
+        snapshot = session.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot.id))
+        snapshot.metadata_json = {**snapshot.metadata_json, "source_identity": {
+            "source_system": lot.source_system, "external_id": "unrelated-publication"}}
+        session.flush()
+        assert session.scalar(query) is None
+        session.rollback()

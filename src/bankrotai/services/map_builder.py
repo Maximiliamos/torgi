@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from bankrotai.core import get_settings
 from bankrotai.region_sanity import coordinate_region_sanity_rejection_reason
 from bankrotai.regions import normalize_region_code as normalize_canonical_region_code
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.db import BackgroundTaskState, LotSyncRun, MapDataset, MapTile, ProcessedLot, SourceLot
 from bankrotai.services.map_payload import (
     ENDED_STATUSES,
@@ -681,7 +682,7 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                     ProcessedLot.duplicate_of_id.is_(None),
                     active_map_condition(),
                     ProcessedLot.current_geo_lat.between(-MAX_WEB_MERCATOR_LAT, MAX_WEB_MERCATOR_LAT),
-                    ProcessedLot.current_geo_lon.between(-180.0, 180.0),
+                    ProcessedLot.current_geo_lon.between(-180.0, 180.0), public_geo_projection_condition(),
                 ).execution_options(yield_per=500)
             ))
         points: list[dict] = []

@@ -15,6 +15,7 @@ from bankrotai.services.linked_timing import evidence
 from bankrotai.services.roseltorg_dates import confirmed_day
 from bankrotai.services.source_auction_facts import auction_timing_kind, business_datetime_iso, source_auction_date, source_price_checked_at, trusted_preview_raw, unverified_auction_fields
 from bankrotai.services.map_geo_projection import current_map_geo
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.stale_status_review import status_review_indicator
 from bankrotai.services.duplicate_projection_policy import sale_projection_key, valid_duplicate_target
 from bankrotai.services.map_sale_evidence import sale_evidence
@@ -252,7 +253,7 @@ def build_map_lot_statistics(
             select(func.count(ProcessedLot.id)).where(
                 *filters,
                 ProcessedLot.current_geo_lat.is_not(None),
-                ProcessedLot.current_geo_lon.is_not(None),
+                ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
             )
         )
         or 0
@@ -331,7 +332,7 @@ def build_map_lots_response(
         .where(
             *map_filters,
             ProcessedLot.current_geo_lat.is_not(None),
-            ProcessedLot.current_geo_lon.is_not(None),
+            ProcessedLot.current_geo_lon.is_not(None), public_geo_projection_condition(),
         )
         .order_by(ProcessedLot.last_update.desc())
         .limit(limit + 1)
