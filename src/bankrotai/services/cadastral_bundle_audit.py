@@ -149,7 +149,10 @@ def _saved_feature(receipt: dict | None, number: str, now: datetime) -> tuple[st
             return "ambiguous", None, "exact_feature_missing_or_multiple"
         if now - checked > timedelta(hours=24):
             return "stale", matches[0], "receipt_older_than_24h"
-        return "usable", matches[0], "exact_feature_observed"
+        # The validated response may specify one CRS at its envelope level.
+        feature = {**matches[0], "_bundle_crs_declarations": [
+            obj["crs"] for obj in (payload, nested) if isinstance(obj, dict) and "crs" in obj]}
+        return "usable", feature, "exact_feature_observed"
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return "ambiguous", None, "receipt_invalid"
 
@@ -245,7 +248,11 @@ def _candidate(mentions: list[Mention], receipts: dict[str, dict], now: datetime
             return done("ambiguous", "provider_address_mismatch")
     if first.area_m2 is not None and meta["area_m2"] is not None and abs(first.area_m2 - meta["area_m2"]) > max(1, first.area_m2 * 0.05):
         return done("ambiguous", "provider_area_differs_review")
-    point, reason = _point(feature, cad_region, first.kind)
+    if first.kind == "land":
+        from bankrotai.services.geo_exact_parcel_boundary import exact_parcel_point
+        point, reason = exact_parcel_point(feature, number, region=cad_region)
+    else:
+        point, reason = _point(feature, cad_region, first.kind)
     if point is None:
         return done("evidence_missing", reason)
     row.update(precision="OBJECT", point=point, geometry_cadastral_number=number)
