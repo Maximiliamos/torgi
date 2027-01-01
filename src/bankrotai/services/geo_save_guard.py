@@ -15,6 +15,14 @@ def final_geo_result_allowed(lot, result):
     if (result is None or result.lat is None or result.lon is None
             or getattr(result, "source", None) == "manual"):
         return True
+    from bankrotai.services.exact_asset_subject import unsafe_asset_geo_reason
+
+    if reason := unsafe_asset_geo_reason(lot, result):
+        lot.needs_geo_check = True
+        result.attempts = list(result.attempts or []) + [
+            {"source": result.source, "valid": False, "reason": reason}]
+        result.error = "validation:" + reason
+        return False
     if result.source == "yandex":
         from bankrotai.services.yandex_geocoder import BUILDING_CATEGORIES, policy
         if (policy() is None or lot.category not in BUILDING_CATEGORIES

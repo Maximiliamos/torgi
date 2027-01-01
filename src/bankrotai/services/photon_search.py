@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from bankrotai.region_sanity import REGION_SANITY_ENVELOPES
+from bankrotai.services.geo_feature_precision import expanded_house_locator
 
 _UNSAFE = re.compile(
     r"@|https?://|предварительн\w* запис|телефон|организатор|"
@@ -32,7 +33,12 @@ def queries(address, variants, city, street, house, region):
         # slash or retained hyphen, including letter/digit combinations
         # (HTTP 400; the equivalent free-text API responds normally).
         # Preserve all characters for free-text search and exact validation.
-        if "/" not in number and "-" not in number:
+        readable = expanded_house_locator(address, house)
+        if readable:
+            # Photon may index a compound house behind a full-word spelling
+            # while its compressed token fails in structured search.
+            yield "api", dict(base, q=f"{city}, {name} {kind}, {readable}", layer="house")
+        elif "/" not in number and "-" not in number:
             yield "structured", dict(base, city=city, street=f"{name} {kind}", housenumber=number)
         else:
             yield "api", dict(base, q=f"{city}, {kind} {name}, дом {number}", layer="house")
