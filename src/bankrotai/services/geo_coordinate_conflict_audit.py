@@ -69,7 +69,7 @@ def _inspect(row, cutoff):
     elif row.get("crs") != "EPSG:4326":
         reasons.append("crs_unproven")
         point = None
-    elif expected and coordinate_region_sanity_rejection_reason(*point, expected) == "region_bounds_mismatch":
+    elif expected and coordinate_region_sanity_rejection_reason(point[0], point[1], expected) == "region_bounds_mismatch":
         reasons.append("point_outside_region_envelope")
     if (type(row.get("snapshot_id")) is not int or row["snapshot_id"] < 1
             or row.get("current_snapshot_bound") is not True
