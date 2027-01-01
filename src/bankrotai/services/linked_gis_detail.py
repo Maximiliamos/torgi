@@ -20,13 +20,16 @@ log = logging.getLogger(__name__)
 def publication(lot, now):
     raw = lot.raw_data or {}
     payload = raw.get("raw")
-    if (lot.source_system != GIS or raw.get("source") != "torgi_gov_detail_json"
-            or not isinstance(payload, dict)
-            or torgi_gov_root_status(payload) not in {"PUBLISHED", "APPLICATIONS_SUBMISSION"}):
+    if lot.source_system != GIS or raw.get("source") != "torgi_gov_detail_json" or not isinstance(payload, dict):
+        return None
+    status = torgi_gov_root_status(payload)
+    accepting = status in {"PUBLISHED", "APPLICATIONS_SUBMISSION", "APPLICATIONS_ACCEPTANCE"}
+    if not accepting and status not in {"FAILED", "SUCCEED", "COMPLETED", "DETERMINING_WINNER", "BIDDING"}:
         return None
     return SimpleNamespace(
         source_system=GIS, external_id=lot.external_id, lot_url=lot.lot_url,
-        is_active=True, is_archived=False, auction_type=lot.auction_type,
+        is_active=accepting, is_archived=False, auction_type=lot.auction_type,
+        schedule_status=None if accepting else status, cadastral_number=getattr(lot, "cadastral_number", None),
         start_price=getattr(lot, "start_price", None),
         application_start_at=lot.application_start_at, application_deadline=lot.application_deadline,
         auction_at=lot.auction_at, raw_data={**raw, "ingestion_observed_at": now.isoformat()},

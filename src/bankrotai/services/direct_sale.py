@@ -62,7 +62,7 @@ def direct_sale(row, raw, original, refreshed):
                    for v in values if v != "коммерческие торги")
 
 
-def parse_method(html, url):
+def parse_method(html, url, *, schedule=None):
     """Read Nuxt scalar arguments without executing the publication script."""
     match = _URL.fullmatch(url)
     if not match:
@@ -99,10 +99,66 @@ def parse_method(html, url):
     try:
         method = scalar(fields[1])
         if scalar(fields[0]) == match[1] and isinstance(method, str):
+            if schedule is not None and normalized(method) == "торги":
+                # Mask strings first. Only the top-level item description is evidence.
+                level = 0
+                descriptions = []
+                for token in re.finditer(r"[{}\[\]]|,description:(@[0-9]+|[a-zA-Z]+)(?=[,}])", body):
+                    if token[1]:
+                        if level == 0:
+                            descriptions.append(scalar(token[1]))
+                    else:
+                        level += 1 if token[0] in "[{" else -1
+                        if level < 0:
+                            break
+                if len(descriptions) == 1 and isinstance(descriptions[0], str):
+                    schedule.update(description_dates(descriptions[0]))
             return method[:100]
     except (ValueError, IndexError):
         pass
     return None
+
+
+def description_dates(description):
+    labels = {
+        "application_start_at": r"дата(?: и время)? начала приема заявок",
+        "application_deadline": r"дата(?: и время)? окончания приема заявок",
+        "auction_at": r"начало подачи предложений о цене имущества",
+    }
+    found = {}
+    for line in BeautifulSoup(description, "html.parser").stripped_strings:
+        for part in line.splitlines():
+            text = " ".join(part.casefold().replace("ё", "е").split())
+            for key, label in labels.items():
+                if not re.match(label, text):
+                    continue
+                prefix = r"(?:по )?" if key == "application_deadline" else r"(?:с )?"
+                stamp = re.fullmatch(label + r"\s*:?\s*" + prefix + r"(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}) "
+                                     r"(?:по мск|\(по мск\)|\(московское время мск\))\s*[.;]?", text)
+                if not stamp or key in found:
+                    return {}
+                try:
+                    found[key] = datetime.strptime(stamp[1], "%d.%m.%Y %H:%M")
+                except ValueError:
+                    return {}
+    timeline = [found[k] for k in labels if k in found]
+    if any(a >= b for a, b in zip(timeline, timeline[1:])):
+        return {}
+    return {k: v.isoformat() for k, v in found.items()}
+
+
+def verified_vtb_clock(row, field):
+    raw = row.raw_data or {}
+    checked = last_check(row, raw)
+    if not checked or datetime.now(timezone.utc) - checked > timedelta(days=3):
+        return None
+    record = raw[KEY]
+    if normalized(record.get("method")) != "торги" or any(
+        getattr(row, k, None) for k in ("application_start_at", "application_deadline", "auction_at")
+    ):
+        return None
+    clocks = record.get("schedule")
+    return clocks.get(field) if isinstance(clocks, dict) else None
 
 
 def fetch_method(url):
@@ -112,4 +168,6 @@ def fetch_method(url):
         response.raise_for_status()
         if response.status_code != 200:
             raise requests.RequestException("Unexpected VTB response")
-        return parse_method(response.content, url)
+        schedule: dict[str, str] = {}
+        method = parse_method(response.content, url, schedule=schedule)
+        return method, schedule

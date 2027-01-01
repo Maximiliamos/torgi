@@ -71,6 +71,25 @@ def test_roseltorg_offer_window_requires_matching_price_form_and_end():
     assert not evidence(row) and not linked_observation(row, official, NOW)
 
 
+def test_exact_gis_competition_on_aggregator_requires_same_application_window():
+    row = card()
+    row.raw_data.update(gis_torgi_url=URL, trade_form=None)
+    key = "24000004800000000048_1"
+    payload = {"id": key, "biddForm": {"code": "EK", "name": "Электронный конкурс"},
+               "biddStartTime": "2026-11-25T16:00:00Z", "biddEndTime": "2026-12-27T15:59:00Z"}
+    row.application_start_at = datetime(2026, 11, 25, 19)
+    row.application_deadline = datetime(2026, 12, 27, 18, 59)
+    official = SimpleNamespace(source_system="torgi.gov.ru", external_id="torgi_gov:" + key, lot_url=URL,
+        is_archived=False, application_start_at=row.application_start_at, application_deadline=row.application_deadline,
+        auction_at=None, auction_type="Электронный конкурс", raw_data={"raw": payload})
+    assert save(row, target(row), official, NOW)
+    assert auction_timing_kind(row) == "competition"
+    assert not source_auction_date(row, "auction_at")
+    row.application_deadline += timedelta(minutes=1)
+    assert not evidence(row)
+    assert not linked_observation(row, official, NOW)
+
+
 def trade():
     return dict(verified_detail=True, trade_id="401390", trade_type="Открытый аукцион",
         application_start="10.12.2026 09:00", application_end="15.01.2027 09:00", result_time="18.01.2027 10:00")

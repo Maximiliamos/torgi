@@ -56,6 +56,29 @@ def test_no_guess_from_bank_or_prose():
         assert needs_date_refresh(card(data))
 
 
+def test_vtb_clock_read_only_from_current_lot_description():
+    from bankrotai.services.source_auction_facts import source_auction_date
+    desc = ("Дата начала приема заявок: с 11.11.2026 12:00 по МСК;<br/>"
+            "Дата и время окончания приема заявок: 16.12.2026 12:00 по МСК ;<br/>"
+            "Начало подачи предложений о цене имущества 17.12.2026 12:00 по МСК;")
+    html = ('<script>window.__NUXT__=(function(a,b){return {layout:"default",data:[{item:{rowId:b,'
+            'description:"' + desc + '",saleMethod:a,images:[{description:"other"}]}}],error:null}}("Торги","' + ID + '"));</script>')
+    clocks = {}
+    assert direct_sale.parse_method(html, URL, schedule=clocks) == "Торги"
+    assert len(clocks) == 3
+    row = card({"etp_url": URL, direct_sale.KEY: dict(url=URL, source="torgi-russia.ru",
+               external_id="torgi-russia:123", method="Торги", checked=NOW.isoformat(), schedule=clocks)})
+    assert source_auction_date(row, "auction_at") == datetime(2026, 12, 17, 12)
+    row.external_id = "another"
+    assert not source_auction_date(row, "auction_at")
+    assert not direct_sale.description_dates(desc.replace("17.12", "10.12"))
+    assert not direct_sale.description_dates(desc.replace("по МСК", ""))
+    assert not direct_sale.description_dates(desc + "<br/>" + desc)
+    assert direct_sale.description_dates(desc.replace("по МСК", "(Московское время МСК)")
+                                         .replace(": 16.12", ": по 16.12")) == clocks
+    assert not direct_sale.parse_method(html.replace(ID, "wrong"), URL, schedule={})
+
+
 def test_exact_vtb_item():
     html = ('<script>window.__NUXT__=(function(a,b){return {layout:"default",data:[{item:{rowId:b,'
             'saleMethod:a,status:"ok"}}],error:null}}("моя цена","' + ID + '"));</script>')
@@ -78,7 +101,7 @@ def test_worker_reads_verified_method_and_rechecks(monkeypatch):
         row.raw_data = {"etp_url": URL}
         db.commit()
         entries = linked_refresh.pending([row], NOW)["vtb"]
-    monkeypatch.setattr(direct_sale, "fetch_method", lambda url: "моя цена")
+    monkeypatch.setattr(direct_sale, "fetch_method", lambda url: ("моя цена", {}))
     worker = SimpleNamespace(session_factory=factory, deadline=time.monotonic()+80, limit_per_source=2,
                              _raise_if_stalled=lambda run: None, _await_with_lease_heartbeat=lambda run, task: task)
     assert asyncio.run(linked_refresh.refresh_methods(worker, "run", entries, lambda db, src: None)) == 1
