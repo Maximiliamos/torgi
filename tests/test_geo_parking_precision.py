@@ -156,3 +156,20 @@ def test_direct_map_statistics_list_limit_and_detail_match_tile_eligibility():
         assert detail["lat"] is detail["lon"] is detail["geometry"] is None
         assert detail["geo_precision_reason"] == REASON and detail["confidence"] == "unknown"
         assert invalid.current_geo_lat == 57.62
+
+
+@pytest.mark.parametrize("title", ["МАШИНОМЕСТО", "Продажа парковочного места", "ПАРКОВОЧНОЕ МеСтО"])
+def test_reporting_title_prefilter_preserves_parking_decision(title):
+    from bankrotai.services.geo_precision_reporting import geocoding_statistics
+
+    with sessions()() as session:
+        row, _ = fixture(session, title=title)
+        row.current_geo_lat, row.current_geo_lon = 57.62, 39.89
+        row.current_geo_source, row.current_geo_confidence = "photon", "high"
+        row.needs_geo_check = False
+        session.commit()
+        evidence = session.execute(select(*map_property_evidence_columns()).select_from(
+            ProcessedLot).outerjoin(SourceLot, map_source_join_condition())).one()._mapping
+        assert geocoding_statistics(session)["precision_unverified"] == int(
+            parking_map_point_rejection(evidence) == REASON
+        )

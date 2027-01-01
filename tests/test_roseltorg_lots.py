@@ -168,3 +168,33 @@ def test_verified_pause_is_not_a_closure(monkeypatch):
     assert fetch(monkeypatch, html).auction_status == "paused"
     with pytest.raises(SourceSchemaError):
         fetch(monkeypatch, html.replace("Приостановлена", "Прием заявок"))
+
+
+def test_exact_lot_document_only(monkeypatch):
+    from bankrotai.services import roseltorg_dates as dates
+    from bankrotai.connectors.etp_sources.roseltorg import parse_roseltorg
+    from contextlib import nullcontext
+
+    name = "Квартира.Лотовая документация.1234.pdf"
+    url = "https://178fz.roseltorg.ru/file/get/t/LotDocuments/id/12/name/" + name
+    link = f'<a href="{url}">{name}</a>'
+
+    def parse(links):
+        html = card().replace("<h1", f'<div class="lot__docs-list">{links}</div><h1')
+        return parse_roseltorg(connector_registry.create("roseltorg.ru").profile, html.encode(),
+                               "https://www.roseltorg.ru/procedure/SALE-12/1", "roseltorg.ru:SALE-12-1")
+
+    for bad in (link.replace("178fz.", "178fz.other."), link + link.replace("/12/", "/14/"),
+                link.replace("1234.pdf</a>", "5678.pdf</a>")):
+        row = dates.enrich(parse(bad), None, 2)
+        assert row.raw_data["start_check"] == "no_unique_supported_attachment"
+    row = parse(link)
+    assert row.raw_data["schedule_attachment"] == url
+    response = SimpleNamespace(status_code=503, iter_content=lambda size: [b"%PDF"])
+    session = SimpleNamespace(get=lambda *args, **kwargs: nullcontext(response))
+    assert dates.enrich(row, session, 2).raw_data["start_check"] == "attachment_unavailable"
+    response.status_code = 200
+    text = "Срок начала приема заявок – 11.12.2026; Срок окончания приема заявок – 25.01.2027 15:00 (МСК)"
+    monkeypatch.setattr(dates, "read_attachment", lambda data: (text, None))
+    assert dates.confirmed_day(dates.enrich(row, session, 2)) == "2026-12-11"
+    assert row.application_start_at is None
