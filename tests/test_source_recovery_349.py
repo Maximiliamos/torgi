@@ -73,3 +73,11 @@ def test_preflight_recovers_transient_dns_and_timeout_only(monkeypatch):
     assert check._probe_one("ausib.ru")["success"]
     probe.side_effect = [{"success": False, "classification": {"category": "http_429"}}]
     assert not check._probe_one("ausib.ru")["success"]
+    sleep = Mock()
+    monkeypatch.setattr(check.time, "sleep", sleep)
+    probe.side_effect = [{"success": False, "classification": {"category": "read_timeout"}}, {"success": True}]
+    assert check._probe_one("akosta.info")["success"]
+    sleep.assert_called_once_with(3.0)
+    for status in (403, 429, 503):
+        probe.side_effect = [{"success": False, "http_status": status, "classification": {"category": "read_timeout"}}]
+        assert not check._probe_one("akosta.info")["success"]

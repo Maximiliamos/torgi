@@ -32,12 +32,23 @@ def test_sberbank_block_is_not_a_json_parser_failure(monkeypatch):
         asyncio.run(connector.search({}))
 
 
-@pytest.mark.parametrize("title,goods", [("Самосвал", True), ("Самосвал и здание", False)])
+@pytest.mark.parametrize("title,goods", [
+    ("Самосвал", True), ("Самосвал и здание", False),
+    ("Стол лабораторный СЛ -180.80 .90.КРГ", True),
+    ("Шкаф зонт - вытяжной ШЗВ -СТЛ.90.КРГ", True),
+    ("Табурет лабораторный", True),
+    ("Стеллаж С 120.50.200.М.5", True),
+    ("Стеллаж С 120.50.200.М.5 и гараж", False),
+    ("Стол лабораторный СЛ -180.80 .90.КРГ с земельным участком", False),
+    ("Помещение лаборатории", False),
+    ("Стол лабораторный СЛ 77:02:0020008:2010", False),
+])
 def test_zero_price_roseltorg(title, goods):
+    category = "Грузовые автомобили" if title.startswith("Самосвал") else "Иное и годные остатки (кроме автомобильных)"
     profile = SOURCE_CONNECTOR_TYPES["roseltorg.ru"].profile
     body = f"""<div class="lot__content"><div data-feature-favorite-lots-procedure-number="SALE"
         data-feature-favorite-lots-lot-number="1"></div><h1 class="lot__title-text">{title}</h1>
-        <a class="lot__category">Покупка</a><a class="lot__category">Грузовые автомобили</a>
+        <a class="lot__category">Покупка</a><a class="lot__category">{category}</a>
         <div class="lot-sidebar__price"><div class="lot-price__title">Начальная цена</div>
         <div class="lot-sidebar__price-nums">0,00₽</div></div>
         <span class="lot-sidebar__status--acceptance">Прием заявок</span></div>"""

@@ -148,9 +148,14 @@ def _probe_one(source_id: str) -> dict[str, Any]:
     from bankrotai.services.source_resilience import probe_source_endpoint
 
     reachability = probe_source_endpoint(source_id, timeout_seconds=5.0)
-    if (source_id == "ausib.ru" and not reachability.get("success")
+    if (source_id in {"ausib.ru", "akosta.info"} and not reachability.get("success")
+            and reachability.get("http_status") is None
             and (reachability.get("classification") or {}).get("category") in {"read_timeout", "dns"}):
-        time.sleep(1)
+        if source_id == "akosta.info":
+            from bankrotai.connectors.etp_sources.akosta import GAP_SECONDS
+            time.sleep(GAP_SECONDS)
+        else:
+            time.sleep(1)
         reachability = probe_source_endpoint(source_id, timeout_seconds=10.0)
     if not bool(reachability.get("success")):
         return reachability
