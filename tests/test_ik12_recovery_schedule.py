@@ -225,3 +225,87 @@ def test_deferred_task_result_and_diagnostics_are_not_failed_attempt(env):
         assert report["deferred_reasons"] == {"circuit_open": 1}
         assert report["processed"] == report["failed"] == 0
         assert report["hit_rate_percent"] is None
+
+def test_final_lock_compiles_for_exact_postgresql_projection_and_failure_rows():
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    statement = recovery._locked_current(123)
+    pg = str(statement.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE OF processed_lots, geo_failures" in pg
+    assert "FOR UPDATE" not in str(statement.compile(dialect=sqlite.dialect()))
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
+@pytest.mark.parametrize("mutation", ["kn", "external", "point", "archived", "failure"])
+def test_current_change_during_provider_io_never_saves_stale_result(env, monkeypatch, mutation):
+    engine, state = env
+    lot_id = add_lot(engine)
+    def concurrent_update(number):
+        # A distinct transaction changes the source/point/status while this
+        # provider call is in flight; final fresh locked query must reject it.
+        with Session(engine) as s:
+            p = s.get(ProcessedLot, lot_id)
+            if mutation == "kn":
+                p.cadastral_number = "76:23:050309:999"
+            elif mutation == "external":
+                p.external_id = "different-native-identity"
+            elif mutation == "point":
+                p.current_geo_lat, p.current_geo_lon = 57.0, 39.0
+            elif mutation == "archived":
+                p.is_archived = True
+            else:
+                f = s.scalar(select(GeoFailure).where(GeoFailure.lot_id == lot_id))
+                f.status = "resolved"
+            s.commit()
+        state["calls"].append(number)
+        return CadastralObjectResult(query=number,cadastral_number=number,lat=57.6261,lon=39.8845,
+            source="ik12_cadastral",confidence="high")
+    monkeypatch.setattr(gb.IK12_GEOCODER, "search_by_cadastral_number", concurrent_update)
+    result = run(engine)
+    assert result["processed"] == result["failed"] == 1 and result["recovered"] == 0
+    assert result["failure_reasons"] == {"source_input_changed": 1}
+    with Session(engine) as s:
+        p = s.get(ProcessedLot, lot_id)
+        assert p.current_geo_lat == (57.0 if mutation == "point" else None)
+        assert s.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot_id)) is None
+
+
+def test_pause_between_reservation_and_provider_defers_without_attempt(env, monkeypatch):
+    engine, state = env
+    lot_id = add_lot(engine)
+    before = failure_state(engine, lot_id)
+    original_reserve = recovery._reserve
+    def reserve_and_pause(session, key, now):
+        result = original_reserve(session, key, now)
+        gb.set_geocoding_paused(session, True)
+        session.commit()
+        return result
+    monkeypatch.setattr(recovery, "_reserve", reserve_and_pause)
+    result = run(engine)
+    assert result["status"] == "deferred" and result["deferred_reason"] == "geocoding_paused"
+    assert result["processed"] == result["failed"] == 0 and state["calls"] == []
+    assert failure_state(engine, lot_id) == before
+    assert json.loads(ledger(engine))["records"] == {}
+
+
+def test_pause_during_io_never_saves_and_remains_truthfully_attempted(env, monkeypatch):
+    engine, state = env
+    lot_id = add_lot(engine)
+    before = failure_state(engine, lot_id)
+    def pause_during_request(number):
+        with Session(engine) as s:
+            gb.set_geocoding_paused(s, True)
+            s.commit()
+        state["calls"].append(number)
+        return CadastralObjectResult(query=number,cadastral_number=number,lat=57.6261,lon=39.8845,
+            source="ik12_cadastral",confidence="high")
+    monkeypatch.setattr(gb.IK12_GEOCODER, "search_by_cadastral_number", pause_during_request)
+    result = run(engine)
+    assert result["status"] == "deferred" and result["processed"] == result["failed"] == 1
+    assert result["failure_reasons"] == {"geocoding_paused_after_request":1}
+    assert result["recovered"] == 0 and len(state["calls"]) == 1
+    assert failure_state(engine, lot_id) == before
+    with Session(engine) as s:
+        assert s.get(ProcessedLot, lot_id).current_geo_lat is None
+        assert s.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot_id)) is None
+    assert next(iter(json.loads(ledger(engine))["records"].values()))["kind"] == "reserved"

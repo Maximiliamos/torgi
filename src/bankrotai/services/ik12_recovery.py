@@ -100,6 +100,15 @@ def _eligible():
     )
 
 
+def _locked_current(lot_id: int):
+    # The distributed GEO lock does not serialize ingestion. On PostgreSQL
+    # lock precisely the joined projection and normal failure row, after I/O,
+    # through the final validation and snapshot/ledger transaction.
+    return (_eligible().where(ProcessedLot.id == lot_id)
+            .with_for_update(of=(ProcessedLot, GeoFailure))
+            .execution_options(populate_existing=True))
+
+
 def _due(entry: dict[str, Any] | None, now: float, actual_success: float | None) -> bool:
     if entry is None or entry["retry"] <= now:
         return True
@@ -196,7 +205,7 @@ def recover_nspd_failures_with_ik12(session_factory: Any, *, limit: int = 5) -> 
             setting, ledger = _load(session)
             old_cursor = ledger["cursor"]
             selected, skipped, earliest_retry = _select(session, ledger, batch_limit, _clock(), provider_health("ik12").last_success_at)
-            if selected or skipped or ledger["cursor"] != old_cursor:
+            if ledger["cursor"] != old_cursor:
                 _store(session, setting, ledger)
         except (TypeError, ValueError, json.JSONDecodeError):
             return {**result, "status": "deferred", "deferred_reason": "recovery_ledger_invalid"}
@@ -209,6 +218,10 @@ def recover_nspd_failures_with_ik12(session_factory: Any, *, limit: int = 5) -> 
             result.update(status="deferred", deferred=result["deferred"] + len(selected) - index, deferred_reason="circuit_open", retry_at_epoch=deadline)
             break
         with session_factory() as session:
+            if gb.is_geocoding_paused(session):
+                result.update(status="deferred", deferred=result["deferred"] + len(selected) - index,
+                              deferred_reason="geocoding_paused")
+                break
             current = session.execute(_eligible().where(ProcessedLot.id == lot_id)).first()
             if current is None or _key(current[0]) != key or not gb._has_nspd_no_coordinate_attempt(current[1]):
                 result["deferred"] += 1
@@ -216,6 +229,14 @@ def recover_nspd_failures_with_ik12(session_factory: Any, *, limit: int = 5) -> 
             reserved, previous = _reserve(session, key, _clock())
             if not reserved:
                 result.update(status="deferred", deferred=result["deferred"] + len(selected) - index, deferred_reason="recovery_ledger_capacity")
+                break
+        # Reserve is committed before I/O. Recheck pause on a fresh transaction
+        # so a pause during reservation cannot turn into a provider request.
+        with session_factory() as session:
+            if gb.is_geocoding_paused(session):
+                _finish(session, key, "circuit", _clock(), previous=previous)
+                result.update(status="deferred", deferred=result["deferred"] + len(selected) - index,
+                              deferred_reason="geocoding_paused")
                 break
         kind = "semantic"
         retry_at = None
@@ -243,7 +264,16 @@ def recover_nspd_failures_with_ik12(session_factory: Any, *, limit: int = 5) -> 
         result["processed"] += 1
         if valid and candidate is not None:
             with session_factory() as session:
-                current = session.execute(_eligible().where(ProcessedLot.id == lot_id)).first()
+                current = session.execute(_locked_current(lot_id)).first()
+                if gb.is_geocoding_paused(session):
+                    # A real request completed, but a pause prohibits saving.
+                    # Retain the short reservation, never modify normal failure.
+                    session.rollback()
+                    reasons["geocoding_paused_after_request"] += 1
+                    result["failed"] += 1
+                    result.update(status="deferred", deferred=result["deferred"] + len(selected) - index - 1,
+                                  deferred_reason="geocoding_paused")
+                    break
                 if current is not None and _key(current[0]) == key and gb._has_nspd_no_coordinate_attempt(current[1]):
                     lot = current[0]
                     valid_now, reason = gb.validate_geocoding_result(candidate,

@@ -22,7 +22,7 @@ source changes use a new digest. The bounded scan iterates beyond the previous
 top-100 window, and does not replace existing points or ignore normal queued
 retry windows. The recovery state never changes ordinary failure counters,
 retry deadlines or provider settings. A validated success uses the existing
-save guard, snapshot and failure resolution. No source request is made by tests.
+save guard, snapshot and failure resolution. The final fresh PostgreSQL transaction locks the current projection and normal failure row, rechecks eligibility and exact source/input before saving, and rechecks pause after acquiring those locks. No database lock is held across provider I/O. No source request is made by tests.
 
 Task results and diagnostic aggregates distinguish deferred jobs and candidates
 from actual processed, failed and recovered counts. This changes scheduling and

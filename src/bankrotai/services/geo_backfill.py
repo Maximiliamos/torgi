@@ -809,7 +809,7 @@ def geocoding_diagnostic_report(session: Any) -> dict[str, Any]:
             ik12_deferred_batches += 1
             reason = value.get("deferred_reason")
             if reason in {"circuit_open", "recovery_cooldown", "recovery_ledger_invalid",
-                          "recovery_ledger_capacity", "provider_unavailable"}:
+                          "recovery_ledger_capacity", "provider_unavailable", "geocoding_paused"}:
                 ik12_deferred_reasons[reason] += 1
         for key, count in (value.get("failure_reasons") or {}).items():
             ik12_failure_reasons[str(key)] += int(count or 0)
