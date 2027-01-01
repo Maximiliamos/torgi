@@ -200,9 +200,10 @@ def parse_roseltorg(profile, content, url, external_id):
             or ("auction" in dates and dates["auction"] < dates["end"])):
         raise SourceSchemaError("Invalid Roseltorg timeline")
     rental = "Аренда" in sale
-    from bankrotai.services.roseltorg_dates import LINK
+    from bankrotai.services.roseltorg_dates import LINK, LOT_PDF
     docs = {a["href"] for a in scope.select(".lot__docs-list a[href]")
-            if LINK.fullmatch(a["href"]) and re.search(r"извещени|аукционная документация", _text(a), re.I)}
+            if (LINK.fullmatch(a["href"]) and re.search(r"извещени|аукционная документация", _text(a), re.I))
+            or (LOT_PDF.fullmatch(a["href"]) and a["href"].rsplit("/", 1)[1] == _text(a))}
     return NormalizedLot(
         source="roseltorg", source_system=profile.source_id, external_id=external_id,
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),

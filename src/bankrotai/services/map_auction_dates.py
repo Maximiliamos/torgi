@@ -642,7 +642,7 @@ def apply_dates(session, *, source_id: int, detail: NormalizedLot, fetched_at: d
     raw[RECEIPT] = {
         "version": VERSION, "checked_at_utc": fetched_at.isoformat(),
         "status": outcome, "outcome": outcome, "outcome_version": 1, "gap_checked": True,
-        **({"start_day_proof": detail_raw["start_day_proof"]} if detail_raw.get("start_day_proof") else {}),
+        **{k: detail_raw[k] for k in ("start_day_proof", "start_check") if detail_raw.get(k)},
         "sales_deferred": detail_raw.get("sales_deferred") is True,
         **({"auction_end_at": detail_raw["auction_end_at"]} if "auction_end_at" in detail_raw else {}),
         "positive_price_seen": any(v and v > 0 for v in (detail.start_price, detail.current_price)),
