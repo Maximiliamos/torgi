@@ -13,7 +13,7 @@ from bankrotai.services.lot_location_documents import MAX_BYTES, read_attachment
 LINK = re.compile(r"https://com\.roseltorg\.ru/file/get/t/LotDocuments/id/[0-9]+/name/[\w%.\[\]()+,-]+\.(?:docx?|pdf)", re.I)
 LOT_PDF = re.compile(
     r"https://178fz\.roseltorg\.ru/file/get/t/LotDocuments/id/[0-9]+/name/"
-    r"[\w. ()-]+\.Лотовая документация\.[0-9]+\.pdf", re.I,
+    r"[\w. ()-]+\.Лотовая[ _]документация\.[0-9]+(?:_-_)?\.pdf", re.I,
 )
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 DAY = r"(?:[«\"]?(\d{1,2})[»\"]?\s+([а-я]+)\s+(\d{4})(?:\s+года|\s+г\.)?|(\d{2}\.\d{2}\.\d{4}))"
