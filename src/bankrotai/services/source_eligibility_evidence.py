@@ -23,6 +23,9 @@ def exclusion_reason(lot):
     from bankrotai.services.real_estate_filter import has_disallowed_real_estate_terms
     if has_disallowed_real_estate_terms(lot.title, getattr(lot, "description", None)):
         return "share_or_heritage"
+    from bankrotai.services.exact_asset_subject import torgi_russia_medical_equipment
+    if torgi_russia_medical_equipment(lot):
+        return "explicit_torgi_russia_primary_medical_equipment"
     category = explicit_nonproperty_category(lot.title or "")
     if category:
         return "explicit_primary_" + category
