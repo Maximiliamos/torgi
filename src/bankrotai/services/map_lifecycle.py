@@ -3,9 +3,9 @@
 A duplicate publication describes a different sale. Its status must never
 close the primary sale, and a past application deadline alone is not closure.
 """
-from datetime import datetime, timezone
+from datetime import datetime
 
-from bankrotai.business_time import to_moscow_datetime
+from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from sqlalchemy import and_, func, or_, select
 
 from bankrotai.db import ProcessedLot, SourceLot
@@ -29,7 +29,9 @@ def terminal_status_condition(column):
 
 def stale_publication_condition(now=None):
     """Review only. Never infer a sale outcome or mutate source data."""
-    local = to_moscow_datetime(now if now is not None else datetime.now(timezone.utc))
+    local = to_moscow_datetime(now) if now is not None else datetime.now(MOSCOW).replace(tzinfo=None)
+    if local is None:
+        raise ValueError('Invalid review timestamp')
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     status = func.lower(func.trim(SourceLot.source_status))
     form = func.coalesce(SourceLot.auction_type, "")

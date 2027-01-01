@@ -13,7 +13,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
@@ -21,7 +21,7 @@ from uuid import UUID
 import requests
 from bs4 import BeautifulSoup
 
-from bankrotai.business_time import to_moscow_datetime
+from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.connectors.base import AuctionConnector, ConnectorHealth, ConnectorPage
 from bankrotai.domain import NormalizedLot
 from bankrotai.extractors import extract_area, extract_cadastral_numbers
@@ -346,7 +346,7 @@ class FedresursBiddingsConnector(AuctionConnector):
         if public_offer:
             raw["auction_at_applicable"] = False
             if (state in {"active", "scheduled"} and application_deadline
-                    and application_deadline <= to_moscow_datetime(datetime.now(timezone.utc))):
+                    and application_deadline <= datetime.now(MOSCOW).replace(tzinfo=None)):
                 raw["source_status_conflict"] = "public_offer_application_period_elapsed"
                 raw["reported_auction_status"] = state
                 state = "unknown"
