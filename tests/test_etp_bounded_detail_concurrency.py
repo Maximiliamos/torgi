@@ -317,7 +317,8 @@ def test_cdtrf_multi_lot_page_parallel_preserves_order(monkeypatch):
     assert result.metadata["safe_for_archival"] is False
 
 
-def test_mets_multi_lot_page_and_price_guard(monkeypatch):
+@pytest.mark.parametrize("failure", ["none", "temporary", "persistent", "tls"])
+def test_mets_multi_lot_page_and_price_guard(monkeypatch, failure):
     class Session:
         def get(self, *a, **kw):
             return SimpleNamespace(status_code=200, content=b"detail",
@@ -330,7 +331,18 @@ def test_mets_multi_lot_page_and_price_guard(monkeypatch):
         "total": 2, "next_page": None,
         "observations": [(i, "100", "Торги в стадии приема заявок", "flat") for i in ids],
     })
-    monkeypatch.setattr(mets_sync.MetsPublicPilot, "_get", lambda *a: "detail")
+    attempts = []
+
+    def get(self, url):
+        if url.endswith(ids[0]):
+            attempts.append(url)
+            if failure == "tls":
+                raise requests.exceptions.SSLError("TLS error")
+            if failure == "persistent" or (failure == "temporary" and len(attempts) == 1):
+                raise requests.ReadTimeout("stream interrupted")
+        return "detail"
+
+    monkeypatch.setattr(mets_sync.MetsPublicPilot, "_get", get)
     monkeypatch.setattr(mets_sync, "_property_ready", lambda lot: True)
     def parse(_html, url):
         return SimpleNamespace(
@@ -338,10 +350,18 @@ def test_mets_multi_lot_page_and_price_guard(monkeypatch):
             start_price=100, current_price=None, raw_data={},
         )
     monkeypatch.setattr(mets_sync, "parse_mets_lot", parse)
-    result = asyncio.run(mets_sync.MetsSourceCrawler(pilot).search(
+    search = mets_sync.MetsSourceCrawler(pilot).search(
         mets_sync.MetsSyncFilters(max_pages=1, detail_concurrency=2,
-                                  detail_requests_per_second=2)))
-    assert [lot.external_id for lot in result.items] == ids
+                                  detail_requests_per_second=2))
+    if failure == "tls":
+        with pytest.raises(mets_sync.MetsCatalogueScanError, match="network failure"):
+            asyncio.run(search)
+        assert len(attempts) == 1
+        return
+    result = asyncio.run(search)
+    assert [lot.external_id for lot in result.items] == (ids[1:] if failure == "persistent" else ids)
+    assert result.metadata["detail_replays"] == int(failure != "none")
+    assert result.metadata["quarantined_records"] == int(failure == "persistent")
     assert result.metadata["detail_attempts"] == 2
     assert result.metadata["reconcile_missing"] is False
     assert result.metadata["safe_for_archival"] is False
