@@ -100,7 +100,7 @@ def map_publication_blockers(session: Session, *, since: datetime | None = None)
     active_runs = int(session.scalar(
         select(func.count(LotSyncRun.id)).where(
             LotSyncRun.status.in_(("queued", "running")),
-            LotSyncRun.trigger_type.not_in(("scheduled_incr", "auction_dates", "scheduled_full", "manual_full")),
+            LotSyncRun.trigger_type.not_in(("scheduled_incr", "auction_dates", "scheduled_full", "manual_full", "scheduled_retry")),
         )
     ) or 0)
     if active_runs:
