@@ -179,3 +179,28 @@ def test_postdeploy_source_circuit_recovery_is_all_seven_and_fail_closed() -> No
         "nistp.ru",
     ):
         assert source in workflow
+
+
+def test_dump_integrity_checked_across_each_transfer_before_publication() -> None:
+    script = BACKUP.read_text(encoding="utf-8")
+    ordered = [
+        "$sourceHash = Get-ContainerDumpHash $databaseContainer",
+        'docker cp "${databaseContainer}:$temporaryDump"',
+        "$hostHash -ne $sourceHash",
+        'docker cp $backup "${verifyContainer}:/tmp/restore.dump"',
+        "$restoreHash = Get-ContainerDumpHash $verifyContainer",
+        "$restoreHash -ne $sourceHash",
+        "pg_restore --exit-on-error",
+        "$checksum -ne $sourceHash",
+        "source_dump_sha256 = $sourceHash",
+        "restore_dump_sha256 = $restoreHash",
+    ]
+    positions = [script.index(step) for step in ordered]
+    assert positions == sorted(positions)
+
+
+def test_backup_reuse_requires_matching_file_contents() -> None:
+    workflow = BACKUP_WORKFLOW.read_text(encoding="utf-8")
+    assert workflow.index("Get-FileHash -LiteralPath $path") < workflow.index("if ($intact)")
+    assert workflow.index("if ($intact)") < workflow.index("$due = $false")
+    assert ".Hash -eq $expected" in workflow
