@@ -695,3 +695,12 @@ def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
         session.flush()
         assert session.scalar(query) is None
         session.rollback()
+
+
+def test_postgres_combined_building_and_parking_precision_counts_once(engine):
+    from test_geo_precision_integration import assert_composed_precision
+
+    for confidence, parking in (("high", True), ("building", True), ("building", False)):
+        with Session(engine) as session:
+            assert_composed_precision(session, confidence, parking=parking)
+            session.rollback()

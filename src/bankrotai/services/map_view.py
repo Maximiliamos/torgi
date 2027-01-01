@@ -274,7 +274,7 @@ def build_map_lot_statistics(
         ProcessedLot.title, ProcessedLot.description, ProcessedLot.category, *parking_map_evidence_columns(),
     ).select_from(ProcessedLot).join(SourceLot, map_source_join_condition()).where(
         *filters, ProcessedLot.current_geo_lat.is_not(None), ProcessedLot.current_geo_lon.is_not(None),
-        parking_source_exact_condition(),
+        parking_source_exact_condition(), public_geo_projection_condition(),
     ).execution_options(yield_per=500))
     try:
         mapped_total -= sum(parking_map_point_rejection(row._mapping) is not None for row in candidate_rows)

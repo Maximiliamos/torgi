@@ -1178,7 +1178,8 @@ def _classify_geo_failure(value: Any) -> str:
         return "internal"
     if any(
         reason.endswith("_mismatch") or reason.startswith("building_")
-        or reason in {"low_confidence", "coordinates_out_of_range"}
+        or reason in {"low_confidence", "coordinates_out_of_range",
+                      "parking_exact_unit_unverified", "source_primary_subject_unverified"}
         for reason in reasons
     ):
         return "validation"

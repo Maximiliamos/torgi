@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from bankrotai.connectors.etp_sources.profiles import PROFILES
 from bankrotai.core import get_settings
 from bankrotai.db import GeoFailure, LotSyncRun, LotSyncSourceRun, ProcessedLot, SessionLocal, SourceLot, utc_now
+from bankrotai.services.geo_building_projection import public_geo_projection_condition
 from bankrotai.services.map_lifecycle import active_map_condition
 from bankrotai.services.map_property_eligibility import (
     map_property_eligible, map_property_evidence_columns, map_source_join_condition,
@@ -58,7 +59,7 @@ def count_sales(rows) -> dict[str, dict[str, int]]:
         counts["auction_missing"] += kind == "auction" and clock is None
         counts["unknown_no_clock"] += kind == "unknown" and clock is None
         counts["offer"] += kind == "public_offer"
-        if parking_map_point_rejection(row._mapping):
+        if row._mapping.get("public_geo_projection_available") is False or parking_map_point_rejection(row._mapping):
             counts["geo_missing"] += 1
             counts["geo_validation"] += 1
         elif row.current_geo_lat is None or row.current_geo_lon is None:
@@ -92,6 +93,7 @@ def scan(session: Session) -> dict[str, Any]:
         source.source_system, source.external_id, source.raw_data, *map_property_evidence_columns(),
         source.application_start_at, source.application_deadline, source.auction_at,
         lot.current_geo_lat, lot.current_geo_lon, lot.cadastral_number, lot.start_price,
+        public_geo_projection_condition(lot).label("public_geo_projection_available"),
         GeoFailure.status.label("geo_status"),
     ).select_from(source).join(lot, map_source_join_condition()).outerjoin(
         GeoFailure, (GeoFailure.lot_id == lot.id) & GeoFailure.resolved_at.is_(None)
@@ -106,7 +108,7 @@ def _store():
     config = get_settings()
     database = hashlib.sha256(config.database_url.encode()).hexdigest()[:20]
     return (Redis.from_url(config.redis_url, socket_timeout=1, socket_connect_timeout=1),
-            f"bankrotai:sales:v2:{database}")
+            f"bankrotai:sales:v3:{database}")
 
 
 def _cached_snapshot(client, key):
