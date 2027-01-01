@@ -19,6 +19,14 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path $resolvedDestination "bankrotai-$stamp.dump"
 $metadata = Join-Path $resolvedDestination "bankrotai-$stamp.json"
 
+function Get-ContainerDumpHash([string]$Container, [string]$DumpPath) {
+    $line = docker exec $Container sha256sum $DumpPath
+    if ($LASTEXITCODE -ne 0 -or "$line" -notmatch '^[0-9a-fA-F]{64} ') {
+        throw "Cannot verify SHA256 inside $Container"
+    }
+    return $line.Substring(0, 64).ToLowerInvariant()
+}
+
 if ((docker inspect --format '{{.State.Status}}' $databaseContainer) -ne 'running') {
     throw "$databaseContainer is not running"
 }
@@ -79,10 +87,13 @@ try {
     $containerDumpBytes = (docker exec $databaseContainer stat -c '%s' $temporaryDump).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect completed pg_dump size' }
     Write-Host "pg_dump completed in $backupDurationSeconds seconds; container dump bytes=$containerDumpBytes"
+    $sourceHash = Get-ContainerDumpHash $databaseContainer $temporaryDump
     docker cp "${databaseContainer}:$temporaryDump" $backup | Out-Null
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $backup) -or (Get-Item -LiteralPath $backup).Length -le 0) {
         throw 'pg_dump did not create a non-empty backup'
     }
+    $hostHash = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hostHash -ne $sourceHash) { throw 'Backup SHA256 mismatch during export to host' }
     docker exec $databaseContainer pg_restore --list $temporaryDump | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'pg_restore --list failed' }
 } finally {
@@ -96,6 +107,7 @@ if ($LASTEXITCODE -ne 0 -or -not $sourceSchemaAfter.Trim()) { throw 'Could not r
 if ($sourceSchema.Trim() -ne $sourceSchemaAfter.Trim()) { throw "Schema changed during backup: before=$sourceSchema after=$sourceSchemaAfter" }
 $sourceChangedDuringBackup = $sourceCounts.Trim() -ne $sourceCountsAfter.Trim()
 
+$restoreHash = $null
 $restoreStatus = 'not-requested'
 if ($VerifyRestore) {
     $existing = docker ps -a --filter "name=^/${verifyContainer}$" --format '{{.Names}}'
@@ -131,7 +143,10 @@ if ($VerifyRestore) {
             throw "Isolated restore database locale mismatch: source=$sourceEncoding|$sourceCollate|$sourceCtype target=$restoredEncoding|$restoredCollate|$restoredCtype"
         }
         docker cp $backup "${verifyContainer}:/tmp/restore.dump" | Out-Null
-        docker exec $verifyContainer pg_restore -U postgres -d bankrotai_restore --no-owner --no-privileges --jobs=4 /tmp/restore.dump
+        if ($LASTEXITCODE -ne 0) { throw 'Copy into restore container failed' }
+        $restoreHash = Get-ContainerDumpHash $verifyContainer '/tmp/restore.dump'
+        if ($restoreHash -ne $sourceHash) { throw 'Backup SHA256 mismatch during import into verifier' }
+        docker exec $verifyContainer pg_restore --exit-on-error -U postgres -d bankrotai_restore --no-owner --no-privileges --jobs=4 /tmp/restore.dump
         if ($LASTEXITCODE -ne 0) { throw 'Isolated pg_restore failed' }
         $restoredCounts = docker exec $verifyContainer psql -U postgres -d bankrotai_restore -Atc `
             $countSql
@@ -159,6 +174,7 @@ if ($VerifyRestore) {
 }
 
 $checksum = (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($checksum -ne $sourceHash) { throw 'Backup changed before metadata publication' }
 $details = [ordered]@{
     created_at = (Get-Date).ToUniversalTime().ToString('o')
     source_container = $databaseContainer
@@ -182,6 +198,8 @@ $details = [ordered]@{
     backup_file = $backup
     size_bytes = (Get-Item -LiteralPath $backup).Length
     sha256 = $checksum
+    source_dump_sha256 = $sourceHash
+    restore_dump_sha256 = $restoreHash
     restore_verification = $restoreStatus
 }
 $details | ConvertTo-Json | Set-Content -LiteralPath $metadata -Encoding utf8
