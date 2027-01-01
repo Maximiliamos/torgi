@@ -366,6 +366,42 @@ def test_unrelated_source_timestamp_does_not_invalidate_raw_building_proof():
             ProcessedLot.id == lot.id, public_geo_projection_condition())) == lot.id
 
 
+def test_stock_identical_ingestion_metadata_refresh_preserves_building_proof():
+    from datetime import datetime, timezone
+    from bankrotai.services.geo_building_projection import public_geo_projection_condition
+    from bankrotai.services.source_verification_metadata import ingestion_metadata
+
+    factory = make_factory()
+    with factory() as session:
+        lot, owner, result = seed(session, CASES[0])
+        original = dict(owner.raw_data)
+        owner.raw_data = ingestion_metadata(original, original,
+            run_id="12345678-1234-4234-8234-123456789abc", observed_at=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        session.commit()
+        assert _save_geo_item(session, lot, result)[0]
+        session.commit()
+        query = select(ProcessedLot.id).where(ProcessedLot.id == lot.id, public_geo_projection_condition())
+        assert session.scalar(query) == lot.id
+        owner.raw_data = ingestion_metadata(original, owner.raw_data,
+            run_id="12345678-1234-4234-8234-123456789def", observed_at=datetime(2027, 1, 2, 12, 31, 45, 123456, tzinfo=timezone.utc))
+        session.commit()
+        assert session.scalar(query) == lot.id
+        assert not lot.needs_geo_check
+        refreshed = dict(owner.raw_data)
+        for invalid in ({"ingestion_run_id": "Квартира; автомобиль"},
+                        {"ingestion_observed_at": {"lotDescription": "Квартира и 2 квартиры"}},
+                        {"ingestion_run_id": None}, {"ingestion_observed_at": 20270101},
+                        {"ingestion_observed_at": "2027-99-01T00:00:00+00:00"},
+                        {"raw": {"ingestion_observed_at": "2027-01-01T00:00:00+00:00"}},
+                        {"raw": {"ingestion_run_id": "Квартира; автомобиль"}}):
+            owner.raw_data = {**refreshed, **invalid}
+            session.commit()
+            assert session.scalar(query) is None
+        owner.raw_data = refreshed
+        session.commit()
+        assert session.scalar(query) == lot.id
+
+
 def test_invalid_building_proof_cannot_replace_working_published_dataset():
     factory = make_factory()
     with factory() as session:

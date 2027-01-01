@@ -614,6 +614,7 @@ def test_geo_network_release_uses_exact_failure_generation_on_postgres(engine, m
 
 
 def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
+    from datetime import timezone
     from test_geo_building_precision import CASES, seed
     from bankrotai.services.geo_backfill import _save_geo_item
     from bankrotai.services.geo_building_projection import public_geo_projection_condition
@@ -648,6 +649,23 @@ def test_postgres_building_projection_exact_json_proof_and_tamper(engine):
         # restores proof without a new snapshot or raw data duplication.
         _source.raw_data = dict(reversed(list(original_raw.items())))
         flag_modified(_source, "raw_data")
+        session.flush()
+        assert session.scalar(query) == lot.id
+        from bankrotai.services.source_verification_metadata import ingestion_metadata
+        refreshed = ingestion_metadata(original_raw, original_raw,
+            run_id="12345678-1234-4234-8234-123456789abc", observed_at=datetime(2027, 1, 2, 12, 31, 45, 123456, tzinfo=timezone.utc))
+        _source.raw_data = refreshed
+        session.flush()
+        assert session.scalar(query) == lot.id
+        for invalid in ({"ingestion_run_id": "Квартира; автомобиль"},
+                        {"ingestion_observed_at": {"lotDescription": "Квартира и 2 квартиры"}},
+                        {"ingestion_run_id": None}, {"ingestion_observed_at": 20270101},
+                        {"ingestion_observed_at": "2027-99-01T00:00:00+00:00"},
+                        {"raw": {"ingestion_run_id": "Квартира; автомобиль"}}):
+            _source.raw_data = {**refreshed, **invalid}
+            session.flush()
+            assert session.scalar(query) is None
+        _source.raw_data = refreshed
         session.flush()
         assert session.scalar(query) == lot.id
         snapshot = session.scalar(select(LotGeoSnapshot).where(LotGeoSnapshot.lot_id == lot.id))

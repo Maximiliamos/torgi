@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
 import sys
@@ -52,11 +51,8 @@ def _register_sqlite_unicode_functions(connection, _record) -> None:
             lambda value: value.casefold() if isinstance(value, str) else value,
             deterministic=True,
         )
-        connection.create_function(
-            "bankrotai_text_sha256", 1,
-            lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest() if isinstance(value, str) else None,
-            deterministic=True,
-        )
+        from bankrotai.services.geo_building_source_digest import sqlite_source_raw_digest
+        connection.create_function("bankrotai_building_raw_sha256", 1, sqlite_source_raw_digest, deterministic=True)
 
 
 # --- Models ---

@@ -6,6 +6,7 @@ from sqlalchemy.sql.functions import FunctionElement
 
 from bankrotai.db import LotGeoSnapshot, ProcessedLot, SourceLot
 from bankrotai.services.geo_building_precision import ANCILLARY_BUILDINGS, CADASTRAL_PATTERN, MAX_RAW_PROOF_TEXT
+from bankrotai.services.geo_building_source_digest import INGESTION_VOLATILE_PATTERNS
 
 
 class _JsonBooleanToken(FunctionElement):
@@ -39,13 +40,24 @@ class SourceRawProofDigest(FunctionElement):
 @compiles(SourceRawProofDigest, "sqlite")
 def _sqlite_raw_proof_digest(element, compiler, **kwargs):
     root = list(element.clauses)[0]
-    return "bankrotai_text_sha256(CAST(%s AS TEXT))" % compiler.process(root, **kwargs)
+    return "bankrotai_building_raw_sha256(CAST(%s AS TEXT))" % compiler.process(root, **kwargs)
 
 
 @compiles(SourceRawProofDigest, "postgresql")
 def _postgres_raw_proof_digest(element, compiler, **kwargs):
     root = list(element.clauses)[0]
-    return "encode(sha256(convert_to(CAST(CAST(%s AS JSONB) AS TEXT), 'UTF8')), 'hex')" % compiler.process(root, **kwargs)
+    obj = f"CAST({compiler.process(root, **kwargs)} AS JSONB)"
+    valid = [f"jsonb_typeof({obj}) = 'object'"]
+    filtered = obj
+    for key, pattern in INGESTION_VOLATILE_PATTERNS.items():
+        literal_key = compiler.render_literal_value(key, String())
+        literal_pattern = compiler.render_literal_value(f"^{pattern}$", String())
+        field = f"jsonb_extract_path({obj}, {literal_key})"
+        field_text = f"jsonb_extract_path_text({obj}, {literal_key})"
+        valid.append(f"({field} IS NULL OR (jsonb_typeof({field}) = 'string' AND {field_text} ~ {literal_pattern}))")
+        filtered += f" - {literal_key}"
+    return (f"CASE WHEN {' AND '.join(valid)} THEN "
+            f"encode(sha256(convert_to(CAST(({filtered}) AS TEXT), 'UTF8')), 'hex') ELSE NULL END")
 
 
 def _json_boolean(root, *keys):

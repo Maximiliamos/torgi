@@ -80,8 +80,11 @@ A SHA-256 of the exact locked source's retained JSON binds the complete inspecte
 source payload to the building receipt. Projection SQL recomputes the digest
 only for explicit building markers; no raw payload is copied into metadata.
 Any changed raw claim (including nested mixed property text) invalidates the
-marker until source evidence is revalidated. This is deliberately conservative:
-changed unrelated raw metadata also requires revalidation; unchanged SQL source
-metadata outside the raw payload does not affect this receipt. PostgreSQL hashes
+marker until source evidence is revalidated. Only the two stock top-level
+`ingestion_metadata()` fields are excluded: a UTC ISO-format observed timestamp
+and a canonical UUID4 run ID, after validating their exact string shape. A
+malformed value invalidates the receipt; nested keys of the same name, all
+native source content and other metadata remain bound. This preserves a valid
+point through ordinary identical source observations. PostgreSQL hashes
 canonical JSONB text, using built-in SHA-256 without extensions. SQLite hashes
-its exact stored JSON text through a deterministic local function.
+canonical JSON through a deterministic local function.
