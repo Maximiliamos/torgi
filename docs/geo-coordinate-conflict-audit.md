@@ -93,7 +93,7 @@ coordinates are committed.
 
 ## Shared collector adapter
 
-The consolidated_geo_proof_v1 export has one manifest row, target/donor rows
+The consolidated_geo_proof_v2 export has one manifest row, target/donor rows
 and conflict_group rows with exact active_conflict_ids and
 active_scalar_conflict_ids. Only the full active/current conflict members are
 selected; historical donor rows outside those groups do not expand the
