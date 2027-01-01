@@ -365,3 +365,22 @@ def test_mets_multi_lot_page_and_price_guard(monkeypatch, failure):
     assert result.metadata["detail_attempts"] == 2
     assert result.metadata["reconcile_missing"] is False
     assert result.metadata["safe_for_archival"] is False
+
+
+@pytest.mark.parametrize("error,expected", [
+    (requests.exceptions.ChunkedEncodingError, 3),
+    (requests.exceptions.SSLError, 1),
+    (requests.exceptions.ProxyError, 1),
+])
+def test_cdtrf_stream_retry_stays_bounded_and_preserves_tls(monkeypatch, error, expected):
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        raise error("transport")
+
+    monkeypatch.setattr(cdtrf_sync, "fetch_verified_cdtrf_lot", interrupted)
+    monkeypatch.setattr(cdtrf_sync.time, "sleep", lambda _: None)
+    with pytest.raises(error):
+        cdtrf_sync._verified_detail_with_retry("1", "2", requests.Session())
+    assert len(calls) == expected
