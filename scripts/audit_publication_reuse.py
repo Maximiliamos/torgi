@@ -20,6 +20,7 @@ def audit(path: Path, expected_sha256: str) -> dict:
     targets: dict[int, dict] = {}
     donors: dict[int, dict] = {}
     cache = defaultdict(list)
+    kn_groups: dict[str, list[int]] = {}
     manifest = None
     with path.open("rb") as handle:
         for line in handle:
@@ -38,14 +39,27 @@ def audit(path: Path, expected_sha256: str) -> dict:
                 bucket[identifier] = row
             elif kind == "nspd_cache":
                 cache[row["kn"]].append(row)
+            elif kind == "kn_group":
+                number = row["kn"]
+                ids = row["donor_ids"]
+                if number in kn_groups or not isinstance(ids, list) or len(set(ids)) != len(ids):
+                    raise ValueError("Invalid or repeated KN group")
+                kn_groups[number] = ids
             elif kind != "conflict_group":
                 raise ValueError("Unknown snapshot row type")
     if digest.hexdigest() != expected_sha256.lower():
         raise ValueError("Snapshot digest mismatch")
-    if (not manifest or manifest.get("schema") != "consolidated_geo_proof_v2"
+    if (not manifest or manifest.get("schema") not in {"consolidated_geo_proof_v2", "consolidated_geo_proof_v3"}
             or manifest.get("target_count") != len(targets)
             or manifest.get("matched_donor_count") != len(donors)):
         raise ValueError("Incomplete snapshot")
+    compact = manifest["schema"] == "consolidated_geo_proof_v3"
+    if compact and manifest.get("kn_group_count") != len(kn_groups):
+        raise ValueError("Incomplete KN groups")
+    if compact:
+        for number, ids in kn_groups.items():
+            if not ids or any(donor_id not in donors or number not in donors[donor_id].get("cadastres", []) for donor_id in ids):
+                raise ValueError("Broken KN group donor membership")
     now = datetime.fromisoformat(manifest["as_of"].replace("Z", "+00:00"))
     pair_reasons: Counter[str] = Counter()
     publication_reasons: Counter[str] = Counter()
@@ -53,7 +67,19 @@ def audit(path: Path, expected_sha256: str) -> dict:
     kn = set()
     scoped = 0
     for target in targets.values():
-        donor_ids = target.get("priority_same_region_unflagged_donors", [])
+        if compact:
+            number = target.get("primary_cadastre")
+            all_scalar = [i for i in (kn_groups.get(number, []) if isinstance(number, str) else []) if donors[i].get("primary_cadastre") == number]
+            cross = [i for i in all_scalar if donors[i].get("source_system") != target.get("source_system")]
+            donor_ids = [i for i in cross if target.get("region_code") and donors[i].get("region_code") == target.get("region_code")
+                         and not donors[i].get("needs_geo_check")]
+            active = [i for i in donor_ids if donors[i].get("active") and donors[i].get("duplicate_of_id") is None]
+            for key, size in (("scalar_candidate_donor_count", len(all_scalar)), ("cross_source_scalar_donor_count", len(cross)),
+                              ("priority_same_region_unflagged_donor_count", len(donor_ids)), ("priority_active_same_region_unflagged_donor_count", len(active))):
+                if target.get(key) != size:
+                    raise ValueError("Inconsistent compact donor counts")
+        else:
+            donor_ids = target.get("priority_same_region_unflagged_donors", [])
         if not donor_ids:
             continue
         scoped += 1
