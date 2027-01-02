@@ -90,6 +90,24 @@ describe("API origin failover proxy", () => {
     expect(response.headers.get("x-request-id")).toBe("availability-sample-42");
   });
 
+  it("does not retry an upstream 503 or accept an invalid trace ID", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("source hold", {
+      status: 503,
+      headers: { "x-request-id": "invalid id", "retry-after": "30", "server-timing": "reliability;dur=12" },
+    }));
+    const response = await worker.fetch(new Request("https://api.sterdez.online/api/reliability/summary", {
+      headers: { "x-request-id": "invalid request id" },
+    }), { KOYEB_SERVICE_KEY: "bound-secret", SECONDARY_API_ORIGIN: "https://example.test" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const traceId = fetchMock.mock.calls[0][0].headers.get("x-request-id");
+    expect(traceId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-request-id")).toBe(traceId);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(response.headers.get("server-timing")).toBe("reliability;dur=12");
+    expect(await response.text()).toBe("source hold");
+  });
+
   it("fails a safe read over to the secondary after primary transport failure", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);

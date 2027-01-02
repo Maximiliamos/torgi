@@ -69,6 +69,41 @@ describe("canonical Cloudflare edge proxy", () => {
     expect(pagesFetch).not.toHaveBeenCalled();
   });
 
+  it("attributes a synthetic API binding 503 and keeps the trace ID without a retry", async () => {
+    const apiFetch = vi.fn().mockRejectedValue(new TypeError("unavailable"));
+    const traceId = "ed8c78a2-8a37-4c39-b80e-953857e4f0ae";
+    const response = await worker.fetch(new Request("https://sterdez.online/api/reliability/summary", {
+      headers: { "x-request-id": traceId },
+    }), { API_PROXY: { fetch: apiFetch } });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(apiFetch.mock.calls[0][0].headers.get("x-request-id")).toBe(traceId);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-request-id")).toBe(traceId);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(response.headers.get("x-bankrotai-failure-origin")).toBe("edge-api-binding-exception");
+    expect(await response.json()).toEqual({ detail: "Service temporarily unavailable" });
+  });
+
+  it("preserves an upstream 503, trace headers and body without a retry", async () => {
+    const traceId = "ed8c78a2-8a37-4c39-b80e-953857e4f0ae";
+    const apiFetch = vi.fn().mockResolvedValue(new Response("upstream hold", {
+      status: 503,
+      headers: { "x-request-id": traceId, "retry-after": "30", "server-timing": "reliability;dur=12", "cf-ray": "0123456789abcdef-LHR", "x-bankrotai-failure-origin": "misleading" },
+    }));
+    const response = await worker.fetch(new Request("https://sterdez.online/api/reliability/summary", {
+      headers: { "x-request-id": "invalid id" },
+    }), { API_PROXY: { fetch: apiFetch } });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(apiFetch.mock.calls[0][0].headers.get("x-request-id")).toMatch(/^[a-f0-9-]{36}$/);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-request-id")).toBe(traceId);
+    expect(response.headers.get("retry-after")).toBe("30");
+    expect(response.headers.get("server-timing")).toBe("reliability;dur=12");
+    expect(response.headers.get("cf-ray")).toBe("0123456789abcdef-LHR");
+    expect(response.headers.get("x-bankrotai-failure-origin")).toBe("upstream-response");
+    expect(await response.text()).toBe("upstream hold");
+  });
+
   it("returns a controlled error when Pages is unreachable", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("network down"));
 
