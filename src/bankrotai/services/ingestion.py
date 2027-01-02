@@ -11,8 +11,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import event, func, or_, select, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy import event, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
 from bankrotai.connectors.base import AuctionConnector, ConnectorCapabilityError
@@ -33,7 +33,7 @@ from bankrotai.services.regional_specs import regional_source_specs as regional_
 from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
-from bankrotai.services.database_contention import is_database_lock_contention
+from bankrotai.services import ingestion_lease
 from bankrotai.services.detail_freshness import needs_status_detail, cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
@@ -230,41 +230,7 @@ class NationwideIngestionService:
         return payload
 
     def _finalize_run(self, run_id: str, payload: dict[str, Any]) -> None:
-        # Only retry a known aborted PostgreSQL lock-timeout statement, in a
-        # new transaction. Never retry a potentially ambiguous commit failure.
-        status = payload.get("status")
-        if status not in ("success", "partial", "failed"):
-            raise ValueError("Synchronization finalizer requires a terminal status")
-        deadline = time.monotonic() + 75
-        for attempt in range(12):
-            now = utc_now()
-            updating = False
-            try:
-                with self.session_factory() as session:
-                    clock = func.timezone("UTC", func.clock_timestamp()) if session.get_bind().dialect.name == "postgresql" else now
-                    updating = True
-                    result = session.execute(
-                        update(LotSyncRun).where(
-                            LotSyncRun.id == run_id,
-                            LotSyncRun.status == "running",
-                            LotSyncRun.lease_owner == socket.gethostname(),
-                            LotSyncRun.lease_expires_at > clock,
-                        ).values(
-                            status=status, finished_at=now,
-                            heartbeat_at=now, lease_expires_at=None, result_json=payload,
-                        ).returning(LotSyncRun.id)
-                    )
-                    if result.scalar_one_or_none() != run_id:
-                        raise RuntimeError("Synchronization terminal transition lost its active lease")
-                    updating = False
-                    session.commit()
-                    return
-            except OperationalError as exc:
-                if not updating or not is_database_lock_contention(exc) or attempt == 11 or time.monotonic() >= deadline:
-                    raise
-                time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-                if time.monotonic() >= deadline:
-                    raise
+        ingestion_lease.finalize_run(self.session_factory, run_id, payload, utc_now)
 
     def _lease_watchdog(
         self,
@@ -1018,59 +984,16 @@ class NationwideIngestionService:
             archived_processed.duplicate_of_id = replacement.id
 
     def _mark_run_running(self, run_id: str) -> None:
-        now = utc_now()
-        with self.session_factory() as session:
-            result = session.execute(
-                update(LotSyncRun).where(
-                    LotSyncRun.id == run_id,
-                    LotSyncRun.status == "queued",
-                ).values(
-                    status="running", started_at=func.coalesce(LotSyncRun.started_at, now), heartbeat_at=now,
-                    lease_owner=socket.gethostname(),
-                    lease_expires_at=now + timedelta(minutes=self.lease_minutes),
-                ).returning(LotSyncRun.id)
-            )
-            if result.scalar_one_or_none() != run_id:
-                raise RuntimeError("Synchronization start lost its queued lease")
-            session.commit()
+        ingestion_lease.mark_run_running(self.session_factory, run_id, self.lease_minutes, utc_now)
 
     def _heartbeat(self, run_id: str) -> None:
         self._raise_if_stalled(run_id)
-        now = utc_now()
-        with self.session_factory() as session:
-            clock = func.timezone("UTC", func.clock_timestamp()) if session.get_bind().dialect.name == "postgresql" else now
-            result = session.execute(
-                update(LotSyncRun).where(
-                    LotSyncRun.id == run_id,
-                    LotSyncRun.status.in_(("queued", "running")),
-                    LotSyncRun.lease_owner == socket.gethostname(),
-                    LotSyncRun.lease_expires_at > clock,
-                ).values(heartbeat_at=now, lease_expires_at=now + timedelta(minutes=self.lease_minutes)).returning(LotSyncRun.id)
-            )
-            if result.scalar_one_or_none() != run_id:
-                run = session.get(LotSyncRun, run_id)
-                if run is not None and run.status not in {"queued", "running"} and run.lease_expires_at is None:
-                    return
-                raise RuntimeError("Synchronization heartbeat lost its active lease")
-            session.commit()
+        ingestion_lease.heartbeat_run(self.session_factory, run_id, self.lease_minutes, utc_now)
 
     async def _await_with_lease_heartbeat(self, run_id: str, awaitable: Any) -> Any:
-        """Renew the durable lease while an upstream request or enrichment is slow."""
-        task = asyncio.ensure_future(awaitable)
-        try:
-            self._heartbeat(run_id)
-            while not task.done():
-                done, _pending = await asyncio.wait(
-                    {task}, timeout=self._lease_heartbeat_interval_seconds,
-                )
-                if task in done:
-                    break
-                self._heartbeat(run_id)
-            return task.result()
-        except BaseException:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            raise
+        return await ingestion_lease.await_with_lease_heartbeat(
+            run_id, awaitable, self._heartbeat, self._lease_heartbeat_interval_seconds,
+        )
 
     def _upsert_source_run(
         self,
