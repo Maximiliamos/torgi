@@ -78,8 +78,10 @@ async def write(source, lots, pages, issues, partial):
     result = SourceSyncResult(source_system=source, pages_scanned=pages)
     result.items_failed = len(issues)
     started = utc_now()
+    claimed = False
     try:
         service._mark_run_running(run)
+        claimed = True
         service._upsert_source_run(run, result, started_at=started)
         await service._persist_page(run, result, lots)
         result.status = "partial" if partial or issues or result.quarantined_records else "success"
@@ -88,8 +90,9 @@ async def write(source, lots, pages, issues, partial):
         result.error = str(exc)[:400]
         raise
     finally:
-        service._finalize_run(run, {"status": result.status, "sources": [service._result_payload(result)]})
-        service._upsert_source_run(run, result, started_at=started, finished_at=utc_now())
+        if claimed:
+            service._finalize_run(run, {"status": result.status, "sources": [service._result_payload(result)]})
+            service._upsert_source_run(run, result, started_at=started, finished_at=utc_now())
     if result.status == "success":
         service._record_source_resilience_outcome(result)
     print(run, result.status, "seen", result.items_seen, "inserted", result.items_inserted,

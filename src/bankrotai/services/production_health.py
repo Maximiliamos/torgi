@@ -15,7 +15,7 @@ from bankrotai.services.source_resilience import source_global_network_state
 
 
 _GEO_STALL_AFTER = timedelta(hours=24)
-_CRITICAL_SOURCE_ERROR_CATEGORIES = {"database_integrity", "internal_error"}
+_CRITICAL_SOURCE_ERROR_CATEGORIES = {"database_integrity", "database_lock_contention", "internal_error"}
 
 
 def _utc_naive(value: datetime | None) -> datetime | None:

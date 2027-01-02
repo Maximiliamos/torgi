@@ -87,7 +87,8 @@ async def ingest(payload):
         if result.items_failed or result.items_inserted != len(candidates):
             raise RuntimeError("Incomplete batch, rolling back before advancing checkpoint")
         result.status = "partial"
-        service._finalize_run(run, {"status": result.status, "sources": [service._result_payload(result)]})
+        from bankrotai.services.ingestion_recovery import finalize_atomic_fedresurs_partial
+        finalize_atomic_fedresurs_partial(outer, run, {"status": result.status, "sources": [service._result_payload(result)]}, utc_now())
         service._upsert_source_run(run, result, started_at=started, finished_at=utc_now())
     print(
         run, "inserted", result.items_inserted, "failed", result.items_failed, "quarantine", result.quarantine_reasons
