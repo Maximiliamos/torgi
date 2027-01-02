@@ -62,7 +62,10 @@ def recalculate_public_offer_prices(
 ) -> dict[str, int]:
     observed_at = now or trusted_utc_now().replace(tzinfo=None)
     checked = changed = 0
+    from bankrotai.services.map_page_write import require_map_write_admission
+
     with session_factory() as session:
+        require_map_write_admission(session)
         rows = session.scalars(
             select(SourceLot).options(load_only(
                 SourceLot.id, SourceLot.public_offer_schedule, SourceLot.current_price,

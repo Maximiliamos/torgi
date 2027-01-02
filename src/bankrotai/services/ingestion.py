@@ -284,13 +284,13 @@ class NationwideIngestionService:
             )
 
     def _expire_elapsed_auctions(self, *, now: datetime | None = None) -> int:
-        from bankrotai.services.auction_expiry import archive_elapsed
+        from bankrotai.services.auction_expiry import archive_elapsed, expiry_batch_session
         observed_at = now or trusted_utc_now().replace(tzinfo=None)
         archived = archive_elapsed(self, observed_at)
         last_id = 0
         while True:
             # Bounded PK windows avoid a production statement_timeout on large JSON rows.
-            with self.session_factory() as session:
+            with expiry_batch_session(self, archived) as session:
                 candidates = session.scalars(
                     select(SourceLot)
                     .options(load_only(SourceLot.id, SourceLot.source_status))

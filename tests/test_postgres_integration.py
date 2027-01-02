@@ -759,3 +759,21 @@ def test_pg_promotion_admission_does_not_block_live_writers(engine):
         with factory() as session:
             session.query(LotSyncRun).filter_by(id="pg-map-fence-active").delete()
             session.commit()
+
+
+def test_pg_maintenance_defers_before_writes_during_promotion(engine):
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.auction_expiry import AuctionExpiryDeferred
+    from bankrotai.services.map_builder import _PROMOTION_ADVISORY_LOCK_KEY
+    from bankrotai.services.map_page_write import MapPromotionBusy
+    from bankrotai.services.price_schedule import recalculate_public_offer_prices
+
+    factory = lambda: Session(engine)
+    with factory() as promoter:
+        promoter.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PROMOTION_ADVISORY_LOCK_KEY})
+        with pytest.raises(AuctionExpiryDeferred) as exc:
+            NationwideIngestionService(factory)._expire_elapsed_auctions()
+        assert exc.value.archived == 0
+        with pytest.raises(MapPromotionBusy):
+            recalculate_public_offer_prices(factory)
+        promoter.rollback()
