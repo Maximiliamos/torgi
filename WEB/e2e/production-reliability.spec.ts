@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type APIResponse, type Page, type TestInfo } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
+import { reliabilityResponseDiagnostic } from "./reliability-diagnostics";
 
 test.skip(process.env.E2E_PRODUCTION_AUDIT !== "1",
   "Real production acceptance is only enabled in the dedicated post-deploy workflow.");
@@ -242,6 +243,21 @@ test("Reliability summary server-side warm p95 <= 500ms", async ({ request }, te
       );
     }
     const networkMs = performance.now() - start;
+    if (response.status() !== 200) {
+      // Do not retry or read the body: retain the actual failed sample.
+      const failure = {
+        failedSampleIndex: i,
+        failedAt: new Date().toISOString(),
+        failedSampleDurationMs: Math.round(networkMs),
+        diagnostic: reliabilityResponseDiagnostic(response.status(), response.headers()),
+        firstServerMs,
+        completedWarmSamples: timings,
+        completedNetworkSamples: networkTimes,
+        acceptancePassed: false,
+      };
+      await writeFile(testInfo.outputPath("reliability-p95-incomplete.json"), JSON.stringify(failure, null, 2));
+      console.log("Reliability non-200 sample: " + JSON.stringify(failure));
+    }
     expect(response.status()).toBe(200);
     const snapshot = await response.json() as { system: { deployment_sha: string }; generated_at: string };
     expect(snapshot.system.deployment_sha).toBe(expectedSha);
