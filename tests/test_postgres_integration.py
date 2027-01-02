@@ -707,3 +707,43 @@ def test_postgres_combined_building_and_parking_precision_counts_once(engine):
             session.execute(update(MapDataset).values(is_current=False))
             assert_composed_precision(session, confidence, parking=parking)
             session.rollback()
+
+
+def test_postgres_terminal_finalizer_retries_real_lock_timeout(engine):
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy import event
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.database_contention import is_database_lock_contention
+
+    def configure(session):
+        session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+        return session
+
+    factory = sessionmaker(bind=engine)
+    service = NationwideIngestionService(lambda: configure(factory()))
+    run_id = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    service._mark_run_running(run_id)
+    observed = threading.Event()
+
+    @event.listens_for(engine, "handle_error")
+    def observe(context):
+        if is_database_lock_contention(context.original_exception):
+            observed.set()
+
+    payload = {"status": "partial", "sources": [{"status": "failed"}]}
+    try:
+        with engine.begin() as blocker:
+            blocker.execute(text("LOCK TABLE lot_sync_runs IN SHARE MODE"))
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(service._finalize_run, run_id, payload)
+                try:
+                    assert observed.wait(5), "Expected genuine SQLSTATE 55P03"
+                finally:
+                    blocker.commit()
+                future.result(timeout=10)
+    finally:
+        event.remove(engine, "handle_error", observe)
+    with factory() as s:
+        run = s.get(LotSyncRun, run_id)
+        assert run.status == "partial" and run.result_json == payload
+        assert run.lease_expires_at is None

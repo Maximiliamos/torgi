@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bankrotai.db import AppSetting, SourceHealthState, utc_now
+from bankrotai.services.database_contention import is_database_lock_contention
 from bankrotai.services.electro_torgi_access import (
     SOURCE as ELECTRO_TORGI, HOLD as ELECTRO_HOLD, HOLD_KEY as ELECTRO_HOLD_KEY,
     browser_hold as electro_browser_hold, browser_verification_observed, browser_verification_status,
@@ -115,6 +116,8 @@ def classify_source_error(error: BaseException | str | None) -> SourceFailureCla
     raw = _error_text(error)
     message = raw.casefold()
     status = _http_status(message)
+    if is_database_lock_contention(error):
+        return SourceFailureClassification("database_lock_contention", False, False, raw[:1000])
     if (verified_status := browser_verification_status(raw)) is not None:
         return SourceFailureClassification(
             "access_limited", False, False, raw[:1000], verified_status, _retry_after_seconds(raw),
