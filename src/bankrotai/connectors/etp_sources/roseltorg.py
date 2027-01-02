@@ -20,6 +20,23 @@ class RoseltorgUnpricedGoods(SourceSchemaError):
     """The numbered card explicitly offers movable goods without a price."""
 
 
+def _standalone_furniture(title, categories, description, address):
+    # The residual category alone says nothing about the asset. Only accept
+    # single furniture labels followed by a model code, never free-form bundles.
+    if categories != {"Иное и годные остатки (кроме автомобильных)"} or description or address:
+        return False
+    return bool(re.fullmatch(
+        r"(?:Зонт вытяжной ЗВ [- .\d]+|Кресло лабораторное, размер сиденья \d+[хx]\d+ мм|"
+        r"Шкаф ЛДСП для хранения посуды и документов|Тележка подкатная ТП [- .\d]+НРЖ\.\d+|"
+        r"Тумба подкатная (?:дверочная ТПД|ящичная ТПЯ) [- .\d]+ПЛС)|"
+        r"(?:Табурет лабораторный(?:\s*, диаметр сиденья \d+ мм)?|"
+        r"(?:Стол (?:лабораторный(?: торцевой| островной| подкатной)?|мойка|титровальный|весовой)|"
+        r"Шкаф (?:для хранения (?:посуды и документов|баллонов)|(?:зонт - )?вытяжной|"
+        r"купе - лабораторный|металлический (?:одно|двух)секционный для одежды)|Стеллаж)"
+        r" (?:- )?(?:СЛТд|СЛ|СМ|СТ|СВ|СО|СП|С|ШЛ|ШЗВ|ШВ|ШДБ|ШКЛ|ШМД|ШМО)"
+        r"(?: ?-?СТЛ\.?)?[ .\d-]*(?:КРГ|ГРН|ПЛС(?: -ЛАБ)?|М\.5)?)", title))
+
+
 def _text(node):
     return _clean(node.get_text(" ", strip=True)) if node else ""
 
@@ -105,11 +122,11 @@ def parse_roseltorg(profile, content, url, external_id):
               for x in scope.select(".lot-sidebar__price") if _text(x.select_one(".lot-price__title")) == "Начальная цена"}
     categories = tags - sale
     movable = (
-        len(categories) == 1 and categories <= {
+        len(categories) == 1 and (categories <= {
             "Грузовые автомобили", "Спецтехника", "Прочее оборудование",
             "Производственное оборудование и станки", "Тара из полимерных материалов",
             "Стройматериалы", "Строительное оборудование", "Пожарное оборудование", "Лом металлов",
-        }
+        } or _standalone_furniture(title, categories, description, address))
         and not cadastres
         and not re.search(r"недвижим|земельн|здани[ея]|помещени|кадастров", title + " " + description, re.I)
     )
@@ -203,7 +220,8 @@ def parse_roseltorg(profile, content, url, external_id):
     from bankrotai.services.roseltorg_dates import LINK, LOT_PDF
     docs = {a["href"] for a in scope.select(".lot__docs-list a[href]")
             if (LINK.fullmatch(a["href"]) and re.search(r"извещени|аукционная документация", _text(a), re.I))
-            or (LOT_PDF.fullmatch(a["href"]) and a["href"].rsplit("/", 1)[1] == _text(a))}
+            or (LOT_PDF.fullmatch(a["href"]) and a["href"].rsplit("/", 1)[1] in
+                {_text(a), _text(a).replace(" ", "_")})}
     return NormalizedLot(
         source="roseltorg", source_system=profile.source_id, external_id=external_id,
         title=title[:500], description=description, category="other" if rental else _category(title + " " + description),

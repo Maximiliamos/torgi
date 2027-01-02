@@ -779,8 +779,9 @@ class NationwideIngestionService:
             result.items_rejected += len(accepted) - len(proven)
             accepted = proven
         with self.session_factory() as session:
+            from bankrotai.services.map_page_write import wait_for_map_promotion
+            await wait_for_map_promotion(session)
             bind = session.get_bind()
-
             def count_statement(*_args: Any, **_kwargs: Any) -> None:
                 result.sql_statements += 1
 

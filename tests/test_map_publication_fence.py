@@ -257,3 +257,47 @@ def test_historical_geo_failure_does_not_poison_new_build():
         assert map_builder.map_publication_blockers(
             session, since=candidate.created_at
         ) == []
+
+
+def test_scheduled_ingestion_permits_only_consistent_map():
+    factory = _db()
+    old, new = _ids(factory)
+    with factory() as s:
+        s.add(LotSyncRun(id="active", trigger_type="scheduled_incr", status="running"))
+        s.commit()
+        assert not map_builder.map_publication_blockers(s)
+    result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
+                                               expected_source_fingerprint="stale")
+    assert result["reason"] == "source_changed_during_build"
+    _assert_old_preserved(factory)
+
+
+def test_scheduled_retry_does_not_block_consistent_map():
+    factory = _db()
+    old, new = _ids(factory)
+    with factory() as s:
+        s.add(LotSyncRun(id="retry", trigger_type="scheduled_retry", status="running"))
+        s.commit()
+        fingerprint = map_builder.map_source_fingerprint(s)
+    result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
+                                               expected_source_fingerprint=fingerprint)
+    assert result["status"] == "published"
+
+
+def test_page_write_waits_for_exclusive_map_lock_and_times_out(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock, AsyncMock
+    import pytest
+    from bankrotai.services.map_page_write import wait_for_map_promotion
+
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.scalar.side_effect = [False, True, False]
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    asyncio.run(wait_for_map_promotion(session))
+    sleep.assert_awaited_once()
+    assert "pg_try_advisory_xact_lock_shared" in str(session.scalar.call_args.args[0])
+    assert session.scalar.call_args.args[1]["key"] == map_builder._PROMOTION_ADVISORY_LOCK_KEY
+    with pytest.raises(TimeoutError):
+        asyncio.run(wait_for_map_promotion(session, deadline_seconds=0))

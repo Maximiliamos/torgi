@@ -79,6 +79,9 @@ def map_dataset_storage_statistics(session: Session) -> dict[str, int]:
 def map_source_fingerprint(session: Session) -> str:
     """Hash actual public map inputs, not timestamp approximations."""
     settings = get_settings()
+    if session.get_bind().dialect.name == "postgresql":
+        # The exact national projection is larger than an interactive API query.
+        session.execute(text("SET LOCAL statement_timeout = '120s'"))
     return exact_map_input_fingerprint(
         session, revision=MAP_DATASET_REVISION,
         layout=settings.map_object_store_layout,
@@ -87,16 +90,17 @@ def map_source_fingerprint(session: Session) -> str:
 
 
 def map_publication_blockers(session: Session, *, since: datetime | None = None) -> list[str]:
-    """Reject publication while upstream ingestion/GEO writes are in flight.
+    """Allow committed batch ingestion behind the exact map fingerprint fence.
 
-    A running source run or GEO task can change source membership or
-    coordinates after tiles are generated. Stale historical failures are not
-    treated as running work; callers must separately enforce run success.
+    Known incremental jobs commit independent pages. Unknown writers and
+    GEO still require an idle window. Promotion rechecks the fingerprint
+    while holding source and projection locks.
     """
     blockers: list[str] = []
     active_runs = int(session.scalar(
         select(func.count(LotSyncRun.id)).where(
-            LotSyncRun.status.in_(("queued", "running"))
+            LotSyncRun.status.in_(("queued", "running")),
+            LotSyncRun.trigger_type.not_in(("scheduled_incr", "auction_dates", "scheduled_full", "manual_full", "scheduled_retry")),
         )
     ) or 0)
     if active_runs:
@@ -119,6 +123,7 @@ def map_publication_blockers(session: Session, *, since: datetime | None = None)
             blockers.append("geo_failed_during_build")
         failed_ingestion = session.scalar(select(func.count(LotSyncRun.id)).where(
             LotSyncRun.status.in_(("failed", "partial")),
+                LotSyncRun.triggered_by.is_distinct_from("fedresurs_chrome"),
             LotSyncRun.finished_at >= since,
         )) or 0
         if failed_ingestion:

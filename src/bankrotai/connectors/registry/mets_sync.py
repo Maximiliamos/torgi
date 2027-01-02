@@ -98,6 +98,7 @@ class MetsSourceCrawler:
         self._page_size: int | None = None
         self._overlap_count = 0
         self._interrupted = 0
+        self._detail_replays = 0
         self._expected_page = 1
         self._prior_digest: str | None = None
         self._detail_limiter: HostRateLimiter | None = None
@@ -144,6 +145,7 @@ class MetsSourceCrawler:
         self._page_size = None
         self._overlap_count = 0
         self._interrupted = 0
+        self._detail_replays = 0
         self._expected_page = 1
         self._prior_digest = None
 
@@ -484,9 +486,17 @@ class MetsSourceCrawler:
         # map preserves catalogue ordering and propagates any fatal failure.
         # Only details overlap; the next catalogue page is never fetched early.
         with workers.pool() as executor:
-            for observation, (lot, code) in zip(
-                detail_candidates, workers.map_ordered(executor, verify, detail_candidates), strict=True,
-            ):
+            outcomes = list(workers.map_ordered(executor, verify, detail_candidates))
+            lost = [i for i, (_, code) in enumerate(outcomes) if code == "detail_read_interrupted"]
+            # Only retry a single broken transfer after all sibling reads.
+            # HTTP refusals and TLS errors propagate before this point.
+            replay = len(lost) == 1 and self._detail_replays < 3
+            if replay:
+                self._detail_replays += 1
+                time.sleep(2)
+                index = lost[0]
+                outcomes[index] = executor.submit(verify, detail_candidates[index]).result()
+            for observation, (lot, code) in zip(detail_candidates, outcomes, strict=True):
                 if code:
                     rejected[code] = rejected.get(code, 0) + 1
                     rejection_samples.append({"external_id": observation[0], "reason": code})
@@ -497,7 +507,8 @@ class MetsSourceCrawler:
         self._interrupted += interrupted
         if interrupted and (self._interrupted > 2 or not accepted):
             raise MetsCatalogueScanError(
-                f"M-ETS repeated detail read failures; page={page_number}; count={interrupted}"
+                f"M-ETS repeated detail read failures; page={page_number}; count={interrupted}; "
+                f"total={self._interrupted}; lot={detail_candidates[lost[0]][0]}"
             )
 
         # Do not certify an apparently empty property catalogue when every
@@ -554,6 +565,7 @@ class MetsSourceCrawler:
                 "verified_property_lots": len(accepted) + len(reused_ids),
                 "details_rejected": sum(rejected.values()),
                 "detail_attempts": len(detail_candidates),
+                "detail_replays": int(replay),
                 "detail_skipped_unchanged": len(reused_ids),
                 "reused_existing_ids": reused_ids,
                 "reused_catalogue_fingerprints": {

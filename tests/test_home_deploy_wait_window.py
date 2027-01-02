@@ -189,3 +189,24 @@ def test_timeout_never_repairs_or_replaces_worker(factory):
 def test_wait_is_bounded(seconds, factory):
     with pytest.raises(ValueError, match="Wait bound"):
         run_guard(factory, seconds)
+
+
+@pytest.mark.parametrize("source,finished", [("fedresurs.ru", True), ("other", True), ("fedresurs.ru", False)])
+def test_only_committed_fedresurs_batch_can_overlap_wait(factory, source, finished):
+    from bankrotai.db import LotSyncSourceRun
+    add_active(factory)
+
+    def finish():
+        with factory.begin() as s:
+            complete(s)
+            s.add(LotSyncRun(id="batch", trigger_type="manual_chrome", triggered_by="fedresurs_chrome",
+                             status="partial", created_at=NOW, finished_at=NOW))
+            s.flush()
+            s.add(LotSyncSourceRun(sync_run_id="batch", source_system=source, status="partial",
+                                   finished_at=NOW if finished else None))
+
+    if source == "fedresurs.ru" and finished:
+        assert run_guard(factory, 25, finish)[0] == [10]
+    else:
+        with pytest.raises(GuardBlocked):
+            run_guard(factory, 25, finish)

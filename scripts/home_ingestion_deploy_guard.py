@@ -103,8 +103,27 @@ def wait_for_idle(
             if initial_id is not None:
                 # A different new run, even one that became terminal between polls,
                 # is not the original authorized wait window. Journal-only skips are not runs.
-                newer = session.scalar(select(LotSyncRun.id).where(LotSyncRun.created_at >= initial_created_at,
-                    LotSyncRun.id != initial_id, LotSyncRun.trigger_type != "scheduled_pause").limit(1))
+                # Chrome batches are committed atomically, never own a global
+                # lease and cannot be seen until their source result is durable.
+                # Match the exact terminal pair, not general manual imports.
+                committed_batch = select(LotSyncSourceRun.id).where(
+                    LotSyncSourceRun.sync_run_id == LotSyncRun.id,
+                    LotSyncSourceRun.source_system == "fedresurs.ru",
+                    LotSyncSourceRun.status == "partial",
+                    LotSyncSourceRun.finished_at.is_not(None),
+                    LotSyncRun.triggered_by == "fedresurs_chrome",
+                    LotSyncRun.trigger_type == "manual_chrome",
+                    LotSyncRun.status == "partial",
+                    LotSyncRun.finished_at.is_not(None),
+                    LotSyncRun.lease_owner.is_(None),
+                    LotSyncRun.lease_expires_at.is_(None),
+                ).exists()
+                newer = session.scalar(select(LotSyncRun.id).where(
+                    LotSyncRun.created_at >= initial_created_at,
+                    LotSyncRun.id != initial_id,
+                    LotSyncRun.trigger_type != "scheduled_pause",
+                    ~committed_batch,
+                ).limit(1))
                 if newer is not None:
                     raise GuardBlocked("A different durable run appeared; do not wait for another job")
             if not active:
