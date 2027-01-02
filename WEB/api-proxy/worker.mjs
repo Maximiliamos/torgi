@@ -3,6 +3,7 @@
 const DEFAULT_PRIMARY_ORIGIN = "https://home-relay.37-140-195-69.sslip.io";
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
 const TRANSPORT_STATUSES = new Set([502, 504]);
+const SAFE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const MAP_ATTEMPT_TIMEOUT_MS = 10_000;
 const MAP_FALLBACK_TIMEOUT_MS = 8_000;
@@ -110,7 +111,8 @@ function proxyResponse(result, requestId, request, incoming) {
   );
   outgoing.set("x-content-type-options", "nosniff");
   outgoing.set("referrer-policy", "same-origin");
-  outgoing.set("x-request-id", result.response.headers.get("x-request-id") || requestId);
+  const returnedRequestId = result.response.headers.get("x-request-id") || "";
+  outgoing.set("x-request-id", SAFE_REQUEST_ID.test(returnedRequestId) ? returnedRequestId : requestId);
   return new Response(result.body, {
     status: result.response.status,
     statusText: result.response.statusText,
@@ -121,7 +123,7 @@ function proxyResponse(result, requestId, request, incoming) {
 export default {
   async fetch(request, env) {
     const suppliedRequestId = request.headers.get("x-request-id")?.trim();
-    const requestId = suppliedRequestId && suppliedRequestId.length <= 128
+    const requestId = suppliedRequestId && SAFE_REQUEST_ID.test(suppliedRequestId)
       ? suppliedRequestId
       : crypto.randomUUID();
     const startedAt = Date.now();

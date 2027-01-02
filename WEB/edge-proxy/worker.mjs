@@ -1,4 +1,4 @@
-/* global AbortSignal, URL, Response, fetch, Request, Headers */
+/* global AbortSignal, URL, Response, fetch, Request, Headers, crypto */
 
 const PAGES_ORIGIN = "https://bankrotai.pages.dev";
 const API_ORIGIN = "https://api.sterdez.online";
@@ -55,13 +55,17 @@ function withSecurityHeaders(headers = new Headers()) {
   return headers;
 }
 
-function unavailableResponse(incoming) {
+const SAFE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function unavailableResponse(incoming, requestId) {
   const headers = withSecurityHeaders(new Headers({
     "cache-control": "no-store",
     "retry-after": "5",
   }));
   if (incoming.pathname.startsWith("/api/")) {
     headers.set("content-type", "application/json; charset=utf-8");
+    headers.set("x-request-id", requestId);
+    headers.set("x-bankrotai-failure-origin", "edge-api-binding-exception");
     return new Response(JSON.stringify({ detail: "Service temporarily unavailable" }), {
       status: 503,
       headers,
@@ -91,6 +95,12 @@ export default {
     const origin = incoming.pathname.startsWith("/api/") ? API_ORIGIN : PAGES_ORIGIN;
     const upstream = new URL(`${incoming.pathname}${incoming.search}`, origin);
     const upstreamHeaders = new Headers(request.headers);
+    const isApi = incoming.pathname.startsWith("/api/");
+    const suppliedRequestId = upstreamHeaders.get("x-request-id") || "";
+    const requestId = isApi
+      ? (SAFE_REQUEST_ID.test(suppliedRequestId) ? suppliedRequestId : crypto.randomUUID())
+      : null;
+    if (requestId) upstreamHeaders.set("x-request-id", requestId);
     upstreamHeaders.delete("host");
     const upstreamRequest = new Request(upstream, {
       method: request.method,
@@ -111,9 +121,17 @@ export default {
             immutableAsset ? IMMUTABLE_CACHE_OPTIONS : { cache: "no-store" })
           : await fetch(upstreamRequest);
     } catch {
-      return unavailableResponse(incoming);
+      return unavailableResponse(incoming, requestId);
     }
     const headers = withSecurityHeaders(new Headers(response.headers));
+    if (requestId) {
+      const returnedRequestId = headers.get("x-request-id") || "";
+      headers.set("x-request-id", SAFE_REQUEST_ID.test(returnedRequestId) ? returnedRequestId : requestId);
+      // Only this Worker can attribute its synthetic error. A returned 503
+      // is an upstream response, not evidence of a particular origin failure.
+      headers.delete("x-bankrotai-failure-origin");
+      if (response.status === 503) headers.set("x-bankrotai-failure-origin", "upstream-response");
+    }
     const location = headers.get("location");
 
     if (location) {

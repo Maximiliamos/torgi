@@ -625,6 +625,10 @@ def _source_age_seconds(now: Any, value: Any) -> int | None:
 def _source_error_category(error: str | None) -> str | None:
     if not error:
         return None
+    from bankrotai.services.database_contention import is_database_lock_contention
+
+    if is_database_lock_contention(error):
+        return "database_lock_contention"
     message = error.casefold()
     if any(
         marker in message

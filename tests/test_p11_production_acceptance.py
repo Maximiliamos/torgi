@@ -101,6 +101,9 @@ def test_p11_map_acceptance_respects_configured_delivery_mode() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "map_delivery_reconciliation_report(session, verify_public_manifest=True)" in text
     assert "settings.map_object_store_enabled" in text
+    revision_gate = text.index("assert dataset_matches_current_pipeline(")
+    assert revision_gate < text.index('if settings.map_object_store_enabled:', revision_gate)
+    assert "Current map pipeline revision does not match installed code" in text
     assert 'manifest.get("not_applicable") is True' in text
     assert 'manifest.get("mode") == "database_api"' in text
     assert "public_object_store" in text

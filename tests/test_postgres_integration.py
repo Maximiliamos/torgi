@@ -218,7 +218,8 @@ def test_postgres_serializes_concurrent_map_promotions(engine) -> None:
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(promote, (first_id, second_id)))
 
-    assert sorted(result["status"] for result in results) == ["published", "rejected"]
+    statuses = sorted(result["status"] for result in results)
+    assert statuses in (["published", "rejected"], ["deferred", "published"])
     with Session(engine) as session:
         current = session.scalars(select(MapDataset).where(MapDataset.is_current.is_(True))).all()
         assert len(current) == 1
@@ -707,3 +708,158 @@ def test_postgres_combined_building_and_parking_precision_counts_once(engine):
             session.execute(update(MapDataset).values(is_current=False))
             assert_composed_precision(session, confidence, parking=parking)
             session.rollback()
+
+
+def test_ik12_final_recheck_locks_projection_and_failure_against_concurrent_writer(engine):
+    from sqlalchemy import update
+    from sqlalchemy.exc import DBAPIError
+    from bankrotai.db import GeoFailure
+    from bankrotai.services.ik12_recovery import _locked_current
+
+    # Runs only in CI's disposable PostgreSQL fixture. No GEO provider calls.
+    with Session(engine) as s:
+        lot = _lot("synthetic-ik12-final-lock", cadastral_number="76:23:010101:1")
+        s.add(lot)
+        s.flush()
+        lot_id = lot.id
+        failure = GeoFailure(lot_id=lot_id, status="deferred_no_match", attempt_count=7,
+            error_message='{"attempts":[{"source":"nspd_cadastral","reason":"no_coordinates"}]}')
+        s.add(failure)
+        s.flush()
+        failure_id = failure.id
+        s.commit()
+    try:
+        with Session(engine) as locked:
+            assert locked.execute(_locked_current(lot_id)).first() is not None
+            for statement in (
+                update(ProcessedLot).where(ProcessedLot.id == lot_id).values(cadastral_number="76:23:010101:999"),
+                update(GeoFailure).where(GeoFailure.id == failure_id).values(status="resolved"),
+            ):
+                with Session(engine) as writer:
+                    writer.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                    with pytest.raises(DBAPIError) as raised:
+                        writer.execute(statement)
+                    assert getattr(raised.value.orig, "sqlstate", None) == "55P03"
+                    writer.rollback()
+            locked.rollback()
+        # After the final transaction releases the locks, the ordinary writer
+        # proceeds. The next eligibility read observes the changed failure.
+        with Session(engine) as writer:
+            writer.execute(update(GeoFailure).where(GeoFailure.id == failure_id).values(status="resolved"))
+            writer.commit()
+        with Session(engine) as fresh:
+            assert fresh.execute(_locked_current(lot_id)).first() is None
+    finally:
+        with Session(engine) as cleanup:
+            cleanup.delete(cleanup.get(GeoFailure, failure_id))
+            cleanup.delete(cleanup.get(ProcessedLot, lot_id))
+            cleanup.commit()
+
+
+def test_postgres_terminal_finalizer_retries_real_lock_timeout(engine):
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy import event
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.database_contention import is_database_lock_contention
+
+    def configure(session):
+        session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+        return session
+
+    factory = sessionmaker(bind=engine)
+    service = NationwideIngestionService(lambda: configure(factory()))
+    run_id = service.create_run(triggered_by="test", trigger_type="auction_dates", total_sources=1)
+    service._mark_run_running(run_id)
+    observed = threading.Event()
+
+    @event.listens_for(engine, "handle_error")
+    def observe(context):
+        if is_database_lock_contention(context.original_exception):
+            observed.set()
+
+    payload = {"status": "partial", "sources": [{"status": "failed"}]}
+    try:
+        with engine.begin() as blocker:
+            blocker.execute(text("LOCK TABLE lot_sync_runs IN SHARE MODE"))
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(service._finalize_run, run_id, payload)
+                try:
+                    assert observed.wait(5), "Expected genuine SQLSTATE 55P03"
+                finally:
+                    blocker.commit()
+                future.result(timeout=10)
+    finally:
+        event.remove(engine, "handle_error", observe)
+    with factory() as s:
+        run = s.get(LotSyncRun, run_id)
+        assert run.status == "partial" and run.result_json == payload
+        assert run.lease_expires_at is None
+
+
+def test_pg_promotion_admission_does_not_block_live_writers(engine):
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.map_builder import _PROMOTION_ADVISORY_LOCK_KEY
+    from bankrotai.services.map_page_write import MapPromotionBusy, require_map_write_admission
+
+    factory = lambda: Session(engine)
+    # Shared admission first: publisher refuses without taking any relation lock.
+    with factory() as admit:
+        require_map_write_admission(admit)
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result == {"status": "deferred", "reason": "map_promotion_write_window"}
+        admit.rollback()
+
+    # Exclusive first: admission must fail before creating or updating a run.
+    with factory() as promoter:
+        promoter.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PROMOTION_ADVISORY_LOCK_KEY})
+        with pytest.raises(MapPromotionBusy):
+            NationwideIngestionService(factory).create_run(
+                triggered_by="ci", trigger_type="auction_dates", total_sources=1,
+            )
+        promoter.rollback()
+
+    # Uncoordinated prior relation writer: publisher NOWAIT releases every lock.
+    with factory() as writer:
+        writer.execute(text("LOCK TABLE source_lots IN ROW EXCLUSIVE MODE"))
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result == {"status": "deferred", "reason": "map_promotion_relation_busy"}
+        with factory() as another:
+            another.execute(text("LOCK TABLE processed_lots IN ROW EXCLUSIVE MODE NOWAIT"))
+            another.rollback()
+        writer.rollback()
+
+    # Active date owner: early defer before any SHARE locks; heartbeat/finalize work.
+    with factory() as session:
+        active = LotSyncRun(id="pg-map-fence-active", trigger_type="auction_dates", status="running")
+        session.add(active)
+        session.commit()
+    try:
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result["status"] == "deferred" and result["blockers"] == ["ingestion_in_progress"]
+        with factory() as heartbeat:
+            heartbeat.execute(text("SET LOCAL lock_timeout = '150ms'"))
+            heartbeat.execute(text("UPDATE lot_sync_runs SET heartbeat_at = now() WHERE id = :id"),
+                              {"id": "pg-map-fence-active"})
+            heartbeat.commit()
+    finally:
+        with factory() as session:
+            session.query(LotSyncRun).filter_by(id="pg-map-fence-active").delete()
+            session.commit()
+
+
+def test_pg_maintenance_defers_before_writes_during_promotion(engine):
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.auction_expiry import AuctionExpiryDeferred
+    from bankrotai.services.map_builder import _PROMOTION_ADVISORY_LOCK_KEY
+    from bankrotai.services.map_page_write import MapPromotionBusy
+    from bankrotai.services.price_schedule import recalculate_public_offer_prices
+
+    factory = lambda: Session(engine)
+    with factory() as promoter:
+        promoter.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PROMOTION_ADVISORY_LOCK_KEY})
+        with pytest.raises(AuctionExpiryDeferred) as exc:
+            NationwideIngestionService(factory)._expire_elapsed_auctions()
+        assert exc.value.archived == 0
+        with pytest.raises(MapPromotionBusy):
+            recalculate_public_offer_prices(factory)
+        promoter.rollback()

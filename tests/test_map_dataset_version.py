@@ -60,3 +60,14 @@ def test_current_dataset_must_match_layout_and_revision():
         object_store_enabled=True,
         object_store_layout="tiles",
     )
+
+
+def test_r19_and_r20_datasets_never_match_r21_pipeline_in_either_mode():
+    assert MAP_DATASET_REVISION == "r21"
+    for enabled, layout, suffix in ((False, "tiles", ""), (True, "tiles", "-s3"),
+                                  (True, "regional-bundles-v1", "-bundle-s3")):
+        for stale in ("r19", "r20"):
+            assert not dataset_matches_current_pipeline("20270101T020815706738Z-" + stale + suffix,
+                object_store_enabled=enabled, object_store_layout=layout)
+        assert dataset_matches_current_pipeline("20270101T020815706738Z-r21" + suffix,
+            object_store_enabled=enabled, object_store_layout=layout)

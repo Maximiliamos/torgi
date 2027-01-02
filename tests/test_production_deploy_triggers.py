@@ -53,12 +53,23 @@ def test_public_rollout_requires_current_map_pipeline_revision() -> None:
 
 def test_home_rollout_rebuilds_and_verifies_stale_map_revision() -> None:
     workflow = HOME_WORKFLOW.read_text(encoding="utf-8")
-    assert "map_dataset_version import MAP_DATASET_REVISION" in workflow
-    assert "$desiredRevision" in workflow
-    assert "Test-CurrentDataset $current $desiredLayout $desiredRevision" in workflow
-    assert '"*-$revision-bundle-s3"' in workflow
-    assert "pipeline_revision" in workflow
-    assert "wrong pipeline revision" in workflow
+    step = workflow.split("- name: Ensure current map pipeline revision is published", 1)[1].split("- name: Verify local API stability", 1)[0]
+    assert "MAP_OBJECT_STORE_ENABLED" not in step  # DB mode is also gated.
+    assert "current_map_pipeline_state" in step
+    assert "Assert-ConfiguredMapDelivery $state" in step
+    assert "MAP_S3_ENABLED" in step and "MAP_S3_LAYOUT" in step
+    assert "$state.object_store_enabled -ne $expectedStore" in step
+    assert "$expectedStore -and $state.layout -ne $expectedLayout" in step
+    assert step.count("request_current_pipeline_publication(SessionLocal") == 1
+    assert "mark_dirty=_mark_map_dirty" in step
+    assert "if (-not $state.matches)" in step
+    poll = step.split("foreach ($attempt in 1..180)", 1)[1]
+    assert "request_current_pipeline_publication" not in poll
+    assert "build_map_dataset_task.run" not in step and "build_map_dataset_task.delay" not in step
+    assert "Code installed, map publication pending" in step
+    assert "if ($state.object_store_enabled)" in step
+    assert "map_dataset_version import MAP_DATASET_REVISION" in step
+    assert "pipeline_revision" in step and "wrong pipeline revision" in step
 
 
 def test_revision_rebuild_wait_windows_cover_home_publication() -> None:

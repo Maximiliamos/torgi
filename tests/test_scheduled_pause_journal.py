@@ -114,3 +114,53 @@ def test_paused_beat_journals_one_terminal_receipt_without_touching_active_lease
         assert health["summary"]["scheduled_preflight_failed_sources"] == []
     assert api.get_operations_progress(actor)["sync"] == before_operations
     engine.dispose()
+
+def test_pause_receipt_busy_retry_remains_skipped_after_unpause(monkeypatch):
+    from celery.exceptions import Retry
+    from bankrotai.services import map_page_write
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(tasks, "SessionLocal", factory)
+    monkeypatch.setattr(tasks, "_automatic_catalogue_pause_reason", lambda: "catalogue_paused")
+
+    def busy(_session):
+        raise map_page_write.MapPromotionBusy("promotion active")
+
+    monkeypatch.setattr(map_page_write, "require_map_write_admission", busy)
+    captured = {}
+
+    def retry(**kwargs):
+        captured.update(kwargs)
+        raise Retry()
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Must not admit or fetch a source after unpause")
+
+    monkeypatch.setattr(tasks.ScheduledRefreshAttempt, "create", unexpected)
+    monkeypatch.setattr(tasks.NationwideIngestionService, "create_run", unexpected)
+    monkeypatch.setattr(tasks, "scheduled_specs", unexpected)
+    monkeypatch.setattr(tasks, "_global_source_network_blocked", unexpected)
+    task = tasks.automatic_nationwide_lot_refresh_task
+    monkeypatch.setattr(task, "retry", retry)
+    task.push_request(id="paused-map-admission", retries=0)
+    try:
+        with pytest.raises(Retry):
+            task.run("full")
+        assert captured["args"] == ("full",)
+        assert captured["kwargs"] == {"paused_retry_reason": "catalogue_paused"}
+        with factory() as session:
+            assert session.query(LotSyncRun).count() == 0
+        monkeypatch.setattr(tasks, "_automatic_catalogue_pause_reason", lambda: None)
+        monkeypatch.setattr(map_page_write, "require_map_write_admission", lambda _session: None)
+        recorded = task.run(*captured["args"], **captured["kwargs"])
+        assert recorded["status"] == "skipped"
+        assert recorded["reason"] == "catalogue_paused"
+        assert task.run("full") == recorded
+        with factory() as session:
+            assert session.query(LotSyncRun).count() == 1
+            assert session.query(LotSyncSourceRun).count() == 0
+    finally:
+        task.pop_request()
+        engine.dispose()

@@ -29,11 +29,14 @@ from bankrotai.services.ingestion import (
     default_source_specs,
     run_nationwide_sync,
 )
+from bankrotai.services.map_page_write import MapPromotionBusy
 from bankrotai.services.scheduled_ingestion_modes import (
     SEVEN_SOURCE_IDS, SCHEDULED_SOURCE_IDS, resolve_nationwide_specs, retry_spec_count, scheduled_specs, queue_fedresurs_continuation, required_scheduled_source_ids,
 )
 from bankrotai.services.scheduled_source_preflight import run_scheduled_source_preflight
-from bankrotai.services.scheduled_refresh_attempt import ScheduledRefreshAttempt, record_scheduled_pause, recorded_scheduled_pause
+from bankrotai.services.scheduled_refresh_attempt import (
+    SCHEDULED_PAUSE_REASONS, ScheduledRefreshAttempt, record_scheduled_pause, recorded_scheduled_pause,
+)
 from bankrotai.scrapers import (
     TorgiGovClient,
     TorgiGovSearchFilters,
@@ -198,16 +201,19 @@ def _p7_campaign_is_stale(state: BackgroundTaskState, *, now: datetime | None = 
 
 
 @celery_app.task(name="bankrotai.tasks.expire_ended_lots_task")
-def expire_ended_lots_task() -> dict[str, int]:
+def expire_ended_lots_task() -> dict[str, Any]:
     from bankrotai.services.map_lifecycle_jobs import expire_ended_lots_and_mark_map
     return expire_ended_lots_and_mark_map(SessionLocal, settings=settings, mark_dirty=_mark_map_dirty)
 
 
 @celery_app.task(name="bankrotai.tasks.recalculate_public_offer_prices_task")
-def recalculate_public_offer_prices_task() -> dict[str, int]:
+def recalculate_public_offer_prices_task() -> dict[str, Any]:
     from bankrotai.services.price_schedule import recalculate_public_offer_prices
 
-    result = recalculate_public_offer_prices(SessionLocal)
+    try:
+        result = recalculate_public_offer_prices(SessionLocal)
+    except MapPromotionBusy:
+        return {"status": "deferred", "reason": "map_publication", "resume": "celery-beat", "checked": 0, "changed": 0}
     if result["changed"]:
         try:
             from redis import Redis
@@ -1034,14 +1040,22 @@ def _automatic_catalogue_pause_reason() -> str | None:
     soft_time_limit=_DURABLE_NATIONWIDE_SOFT_TIME_LIMIT_SECONDS,
     time_limit=_DURABLE_NATIONWIDE_HARD_TIME_LIMIT_SECONDS,
 )
-def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
+def automatic_nationwide_lot_refresh_task(self, mode: str, paused_retry_reason: str | None = None) -> dict[str, Any]:
     if mode not in {"fast", "full", "incremental"}:
         raise ValueError(f"Unsupported automatic nationwide sync mode: {mode}")
     if receipt := recorded_scheduled_pause(task_id=self.request.id, session_factory=SessionLocal):
         return receipt
-    if reason := _automatic_catalogue_pause_reason():
-        return record_scheduled_pause(mode=mode, reason=reason, task_id=self.request.id,
-                                      session_factory=SessionLocal)
+    # Retrying a paused receipt is not permission to start after unpause.
+    if paused_retry_reason is not None and paused_retry_reason not in SCHEDULED_PAUSE_REASONS:
+        raise ValueError("Invalid deferred scheduled pause reason")
+    if reason := paused_retry_reason or _automatic_catalogue_pause_reason():
+        try:
+            return record_scheduled_pause(mode=mode, reason=reason, task_id=self.request.id,
+                                          session_factory=SessionLocal)
+        except MapPromotionBusy as exc:
+            countdown = min(900, 60 * (2 ** self.request.retries))
+            raise self.retry(exc=exc, countdown=countdown, max_retries=_NATIONWIDE_REFRESH_MAX_RETRIES,
+                             args=(mode,), kwargs={"paused_retry_reason": reason}) from exc
     if mode == "fast":
         if _global_source_network_blocked():
             return {"status": "skipped", "reason": "global_source_network_circuit", "mode": mode}
@@ -1054,6 +1068,8 @@ def automatic_nationwide_lot_refresh_task(self, mode: str) -> dict[str, Any]:
         attempt = ScheduledRefreshAttempt.create(
             mode=mode, total_sources=len(SCHEDULED_SOURCE_IDS), session_factory=SessionLocal,
         )
+    except MapPromotionBusy as exc:
+        _retry_automatic_refresh(self, exc, base_delay_seconds=60)
     except SyncAlreadyRunningError as exc:
         _retry_automatic_refresh(
             self, exc, max_retries=_NATIONWIDE_BUSY_RETRY_MAX_RETRIES,
@@ -1142,6 +1158,8 @@ def _run_automatic_nationwide_refresh(
                 trigger_type=trigger_type,
                 total_sources=total_sources,
             )
+        except MapPromotionBusy as exc:
+            _retry_automatic_refresh(task, exc, base_delay_seconds=60)
         except SyncAlreadyRunningError as exc:
             if retry_if_busy:
                 _retry_automatic_refresh(
@@ -1204,20 +1222,23 @@ def schedule_nationwide_lot_sync(*, triggered_by: str, mode: str = "fast") -> st
     if not broker_is_available():
         raise QueueUnavailableError("Background task queue is unavailable")
     service = NationwideIngestionService(SessionLocal)
-    run_id = service.create_run(
-        triggered_by=triggered_by,
-        # LotSyncRun.trigger_type is a legacy VARCHAR(20). The source identity
-        # is represented by LotSyncSourceRun, so keep this operational label
-        # stable and within the existing schema limit.
-        trigger_type=(
-            "manual_source_incr"
-            if mode.startswith("source-incremental:")
-            else "manual_source_full"
-            if is_source_only
-            else f"manual_{mode}"
-        ),
-        total_sources=len(specs),
-    )
+    try:
+        run_id = service.create_run(
+            triggered_by=triggered_by,
+            # LotSyncRun.trigger_type is a legacy VARCHAR(20). The source identity
+            # is represented by LotSyncSourceRun, so keep this operational label
+            # stable and within the existing schema limit.
+            trigger_type=(
+                "manual_source_incr"
+                if mode.startswith("source-incremental:")
+                else "manual_source_full"
+                if is_source_only
+                else f"manual_{mode}"
+            ),
+            total_sources=len(specs),
+        )
+    except MapPromotionBusy as exc:
+        raise QueueUnavailableError(str(exc)) from exc
     try:
         nationwide_lot_sync_task.apply_async(
             args=[run_id, mode],

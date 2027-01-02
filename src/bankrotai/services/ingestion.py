@@ -33,6 +33,8 @@ from bankrotai.services.regional_specs import regional_source_specs as regional_
 from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
+from bankrotai.services import ingestion_lease
+from bankrotai.services.map_page_write import require_map_write_admission
 from bankrotai.services.detail_freshness import needs_status_detail, cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
@@ -126,6 +128,7 @@ class NationwideIngestionService:
     def create_run(self, *, triggered_by: str | None, trigger_type: str, total_sources: int) -> str:
         now = utc_now()
         with self.session_factory() as session:
+            require_map_write_admission(session)
             fail_expired_runs(session, now)
             active = session.scalar(
                 select(LotSyncRun)
@@ -179,19 +182,20 @@ class NationwideIngestionService:
         )
         heartbeat_thread.start()
         try:
-            if len(specs) > self.max_concurrent_sources:
-                from bankrotai.services.scheduled_ingestion_modes import order_catalogues
-                specs = order_catalogues(self.session_factory, run_id, specs)
-            payload = await self._run_active(run_id, specs)
-        except Exception as exc:
-            logger.exception("Nationwide synchronization %s failed before finalization", run_id)
-            payload = {"status": "failed", "sources": [], "expired_after_auction": 0, "profile": {}, "error": str(exc)}
+            try:
+                if len(specs) > self.max_concurrent_sources:
+                    from bankrotai.services.scheduled_ingestion_modes import order_catalogues
+                    specs = order_catalogues(self.session_factory, run_id, specs)
+                payload = await self._run_active(run_id, specs)
+            except Exception as exc:
+                logger.exception("Nationwide synchronization %s failed before finalization", run_id)
+                payload = {"status": "failed", "sources": [], "expired_after_auction": 0, "profile": {}, "error": str(exc)}
+            self._finalize_run(run_id, payload)
+            return payload
         finally:
             stop_heartbeat.set()
             heartbeat_thread.join()
             self._stall_events.pop(run_id, None)
-        self._finalize_run(run_id, payload)
-        return payload
 
     async def _run_active(self, run_id: str, specs: tuple[SourceSyncSpec, ...]) -> dict[str, Any]:
         results = await run_bounded_sources(
@@ -225,16 +229,7 @@ class NationwideIngestionService:
         return payload
 
     def _finalize_run(self, run_id: str, payload: dict[str, Any]) -> None:
-        now = utc_now()
-        with self.session_factory() as session:
-            run = session.get(LotSyncRun, run_id)
-            if run is not None:
-                run.status = str(payload["status"])
-                run.finished_at = now
-                run.heartbeat_at = now
-                run.lease_expires_at = None
-                run.result_json = payload
-                session.commit()
+        ingestion_lease.finalize_run(self.session_factory, run_id, payload, utc_now)
 
     def _lease_watchdog(
         self,
@@ -282,13 +277,13 @@ class NationwideIngestionService:
             )
 
     def _expire_elapsed_auctions(self, *, now: datetime | None = None) -> int:
-        from bankrotai.services.auction_expiry import archive_elapsed
+        from bankrotai.services.auction_expiry import archive_elapsed, expiry_batch_session
         observed_at = now or trusted_utc_now().replace(tzinfo=None)
         archived = archive_elapsed(self, observed_at)
         last_id = 0
         while True:
             # Bounded PK windows avoid a production statement_timeout on large JSON rows.
-            with self.session_factory() as session:
+            with expiry_batch_session(self, archived) as session:
                 candidates = session.scalars(
                     select(SourceLot)
                     .options(load_only(SourceLot.id, SourceLot.source_status))
@@ -988,44 +983,16 @@ class NationwideIngestionService:
             archived_processed.duplicate_of_id = replacement.id
 
     def _mark_run_running(self, run_id: str) -> None:
-        now = utc_now()
-        with self.session_factory() as session:
-            run = session.get(LotSyncRun, run_id)
-            if run is None:
-                raise KeyError(run_id)
-            run.status = "running"
-            run.started_at = run.started_at or now
-            run.heartbeat_at = now
-            run.lease_expires_at = now + timedelta(minutes=self.lease_minutes)
-            session.commit()
+        ingestion_lease.mark_run_running(self.session_factory, run_id, self.lease_minutes, utc_now)
 
     def _heartbeat(self, run_id: str) -> None:
         self._raise_if_stalled(run_id)
-        now = utc_now()
-        with self.session_factory() as session:
-            run = session.get(LotSyncRun, run_id)
-            if run is not None and run.status in {"queued", "running"}:
-                run.heartbeat_at = now
-                run.lease_expires_at = now + timedelta(minutes=self.lease_minutes)
-                session.commit()
+        ingestion_lease.heartbeat_run(self.session_factory, run_id, self.lease_minutes, utc_now)
 
     async def _await_with_lease_heartbeat(self, run_id: str, awaitable: Any) -> Any:
-        """Renew the durable lease while an upstream request or enrichment is slow."""
-        task = asyncio.ensure_future(awaitable)
-        self._heartbeat(run_id)
-        while not task.done():
-            done, _pending = await asyncio.wait(
-                {task},
-                timeout=self._lease_heartbeat_interval_seconds,
-            )
-            if task in done:
-                break
-            try:
-                self._heartbeat(run_id)
-            except Exception:
-                task.cancel()
-                raise
-        return task.result()
+        return await ingestion_lease.await_with_lease_heartbeat(
+            run_id, awaitable, self._heartbeat, self._lease_heartbeat_interval_seconds,
+        )
 
     def _upsert_source_run(
         self,
