@@ -218,7 +218,8 @@ def test_postgres_serializes_concurrent_map_promotions(engine) -> None:
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(promote, (first_id, second_id)))
 
-    assert sorted(result["status"] for result in results) == ["published", "rejected"]
+    statuses = sorted(result["status"] for result in results)
+    assert statuses in (["published", "rejected"], ["deferred", "published"])
     with Session(engine) as session:
         current = session.scalars(select(MapDataset).where(MapDataset.is_current.is_(True))).all()
         assert len(current) == 1
@@ -707,3 +708,54 @@ def test_postgres_combined_building_and_parking_precision_counts_once(engine):
             session.execute(update(MapDataset).values(is_current=False))
             assert_composed_precision(session, confidence, parking=parking)
             session.rollback()
+
+
+def test_pg_promotion_admission_does_not_block_live_writers(engine):
+    from bankrotai.services.ingestion import NationwideIngestionService
+    from bankrotai.services.map_builder import _PROMOTION_ADVISORY_LOCK_KEY
+    from bankrotai.services.map_page_write import MapPromotionBusy, require_map_write_admission
+
+    factory = lambda: Session(engine)
+    # Shared admission first: publisher refuses without taking any relation lock.
+    with factory() as admit:
+        require_map_write_admission(admit)
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result == {"status": "deferred", "reason": "map_promotion_write_window"}
+        admit.rollback()
+
+    # Exclusive first: admission must fail before creating or updating a run.
+    with factory() as promoter:
+        promoter.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PROMOTION_ADVISORY_LOCK_KEY})
+        with pytest.raises(MapPromotionBusy):
+            NationwideIngestionService(factory).create_run(
+                triggered_by="ci", trigger_type="auction_dates", total_sources=1,
+            )
+        promoter.rollback()
+
+    # Uncoordinated prior relation writer: publisher NOWAIT releases every lock.
+    with factory() as writer:
+        writer.execute(text("LOCK TABLE source_lots IN ROW EXCLUSIVE MODE"))
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result == {"status": "deferred", "reason": "map_promotion_relation_busy"}
+        with factory() as another:
+            another.execute(text("LOCK TABLE processed_lots IN ROW EXCLUSIVE MODE NOWAIT"))
+            another.rollback()
+        writer.rollback()
+
+    # Active date owner: early defer before any SHARE locks; heartbeat/finalize work.
+    with factory() as session:
+        active = LotSyncRun(id="pg-map-fence-active", trigger_type="auction_dates", status="running")
+        session.add(active)
+        session.commit()
+    try:
+        result = _promote_map_dataset(factory, dataset_id=-1, expected_current_id=None)
+        assert result["status"] == "deferred" and result["blockers"] == ["ingestion_in_progress"]
+        with factory() as heartbeat:
+            heartbeat.execute(text("SET LOCAL lock_timeout = '150ms'"))
+            heartbeat.execute(text("UPDATE lot_sync_runs SET heartbeat_at = now() WHERE id = :id"),
+                              {"id": "pg-map-fence-active"})
+            heartbeat.commit()
+    finally:
+        with factory() as session:
+            session.query(LotSyncRun).filter_by(id="pg-map-fence-active").delete()
+            session.commit()

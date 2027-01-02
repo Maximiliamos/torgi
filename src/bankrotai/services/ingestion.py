@@ -33,6 +33,7 @@ from bankrotai.services.regional_specs import regional_source_specs as regional_
 from bankrotai.scrapers import is_sale_real_estate_lot
 from bankrotai.services.trusted_time import trusted_utc_now
 from bankrotai.services.ingestion_recovery import fail_expired_runs
+from bankrotai.services.map_page_write import require_map_write_admission
 from bankrotai.services.detail_freshness import needs_status_detail, cached_detail_expired, reuse_detail_evidence, refresh_detail_evidence, mutable_raw_evidence, without_failed_etp_details
 from bankrotai.services.source_eligibility_evidence import persist_exclusions, clear_exclusion, observe_rejection, partition_sale_lots
 from bankrotai.services.batch_persistence import persist_changed_lots_batch
@@ -126,6 +127,7 @@ class NationwideIngestionService:
     def create_run(self, *, triggered_by: str | None, trigger_type: str, total_sources: int) -> str:
         now = utc_now()
         with self.session_factory() as session:
+            require_map_write_admission(session)
             fail_expired_runs(session, now)
             active = session.scalar(
                 select(LotSyncRun)

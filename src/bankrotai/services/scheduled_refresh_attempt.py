@@ -46,6 +46,9 @@ def record_scheduled_pause(
     now = utc_now()
     payload: dict[str, Any] = {"status": "skipped", "reason": reason, "mode": mode}
     with session_factory() as session:
+        from bankrotai.services.map_page_write import require_map_write_admission
+
+        require_map_write_admission(session)
         try:
             session.add(LotSyncRun(
                 id=run_id, triggered_by="celery-beat", trigger_type=SCHEDULED_PAUSE_TRIGGER,
