@@ -78,3 +78,29 @@ def test_invalid_and_string_prices_do_not_abort_the_batch():
     for value in ("4275000.01", "4275000,01"):
         active = active_schedule_period([dict(SCHEDULE[1], price=value)], now=now)
         assert active and str(active[0]) == "4275000.01"
+
+
+def test_price_busy_before_select_and_task_returns_deferred(monkeypatch):
+    import pytest
+    from sqlalchemy import event
+    from bankrotai import tasks
+    from bankrotai.services import map_page_write
+    from bankrotai.services.map_page_write import MapPromotionBusy
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    statements = []
+    def trace(*args):
+        statements.append(args[2])
+    event.listen(engine, "before_cursor_execute", trace)
+    def busy(_):
+        raise MapPromotionBusy("busy")
+    monkeypatch.setattr(map_page_write, "require_map_write_admission", busy)
+    monkeypatch.setattr(tasks, "SessionLocal", factory)
+    with pytest.raises(MapPromotionBusy):
+        recalculate_public_offer_prices(factory)
+    assert tasks.recalculate_public_offer_prices_task.run() == {
+        "status": "deferred", "reason": "map_publication", "resume": "celery-beat", "checked": 0, "changed": 0}
+    assert statements == []
+    event.remove(engine, "before_cursor_execute", trace)

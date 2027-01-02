@@ -1,4 +1,5 @@
 """Archive timed auctions on the provider end clock or Moscow day boundary."""
+from contextlib import contextmanager
 from datetime import timezone
 import re
 
@@ -7,6 +8,7 @@ from sqlalchemy import select
 from bankrotai.business_time import MOSCOW, to_moscow_datetime
 from bankrotai.db import SourceLot
 from bankrotai.services.publication_fields import PAUSED, receipt_for
+from bankrotai.services.map_page_write import MapPromotionBusy, require_map_write_admission
 from bankrotai.services.source_auction_facts import auction_timing_kind, source_auction_date
 
 
@@ -48,11 +50,31 @@ def elapsed(row, local):
     return "auction_day_elapsed_msk" if start.date() < local.date() else None
 
 
+class AuctionExpiryDeferred(MapPromotionBusy):
+    def __init__(self, archived: int):
+        super().__init__("Map promotion in progress; defer auction expiry")
+        self.archived = archived
+
+
+def admit_expiry_batch(session, archived: int):
+    try:
+        require_map_write_admission(session)
+    except MapPromotionBusy as exc:
+        raise AuctionExpiryDeferred(archived) from exc
+
+
+@contextmanager
+def expiry_batch_session(service, archived: int):
+    with service.session_factory() as session:
+        admit_expiry_batch(session, archived)
+        yield session
+
+
 def archive_elapsed(service, now):
     local = local_clock(now)
     last = total = 0
     while True:
-        with service.session_factory() as session:
+        with expiry_batch_session(service, total) as session:
             rows = session.scalars(select(SourceLot).where(
                 SourceLot.id > last, SourceLot.is_active.is_(True), SourceLot.is_archived.is_(False),
                 SourceLot.source_status.in_(("active", "scheduled")), SourceLot.source_system.not_in(PAUSED),

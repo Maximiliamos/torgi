@@ -201,16 +201,19 @@ def _p7_campaign_is_stale(state: BackgroundTaskState, *, now: datetime | None = 
 
 
 @celery_app.task(name="bankrotai.tasks.expire_ended_lots_task")
-def expire_ended_lots_task() -> dict[str, int]:
+def expire_ended_lots_task() -> dict[str, Any]:
     from bankrotai.services.map_lifecycle_jobs import expire_ended_lots_and_mark_map
     return expire_ended_lots_and_mark_map(SessionLocal, settings=settings, mark_dirty=_mark_map_dirty)
 
 
 @celery_app.task(name="bankrotai.tasks.recalculate_public_offer_prices_task")
-def recalculate_public_offer_prices_task() -> dict[str, int]:
+def recalculate_public_offer_prices_task() -> dict[str, Any]:
     from bankrotai.services.price_schedule import recalculate_public_offer_prices
 
-    result = recalculate_public_offer_prices(SessionLocal)
+    try:
+        result = recalculate_public_offer_prices(SessionLocal)
+    except MapPromotionBusy:
+        return {"status": "deferred", "reason": "map_publication", "resume": "celery-beat", "checked": 0, "changed": 0}
     if result["changed"]:
         try:
             from redis import Redis
