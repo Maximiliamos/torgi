@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from bankrotai.connectors.registry import connector_registry
 from bankrotai.db import LotSyncRun, LotSyncSourceRun, utc_now
 from bankrotai.services.ingestion import SyncAlreadyRunningError
+from bankrotai.services.map_page_write import MapPromotionBusy
 from bankrotai.services.map_auction_dates import (
     CATALOGUE_TRIGGERS, MAX_AGE, MapAuctionDateRefresh, catalogue_on_hold, date_refresh_specs, source_access_error,
 )
@@ -139,6 +140,8 @@ def run_date_refresh(task, factory, settings, mark_dirty, *, sources=None, inclu
     try:
         run_id = service.create_run(triggered_by=AUTO if scheduled else "map_auction_dates",
                                     trigger_type="auction_dates", total_sources=len(specs))
+    except MapPromotionBusy as exc:
+        raise task.retry(exc=exc, countdown=60, max_retries=10) from exc
     except SyncAlreadyRunningError as exc:
         if scheduled:
             return {"status": "skipped", "reason": "busy_or_not_due"}

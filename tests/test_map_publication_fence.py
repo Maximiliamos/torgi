@@ -259,11 +259,15 @@ def test_historical_geo_failure_does_not_poison_new_build():
         ) == []
 
 
-def test_scheduled_ingestion_permits_only_consistent_map():
+def test_scheduled_ingestion_blocks_and_terminal_run_still_checks_fingerprint():
     factory = _db()
     old, new = _ids(factory)
     with factory() as s:
-        s.add(LotSyncRun(id="active", trigger_type="scheduled_incr", status="running"))
+        active = LotSyncRun(id="active", trigger_type="scheduled_incr", status="running")
+        s.add(active)
+        s.commit()
+        assert map_builder.map_publication_blockers(s) == ["ingestion_in_progress"]
+        active.status = "success"
         s.commit()
         assert not map_builder.map_publication_blockers(s)
     result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
@@ -272,16 +276,34 @@ def test_scheduled_ingestion_permits_only_consistent_map():
     _assert_old_preserved(factory)
 
 
-def test_scheduled_retry_does_not_block_consistent_map():
-    factory = _db()
-    old, new = _ids(factory)
-    with factory() as s:
-        s.add(LotSyncRun(id="retry", trigger_type="scheduled_retry", status="running"))
-        s.commit()
-        fingerprint = map_builder.map_source_fingerprint(s)
-    result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
-                                               expected_source_fingerprint=fingerprint)
-    assert result["status"] == "published"
+def test_all_active_durable_runs_block_even_when_fingerprint_is_consistent():
+    for trigger in ("scheduled_incr", "auction_dates", "scheduled_full", "manual_full", "scheduled_retry"):
+        factory = _db()
+        old, new = _ids(factory)
+        with factory() as s:
+            s.add(LotSyncRun(id="active", trigger_type=trigger, status="running"))
+            s.commit()
+            fingerprint = map_builder.map_source_fingerprint(s)
+            assert map_builder.map_publication_blockers(s) == ["ingestion_in_progress"]
+        result = map_builder._promote_map_dataset(factory, dataset_id=new, expected_current_id=old,
+                                                   expected_source_fingerprint=fingerprint)
+        assert result["reason"] == "upstream_work_in_progress"
+        _assert_old_preserved(factory)
+
+
+def test_shared_write_admission_is_nonblocking():
+    from unittest.mock import Mock
+    import pytest
+    from bankrotai.services.map_page_write import MapPromotionBusy, require_map_write_admission
+
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.scalar.return_value = False
+    with pytest.raises(MapPromotionBusy):
+        require_map_write_admission(session)
+    assert session.scalar.call_count == 1
+    assert "pg_try_advisory_xact_lock_shared" in str(session.scalar.call_args.args[0])
+    assert session.scalar.call_args.args[1]["key"] == map_builder._PROMOTION_ADVISORY_LOCK_KEY
 
 
 def test_page_write_waits_for_exclusive_map_lock_and_times_out(monkeypatch):

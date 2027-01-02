@@ -14,6 +14,7 @@ from bankrotai.db import AppSetting, SourceLot, ProcessedLot, LotSyncSourceRun, 
 from bankrotai.services.fedresurs_access import SOURCE, automatic_access_error
 from bankrotai.services.ingestion import NationwideIngestionService, SyncAlreadyRunningError
 from bankrotai.services.ingestion_models import SourceSyncResult
+from bankrotai.services.map_page_write import MapPromotionBusy, require_map_write_admission
 
 
 async def ingest(payload):
@@ -67,6 +68,7 @@ async def ingest(payload):
         print("pages", len(payload["pages"]), reasons, "new", len(candidates), flush=True)
         if not candidates or not payload["apply"]:
             return
+        require_map_write_admission(outer)
         service = NationwideIngestionService(factory)
         run = str(uuid4())
         started = utc_now()
@@ -100,6 +102,6 @@ async def ingest(payload):
 
 try:
     asyncio.run(ingest(json.load(sys.stdin)))
-except SyncAlreadyRunningError:
+except (SyncAlreadyRunningError, MapPromotionBusy):
     print("Waiting for another sync")
     sys.exit(75)
