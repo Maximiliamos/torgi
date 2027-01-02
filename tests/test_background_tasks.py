@@ -880,3 +880,33 @@ def test_catalogue_pause_blocks_beat_and_retries_but_not_targeted_detail_reads(m
         assert tasks.automatic_nationwide_lot_refresh_task.run(mode)["reason"] == "catalogue_paused"
         assert tasks.automatic_nationwide_source_retry_task.run("bidexpert.ru", mode)["reason"] == "catalogue_paused"
     assert not tasks._source_is_paused("bidexpert.ru")
+
+def test_manual_sync_map_admission_busy_returns_retryable_without_dispatch(monkeypatch):
+    from bankrotai.services.map_page_write import MapPromotionBusy
+
+    def busy(*args, **kwargs):
+        raise MapPromotionBusy("promotion active")
+
+    monkeypatch.setattr(tasks, "broker_is_available", lambda: True)
+    monkeypatch.setattr(tasks.NationwideIngestionService, "create_run", busy)
+    monkeypatch.setattr(tasks.nationwide_lot_sync_task, "apply_async",
+                        lambda **kwargs: pytest.fail("No task without durable run"))
+    with pytest.raises(tasks.QueueUnavailableError, match="promotion active"):
+        tasks.schedule_nationwide_lot_sync(triggered_by="test", mode="source:bidexpert.ru")
+
+
+def test_scheduled_full_refresh_map_admission_busy_retries_without_run_id(monkeypatch):
+    from bankrotai.services.map_page_write import MapPromotionBusy
+    captured = {}
+
+    def retry(**kwargs):
+        captured.update(kwargs)
+        raise Retry()
+
+    monkeypatch.setattr(tasks.ScheduledRefreshAttempt, "create",
+                        lambda **kwargs: (_ for _ in ()).throw(MapPromotionBusy("promotion active")))
+    monkeypatch.setattr(tasks.automatic_nationwide_lot_refresh_task, "retry", retry)
+    with pytest.raises(Retry):
+        tasks.automatic_nationwide_lot_refresh_task.run("full")
+    assert isinstance(captured["exc"], MapPromotionBusy)
+    assert captured["countdown"] == 60

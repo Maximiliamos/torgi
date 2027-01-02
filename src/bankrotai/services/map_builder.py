@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from bankrotai.core import get_settings
@@ -90,17 +91,11 @@ def map_source_fingerprint(session: Session) -> str:
 
 
 def map_publication_blockers(session: Session, *, since: datetime | None = None) -> list[str]:
-    """Allow committed batch ingestion behind the exact map fingerprint fence.
-
-    Known incremental jobs commit independent pages. Unknown writers and
-    GEO still require an idle window. Promotion rechecks the fingerprint
-    while holding source and projection locks.
-    """
+    """Any durable active ingestion owns lease/checkpoint writes; wait."""
     blockers: list[str] = []
     active_runs = int(session.scalar(
         select(func.count(LotSyncRun.id)).where(
             LotSyncRun.status.in_(("queued", "running")),
-            LotSyncRun.trigger_type.not_in(("scheduled_incr", "auction_dates", "scheduled_full", "manual_full", "scheduled_retry")),
         )
     ) or 0)
     if active_runs:
@@ -539,23 +534,31 @@ def _promote_map_dataset(
     """Serialize and atomically promote one completely built dataset."""
     with session_factory() as session:
         if session.get_bind().dialect.name == "postgresql":
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(:lock_key)"),
+            if not session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:lock_key)"),
                 {"lock_key": _PROMOTION_ADVISORY_LOCK_KEY},
-            )
+            ):
+                session.rollback()
+                return {"status": "deferred", "reason": "map_promotion_write_window"}
+            blockers = map_publication_blockers(session)
+            if blockers:
+                session.rollback()
+                return {"status": "deferred", "reason": "upstream_work_in_progress", "blockers": blockers}
             # The partial unique index is the final invariant, but concurrent
             # publishers must not race between clearing the old row and marking
             # the new row current. This transaction-level table lock conflicts
             # with another publisher while continuing to allow ordinary SELECTs.
-            session.execute(text("LOCK TABLE map_datasets IN SHARE ROW EXCLUSIVE MODE"))
-            # Serialize publication with active writes to canonical/geo columns.
-            # Source rows can change after building but not between this
-            # validation and the atomic current-dataset switch.
-            session.execute(text("LOCK TABLE processed_lots IN SHARE MODE"))
-            # Owned primary status proofs also participate in the coverage certificate.
-            session.execute(text("LOCK TABLE source_lots IN SHARE MODE"))
-            session.execute(text("LOCK TABLE lot_sync_runs IN SHARE MODE"))
-            session.execute(text("LOCK TABLE background_task_states IN SHARE MODE"))
+            try:
+                session.execute(text("LOCK TABLE map_datasets IN SHARE ROW EXCLUSIVE MODE NOWAIT"))
+                session.execute(text("LOCK TABLE processed_lots IN SHARE MODE NOWAIT"))
+                session.execute(text("LOCK TABLE source_lots IN SHARE MODE NOWAIT"))
+                session.execute(text("LOCK TABLE lot_sync_runs IN SHARE MODE NOWAIT"))
+                session.execute(text("LOCK TABLE background_task_states IN SHARE MODE NOWAIT"))
+            except DBAPIError as exc:
+                session.rollback()
+                if getattr(exc.orig, "sqlstate", None) != "55P03":
+                    raise
+                return {"status": "deferred", "reason": "map_promotion_relation_busy"}
         current = session.scalar(select(MapDataset).where(MapDataset.is_current.is_(True)).with_for_update())
         dataset = session.scalar(select(MapDataset).where(MapDataset.id == dataset_id).with_for_update())
         if dataset is None:
@@ -872,6 +875,10 @@ def build_map_dataset(session_factory: Callable[[], Session]) -> dict:
                 raise RuntimeError("Map candidate disappeared before publication")
             blockers = map_publication_blockers(session, since=dataset_snapshot.created_at)
             if blockers:
+                if all(reason in {"ingestion_in_progress", "geo_in_progress"} for reason in blockers):
+                    return {"status": "deferred", "reason": "upstream_work_in_progress",
+                            "blockers": blockers, "version": version, "build_status": "success",
+                            "promotion_status": "deferred"}
                 raise RuntimeError(f"Map publication blocked by upstream work: {blockers}")
         # Avoid uploading a candidate already made stale by a GEO/source write.
         with session_factory() as session:

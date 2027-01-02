@@ -126,6 +126,9 @@ class NationwideIngestionService:
     def create_run(self, *, triggered_by: str | None, trigger_type: str, total_sources: int) -> str:
         now = utc_now()
         with self.session_factory() as session:
+            from bankrotai.services.map_page_write import require_map_write_admission
+
+            require_map_write_admission(session)
             fail_expired_runs(session, now)
             active = session.scalar(
                 select(LotSyncRun)

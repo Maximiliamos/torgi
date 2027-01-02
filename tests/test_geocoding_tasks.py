@@ -368,3 +368,40 @@ def test_blocked_map_yields_one_bounded_window_without_forcing_publication(monke
     assert windows == [300]
     assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
     assert tasks.geocode_pending_lots_task.run()["reason"] == "map_publication"
+
+def test_map_promotion_deferred_preserves_concurrent_dirty_generation(monkeypatch):
+    import redis
+
+    class Session:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def scalar(self, *_args): return None
+
+    class Lock:
+        def acquire(self, **_kwargs): return True
+        def release(self): pass
+
+    class Redis(FakeRedis):
+        def lock(self, *_args, **_kwargs): return Lock()
+
+    FakeRedis.values = {tasks._MAP_SOURCE_FINGERPRINT_KEY: "old-fingerprint"}
+    monkeypatch.setattr(redis, "Redis", Redis)
+    monkeypatch.setattr(tasks, "SessionLocal", Session)
+    monkeypatch.setattr(tasks.time, "time", lambda: 10100)
+    monkeypatch.setattr(map_builder, "map_source_fingerprint", lambda _session: "new-fingerprint")
+    monkeypatch.setattr(map_builder, "map_publication_blockers", lambda _session: [])
+
+    def deferred(_factory):
+        # A writer changed data while the build was in flight.
+        FakeRedis.values[tasks._MAP_DIRTY_KEY] = "1"
+        FakeRedis.values[tasks._MAP_DIRTY_SINCE_KEY] = "10000"
+        FakeRedis.values[tasks._MAP_DIRTY_LAST_CHANGE_KEY] = "10000"
+        return {"promotion_status": "deferred", "status": "deferred",
+                "reason": "map_promotion_relation_busy"}
+
+    monkeypatch.setattr(map_builder, "build_map_dataset", deferred)
+    result = tasks.build_map_dataset_task.run()
+    assert result["status"] == "deferred"
+    assert FakeRedis.values[tasks._MAP_DIRTY_KEY] == "1"
+    assert FakeRedis.values[tasks._MAP_DIRTY_SINCE_KEY] == "10000"
+    assert FakeRedis.values[tasks._MAP_SOURCE_FINGERPRINT_KEY] == "old-fingerprint"

@@ -90,7 +90,7 @@ def publish_current_map_dataset(
         result = build_map_dataset(session_factory)
         if result.get("stage") == "coverage_preflight":
             client.set(blocked_key, signature, ex=3600)
-        if result.get("promotion_status") == "rejected":
+        if result.get("promotion_status") in {"rejected", "deferred"}:
             mark_dirty(client)
         if result.get("promotion_status") == "published":
             client.set(fingerprint_key, source_fingerprint)
